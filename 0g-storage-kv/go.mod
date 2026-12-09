@@ -3,7 +3,7 @@ module github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-kv
 go 1.25.0
 
 require (
-	github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-common v0.3.0
+	github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-common v0.3.1
 	github.com/ethereum/go-ethereum v1.15.11
 	google.golang.org/grpc v1.81.1
 	google.golang.org/protobuf v1.36.11

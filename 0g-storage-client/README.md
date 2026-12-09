@@ -27,7 +27,7 @@ Download your platform's archive and `SHA256SUMS` from the
 `zg_kv`, the [KV instance](../0g-storage-kv/README.md).
 
 ```bash
-v=v0.3.0 p=linux-amd64
+v=v0.3.1 p=linux-amd64
 curl -fLO https://github.com/0gfoundation/0g-storage-v2-sdk/releases/download/$v/0g-storage-$v-$p.tar.gz
 curl -fLO https://github.com/0gfoundation/0g-storage-v2-sdk/releases/download/$v/SHA256SUMS
 grep "$p.tar.gz" SHA256SUMS | sha256sum -c      # macOS: | shasum -a 256 -c
@@ -40,7 +40,7 @@ quarantined: `xattr -d com.apple.quarantine client kvload` lets it run.
 Or build it from source, with Go 1.25 or newer:
 
 ```bash
-git clone --branch v0.3.0 https://github.com/0gfoundation/0g-storage-v2-sdk
+git clone --branch v0.3.1 https://github.com/0gfoundation/0g-storage-v2-sdk
 cd 0g-storage-v2-sdk/0g-storage-client
 go build -o client ./cmd/client
 ```
@@ -53,9 +53,9 @@ downloads, `relayclient` goes through the relayer, and `register` registers
 your storage key and writes its key file:
 
 ```bash
-go get github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-client/transfer@v0.3.0
-go get github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-client/relayclient@v0.3.0
-go get github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-client/register@v0.3.0
+go get github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-client/transfer@v0.3.1
+go get github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-client/relayclient@v0.3.1
+go get github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-client/register@v0.3.1
 ```
 
 ## Testnet
@@ -406,7 +406,7 @@ standing.
 | `account_budget`, `principal_budget`, `key_budget` | That budget is spent, until the time the line names if it resets. At the account service, an owner or billing manager raises `account_budget` or `principal_budget`; the key's own principal, an owner or admin raises `key_budget`. |
 | `sponsor_ending` | The sponsorship paying for the account is handing back, and funding the account lifts nothing until it ends: an owner or billing manager leaves it at the account service (`POST /v1/sponsorships/{id}/leave`). |
 | `sponsor_cap` | The sponsor's cap for the account is spent, until the time the line names. |
-| `limit_<name>` | The account's `<name>` limit stops this: an owner or admin can change it at the account service. |
+| `limit_<name>` | The flag `<name>` (`upload`, `delete`, `hot` or `kv`) is off for the account, the principal or the key: an owner or admin turns it on at the account service. |
 | `closed` | The account is closed: it stores and serves nothing new. |
 | `pay_conflict` | Pay has not linked the paying account: its data is kept, and nothing new is admitted until Pay settles it. |
 | `key_unknown`, `key_not_storage` | The account service does not know this key as a storage key: register one with `client register`. |

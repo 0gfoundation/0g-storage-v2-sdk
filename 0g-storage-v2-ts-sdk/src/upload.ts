@@ -31,7 +31,8 @@ export interface UploadOptions {
 }
 
 // uploadFile uploads src for user: hash it, SubmitUpload, write each chunk
-// not already stored, CompleteUpload (the Go client's Client.UploadFile).
+// not already stored, uploadConcurrency at once, CompleteUpload (the Go
+// client's Client.UploadFile).
 // With want, src must hash to it: a source that changed since it was hashed
 // to want is an IntegrityError before anything is submitted.
 export async function uploadFile(env: Env, user: string, src: Source, opts: UploadOptions = {}, want?: Uint8Array): Promise<UploadResult> {
@@ -60,6 +61,7 @@ export async function uploadFile(env: Env, user: string, src: Source, opts: Uplo
   if (resp.chunkSize !== chunkSize) throw new StorageError(`the layout cut at ${resp.chunkSize} bytes after GetLayout reported ${chunkSize}`);
 
   const grants = new Grants();
+  const turn = new Turn();
   grants.add(resp.startPos, BigInt(n), resp.writeCapability);
   let stored: boolean[] | undefined;
   try {
@@ -69,17 +71,36 @@ export async function uploadFile(env: Env, user: string, src: Source, opts: Uplo
     process.emitWarning(`upload of file ${fileId}: rewriting all ${n} chunks: could not learn which are stored: ${(e as Error).message}`);
   }
 
-  const positions: bigint[] = [];
-  for (let i = 0; i < n; i++) {
-    signal?.throwIfAborted();
-    const chunk = await src.read(BigInt(i) * chunkSize, chunkLen(i));
-    // Positions are write-once: other bytes than those hashed could never
-    // complete the file.
-    if (!equal(leaf(chunk), leaves[i]!)) throw new IntegrityError(`chunk ${i} changed since it was hashed: the file was modified during the upload`);
-    const initial = resp.startPos + BigInt(i);
-    positions.push(stored?.[i] ? initial : await uploadChunk(env, grants, fileId, i, initial, chunk, signal));
-    opts.onProgress?.({ fileId, chunksDone: i + 1, chunks: n });
-  }
+  // Up to uploadConcurrency chunks are read, checked and written at once,
+  // each down its own chain and each holding only its own bytes; a chunk's
+  // position lands at its index, whatever order the chunks finish in. The
+  // first failure, or an abort, starts no chunk after it: the chunks in
+  // flight run to their end, so none is left writing, and then the first is
+  // thrown; a failure met once the signal had aborted is the abort's reason.
+  const positions = new Array<bigint>(n);
+  let next = 0;
+  let done = 0;
+  let failed = false;
+  let failure: unknown;
+  const worker = async () => {
+    for (let i = next++; i < n && !failed; i = next++) {
+      try {
+        signal?.throwIfAborted();
+        const chunk = await src.read(BigInt(i) * chunkSize, chunkLen(i));
+        // Positions are write-once: other bytes than those hashed could
+        // never complete the file.
+        if (!equal(leaf(chunk), leaves[i]!)) throw new IntegrityError(`chunk ${i} changed since it was hashed: the file was modified during the upload`);
+        if (failed) return;
+        const initial = resp.startPos + BigInt(i);
+        positions[i] = stored?.[i] ? initial : await uploadChunk(env, grants, turn, fileId, i, initial, chunk, signal);
+        opts.onProgress?.({ fileId, chunksDone: ++done, chunks: n });
+      } catch (e) {
+        if (!failed) [failed, failure] = [true, signal?.aborted ? signal.reason : e];
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(t.uploadConcurrency, n) }, worker));
+  if (failed) throw failure;
   // What was hashed is what is stored; a source that has grown since would
   // be stored cut short.
   if (await src.grewPastSize()) throw new IntegrityError(`the file grew during the upload: it holds more than the ${src.size} bytes hashed`);
@@ -100,34 +121,77 @@ export function checkHashed(dataHash: Uint8Array, want: Uint8Array | undefined):
 // leaves its position to the layout and is written at a fresh one from
 // NextTokens, up to reTokenAttempts positions in all, after a backoff when a
 // replica could not be reached and at once when it refused. All share the
-// chunk's one retry window.
-async function uploadChunk(env: Env, grants: Grants, fileId: bigint, i: number, initial: bigint, chunk: Uint8Array, signal?: AbortSignal): Promise<bigint> {
+// chunk's one retry window. Re-tokens are taken in turn: a chunk that
+// re-tokens holds its upload's turn until it commits or gives up, so its
+// fresh positions are consecutive, as with one chunk in flight, and walk the
+// stripes; a node full or down costs it that stripe, not every attempt,
+// however many chunks of the window met the node at once.
+async function uploadChunk(env: Env, grants: Grants, turn: Turn, fileId: bigint, i: number, initial: bigint, chunk: Uint8Array, signal?: AbortSignal): Promise<bigint> {
   const t = env.tuning;
   const until = Date.now() + t.retryWindowMs;
   let pause = t.retryBackoffMs;
   let pos = initial;
   let last: NotCommitted | undefined;
-  for (let attempt = 1; attempt <= t.reTokenAttempts; attempt++) {
-    try {
-      await chainWrite(env, grants, pos, chunk, until, signal);
-      return pos;
-    } catch (e) {
-      if (!(e instanceof NotCommitted)) throw e;
-      last = e;
+  let release: (() => void) | undefined;
+  try {
+    for (let attempt = 1; attempt <= t.reTokenAttempts; attempt++) {
+      try {
+        await chainWrite(env, grants, pos, chunk, until, signal);
+        return pos;
+      } catch (e) {
+        if (!(e instanceof NotCommitted)) throw e;
+        last = e;
+      }
+      signal?.throwIfAborted();
+      if (attempt === t.reTokenAttempts) break;
+      if (isTransient(last.cause)) {
+        // The replica could not be reached, and a fresh position may well be
+        // on its stripe too: give it a moment first.
+        await sleep(Math.min(pause, t.retryMaxBackoffMs), signal);
+        pause = Math.min(2 * pause, t.retryMaxBackoffMs);
+      }
+      release ??= await turn.take(signal);
+      const tok = await retryControlPlane(t, isTransient, () => env.placement.tokens(fileId, 1, signal), signal);
+      grants.add(tok.startPos, 1n, tok.capability);
+      pos = tok.startPos;
     }
-    signal?.throwIfAborted();
-    if (attempt === t.reTokenAttempts) break;
-    if (isTransient(last.cause)) {
-      // The replica could not be reached, and a fresh position may well be
-      // on its stripe too: give it a moment first.
-      await sleep(Math.min(pause, t.retryMaxBackoffMs), signal);
-      pause = Math.min(2 * pause, t.retryMaxBackoffMs);
-    }
-    const tok = await retryControlPlane(t, isTransient, () => env.placement.tokens(fileId, 1, signal), signal);
-    grants.add(tok.startPos, 1n, tok.capability);
-    pos = tok.startPos;
+  } finally {
+    release?.();
   }
   throw new StorageError(`chunk ${i}: not committed after ${t.reTokenAttempts} attempts (last position ${pos}): ${last!.message}`, { cause: last });
+}
+
+// Turn is held by one chunk of an upload at a time, in the order they ask:
+// the chunk re-tokening (see uploadChunk).
+class Turn {
+  private tail: Promise<void> = Promise.resolve();
+
+  // take waits for the turn and resolves with its release. An abort while
+  // waiting rejects with the signal's reason and passes the turn on.
+  async take(signal?: AbortSignal): Promise<() => void> {
+    let release!: () => void;
+    const mine = new Promise<void>((r) => (release = r));
+    const before = this.tail;
+    this.tail = before.then(() => mine);
+    try {
+      await abortable(before, signal);
+    } catch (e) {
+      release();
+      throw e;
+    }
+    return release;
+  }
+}
+
+// abortable is p, or the signal's reason once it aborts first.
+function abortable(p: Promise<void>, signal?: AbortSignal): Promise<void> {
+  if (!signal) return p;
+  return new Promise((resolve, reject) => {
+    if (signal.aborted) return reject(signal.reason);
+    const onAbort = () => reject(signal.reason);
+    signal.addEventListener("abort", onAbort, { once: true });
+    p.then(resolve, reject).finally(() => signal.removeEventListener("abort", onAbort));
+  });
 }
 
 // storedChunks tells a resumed upload which of its n chunks, reserved from

@@ -216,9 +216,8 @@ func TestPrincipalsAndAccountsSendTheIDs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cursor != 4712 || len(es) != 1 || es[0].Account.Status != "closing" ||
-		es[0].Limits["stored_bytes"] != 1_099_511_627_776 || es[0].Verdict.Reason != ReasonClosed {
-		t.Errorf("accounts: cursor %d, %+v; want cursor 4712 and one closing account of 1 TiB stored_bytes, stopped as closed",
+	if cursor != 4712 || len(es) != 1 || es[0].Account.Status != "closing" || es[0].Verdict.Reason != ReasonClosed {
+		t.Errorf("accounts: cursor %d, %+v; want cursor 4712 and one closing account, stopped as closed",
 			cursor, es)
 	}
 

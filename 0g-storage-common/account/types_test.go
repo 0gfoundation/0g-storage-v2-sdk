@@ -55,9 +55,14 @@ func TestTypesDecodeTheServiceAnswers(t *testing.T) {
 			Principals []Bundle `json:"principals"`
 			Cursor     Cursor   `json:"cursor"`
 		}
+		// An entry also carries the account level's bounds, which Entry
+		// leaves out: storage reads none of them.
 		accountsAnswer struct {
-			Accounts []Entry `json:"accounts"`
-			Cursor   Cursor  `json:"cursor"`
+			Accounts []struct {
+				Entry
+				Limits map[string]int64 `json:"limits"`
+			} `json:"accounts"`
+			Cursor Cursor `json:"cursor"`
 		}
 		verdictsAnswer struct {
 			Verdicts []Verdict `json:"verdicts"`

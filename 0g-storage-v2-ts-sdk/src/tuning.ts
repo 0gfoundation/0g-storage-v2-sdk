@@ -30,8 +30,10 @@ export interface Tuning {
   // after a WRONG_EPOCH or a RECONFIG_PENDING.
   epochWaitTimeoutMs: number;
   epochWaitPollMs: number;
-  // Chunks a download reads at once.
+  // Chunks a download reads at once, and chunks a direct upload writes at
+  // once (the Go client's UploadConcurrency), each down its own chain.
   downloadConcurrency: number;
+  uploadConcurrency: number;
   // A node connection unused this long is closed.
   idleConnTimeoutMs: number;
   // How long a relayer request waits for its answer's headers, and between
@@ -77,6 +79,7 @@ export const DEFAULT_TUNING: Readonly<Tuning> = Object.freeze({
   epochWaitTimeoutMs: 10_000,
   epochWaitPollMs: 250,
   downloadConcurrency: 4,
+  uploadConcurrency: 4,
   idleConnTimeoutMs: 5 * 60_000,
   relayerTimeoutMs: 15 * 60_000,
   relayerBodyIdleMs: 60_000,

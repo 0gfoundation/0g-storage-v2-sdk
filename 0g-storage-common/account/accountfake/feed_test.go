@@ -102,7 +102,7 @@ func (w world) churn(n int) {
 
 // lookUp is the entry the layout's account lookup of id answers, asking for
 // the account's own verdict.
-func (w world) lookUp(t *testing.T, id string) account.Entry {
+func (w world) lookUp(t *testing.T, id string) entryBody {
 	t.Helper()
 	var got accountsAnswer
 	if status := call(t, w.f, w.layout, http.MethodPost, "/v1/accounts:lookup", idsBody(id), &got); status != http.StatusOK ||
@@ -677,7 +677,7 @@ func TestFakeFeedPrunedIsGone(t *testing.T) {
 func TestFakeRestorePutsEveryThingBack(t *testing.T) {
 	w := newWorld(t)
 	held, rejected, applied := w.items(1)[0], w.items(1)[0], w.items(1)[0]
-	w.f.SetLimit(LevelKey, w.k, "stored_bytes", 1<<30)
+	w.f.SetLimit(LevelKey, w.k, "hot_tickets_per_minute", 60)
 	w.f.Hold(held.EventID)
 	w.f.Reject(rejected.EventID, account.ReasonBadItem)
 	w.report(t, applied)
@@ -688,7 +688,7 @@ func TestFakeRestorePutsEveryThingBack(t *testing.T) {
 		w.f.SetAccountStatus(w.a, "closing")
 		w.f.SetRole(w.p, "member")
 		w.f.RevokeKey(w.k)
-		w.f.SetLimit(LevelKey, w.k, "stored_bytes", 1<<20)
+		w.f.SetLimit(LevelKey, w.k, "hot_tickets_per_minute", 30)
 		w.f.SetProductLimits(DefaultConfig().Limits[:4])
 		w.f.SetBalance(w.a, -1)
 		w.f.SetBudget(LevelKey, w.k, 1, 0)

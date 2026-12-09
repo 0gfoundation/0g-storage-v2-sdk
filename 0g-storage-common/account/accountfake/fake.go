@@ -118,12 +118,11 @@ type Config struct {
 // 30 s, a serving verdict nothing asks for kept 86400 s), with storage
 // registered as spec §8.1, §10.3 and §16 require, not as
 // config.example.toml's example storage entry: no keys, which a test lists;
-// the flags upload, delete, hot and kv, on; stored_bytes, a quantity in bytes
-// up to 1099511627776 (1 TiB, the ceiling storage's deployment registers);
-// hot_tickets_per_minute, a rate in tickets up to 600; the SKUs storage
-// (tib-hours, recurring) and hot (gib); allowance_share 1.0; max_item_micros
-// 100000000; and max_window_secs 86400, at least the billing worker's
-// report_window_secs. Sign-in follows the service's defaults for [session]
+// the flags upload, delete, hot and kv, on; hot_tickets_per_minute, a rate
+// in tickets up to 600; no quantity (storage has no stored-bytes quota, spec
+// S16); the SKUs storage (tib-hours, recurring) and hot (gib);
+// allowance_share 1.0; max_item_micros 100000000; and max_window_secs 86400,
+// at least the billing worker's report_window_secs. Sign-in follows the service's defaults for [session]
 // (a session of 604800 s), [auth.email] (a code good for 600 s),
 // [auth.wallet] (an Issued At at most 60 s ahead, a nonce good for 300 s)
 // and [keys] (a nonce good for 300 s, 50 live keys a principal), the console
@@ -133,7 +132,6 @@ func DefaultConfig() Config {
 	return Config{
 		Product: "storage",
 		Limits: []Limit{flag("upload"), flag("delete"), flag("hot"), flag("kv"),
-			{Name: "stored_bytes", Kind: "quantity", Unit: "bytes", Ceiling: 1 << 40},
 			{Name: "hot_tickets_per_minute", Kind: "rate", Unit: "tickets", Ceiling: 600}},
 		SKUs:              []SKU{{Name: "storage", Unit: "tib-hours", Recurring: true}, {Name: "hot", Unit: "gib"}},
 		AllowanceShare:    1.0,

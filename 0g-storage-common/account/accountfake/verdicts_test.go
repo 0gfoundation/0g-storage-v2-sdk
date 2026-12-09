@@ -81,7 +81,7 @@ func (w world) keyBundle(t *testing.T) account.Bundle {
 
 // accountEntry is the entry the layout's account lookup of a answers: its
 // verdict is the entry (a) alone's.
-func (w world) accountEntry(t *testing.T) account.Entry {
+func (w world) accountEntry(t *testing.T) entryBody {
 	t.Helper()
 	var got accountsAnswer
 	if status := call(t, w.f, w.layout, http.MethodPost, "/v1/accounts:lookup", idsBody(w.a), &got); status != http.StatusOK ||
