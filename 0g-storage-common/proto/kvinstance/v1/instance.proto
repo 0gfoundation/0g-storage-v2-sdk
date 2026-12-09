@@ -1,0 +1,277 @@
+syntax = "proto3";
+
+package kvinstance.v1;
+
+option go_package = "github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-common/proto/gen/kvinstancev1;kvinstancev1";
+
+import "kv/v1/kv.proto";
+import "layout/v1/layout.proto";
+
+// Instance is a KV instance's API (transactional-kv-design.md §3.1), what an
+// app's SDK calls. It is stateless: Begin returns a snapshot, reads take the
+// commit they read at, the SDK keeps a transaction's read set and buffered
+// writes, and Commit carries them all in one client-streamed call. No
+// transaction lives on the instance, so none can leak.
+//
+// The instance listens on loopback by default and acts as its operator for
+// whoever reaches it, as a local daemon does: the API is unauthenticated.
+service Instance {
+  // Status is the instance's applied commit number and whether its replay
+  // halted (a log entry of a format version it does not know, or a store
+  // from another log). A halted instance still serves reads.
+  rpc Status(StatusRequest) returns (StatusResponse);
+
+  // Begin returns the snapshot a transaction reads at: the applied number,
+  // after syncing to min_commit when it is ahead, or to the layout's last
+  // commit when fresh. A min_commit past the layout's last is OUT_OF_RANGE.
+  rpc Begin(BeginRequest) returns (BeginResponse);
+
+  // Get streams a key's value as of commit at (0: the applied number). The
+  // first part carries the metadata, later parts the value in pieces of at
+  // most 1 MiB. fresh, or an at past the applied number, syncs first; an at
+  // past the layout's last commit is OUT_OF_RANGE.
+  rpc Get(GetRequest) returns (stream GetPart);
+
+  // Scan returns live keys in order at one snapshot, a page at a time. A
+  // value up to the instance's [kv] scan_value_limit comes inline; a larger
+  // one comes as its size, for a Get at the same at.
+  rpc Scan(ScanRequest) returns (ScanResponse);
+
+  // Commit runs a transaction: a header (the snapshot and the reads), then
+  // each write, a put followed by data parts summing to its size. The
+  // instance checks the reads against what it has applied (the pre-check)
+  // and uploads the record. The reply is a stream: an uploaded event once the
+  // record is uploaded — none for a transaction that wrote nothing, one the
+  // pre-check aborted, or a resolve — which the caller answers with an ack
+  // naming the record before the instance makes any Commit attempt; then the
+  // reply, which ends the call. The caller sends end after the writes and
+  // keeps its side open. A stream that ends or breaks before the ack commits
+  // nothing: the instance releases the record. Once acknowledged, the Commit
+  // runs to its decision whatever the caller does, retrying an unknown
+  // outcome with the same record. A transaction that wrote nothing commits at
+  // its snapshot without an upload. A halted instance refuses with
+  // FAILED_PRECONDITION.
+  //
+  // A header naming a record and its declaration resolves an earlier attempt
+  // whose outcome was unknown: its writes carry their sizes and no data, in
+  // their original order, and the instance commits that record again rather
+  // than uploading another, so the answer is the original one. A resolve
+  // whose reads and writes declare anything else is INVALID_ARGUMENT.
+  rpc Commit(stream CommitPart) returns (stream CommitEvent);
+
+  // The stream calls forward to the layout's KVService with the instance's
+  // operator as the caller (transactional-kv-design.md §7, §8).
+  rpc CreateStream(CreateStreamRequest) returns (kv.v1.StreamInfo);
+  rpc GetStream(StreamRequest) returns (kv.v1.StreamInfo);
+  rpc GrantAdmin(MemberRequest) returns (kv.v1.StreamInfo);
+  // RenounceAdmin drops the operator's own admin role.
+  rpc RenounceAdmin(StreamRequest) returns (kv.v1.StreamInfo);
+  rpc GrantWriter(MemberRequest) returns (kv.v1.StreamInfo);
+  rpc RevokeWriter(MemberRequest) returns (kv.v1.StreamInfo);
+  // SetWriterCap sets (capped true, 0 included) or clears (capped false) the
+  // writer principal_id's record bytes a day, on the operator's authority.
+  rpc SetWriterCap(WriterCapRequest) returns (kv.v1.StreamInfo);
+  // RevokeAdmin removes principal_id's admin role; only the owner may.
+  rpc RevokeAdmin(MemberRequest) returns (kv.v1.StreamInfo);
+  // OfferOwnership offers the stream to the account to_account; only the
+  // owner may.
+  rpc OfferOwnership(OfferRequest) returns (kv.v1.StreamInfo);
+  // WithdrawOffer withdraws the owner's pending offer.
+  rpc WithdrawOffer(StreamRequest) returns (kv.v1.StreamInfo);
+  // AcceptOwnership makes the operator's account the owner of a stream
+  // offered to it.
+  rpc AcceptOwnership(StreamRequest) returns (kv.v1.StreamInfo);
+  // DropStream drops the stream at once; only the owner may.
+  rpc DropStream(StreamRequest) returns (kv.v1.StreamInfo);
+}
+
+message StatusRequest {}
+
+message StatusResponse {
+  uint64 applied = 1;
+  bool halted = 2;
+  string halt_reason = 3;
+  // operator is the address the instance commits as.
+  string operator = 4;
+}
+
+message BeginRequest {
+  uint64 min_commit = 1;
+  bool fresh = 2;
+}
+
+message BeginResponse {
+  uint64 snapshot = 1;
+}
+
+message GetRequest {
+  bytes stream = 1;
+  bytes key = 2;
+  uint64 at = 3;
+  bool fresh = 4;
+}
+
+// GetPart is one message of a Get's reply. The first carries found, version
+// (the commit that last wrote the key), at (the commit the read reflects)
+// and size; later ones carry data only.
+message GetPart {
+  bool found = 1;
+  uint64 version = 2;
+  uint64 at = 3;
+  uint64 size = 4;
+  bytes data = 5;
+}
+
+// ScanRequest reads [from, to) (an empty to: to the end), or the keys with
+// prefix instead, at most limit of them, last first when reverse. at is the
+// snapshot (0: the applied number), and cursor the previous page's, which
+// carries on at the same at.
+message ScanRequest {
+  bytes stream = 1;
+  bytes from = 2;
+  bytes to = 3;
+  bytes prefix = 4;
+  uint32 limit = 5;
+  bool reverse = 6;
+  uint64 at = 7;
+  bytes cursor = 8;
+}
+
+// ScanEntry is one live key. value is set when inline; otherwise size is
+// the value's length, for a Get.
+message ScanEntry {
+  bytes key = 1;
+  uint64 version = 2;
+  uint64 size = 3;
+  bytes value = 4;
+  bool inline = 5;
+}
+
+// ScanResponse is one page: at is its snapshot, cursor empty at the end.
+message ScanResponse {
+  repeated ScanEntry entries = 1;
+  uint64 at = 2;
+  bytes cursor = 3;
+}
+
+// ReadSet is what a transaction read in one stream: its raw keys (the
+// instance hashes them), or the whole stream for a scan.
+message ReadSet {
+  bytes stream = 1;
+  repeated bytes keys = 2;
+  bool whole_stream = 3;
+}
+
+// CommitHeader opens a Commit: the snapshot read at and the reads. record,
+// when set, is an earlier attempt's record to resolve, and declaration the
+// hash its uploaded event carried.
+message CommitHeader {
+  uint64 snapshot = 1;
+  repeated ReadSet reads = 2;
+  uint64 record = 3;
+  bytes declaration = 4;
+}
+
+// CommitWrite is one write: a delete, or a put of size bytes that the
+// following data parts carry.
+message CommitWrite {
+  bytes stream = 1;
+  bytes key = 2;
+  bool delete = 3;
+  uint64 size = 4;
+}
+
+// CommitPart is one message of a Commit: the header first, then each write
+// followed by its data, in pieces of at most 1 MiB, then end; after the
+// uploaded event, the ack.
+message CommitPart {
+  oneof part {
+    CommitHeader header = 1;
+    CommitWrite write = 2;
+    bytes data = 3;
+    // end: the writes are complete.
+    CommitEnd end = 4;
+    // ack: the caller holds the record uploaded named.
+    CommitAck ack = 5;
+  }
+}
+
+// CommitEnd ends a Commit's writes.
+message CommitEnd {}
+
+// CommitAck acknowledges the uploaded event's record.
+message CommitAck {
+  uint64 record = 1;
+}
+
+// CommitEvent is one message of a Commit's reply: the uploaded event, then
+// the reply.
+message CommitEvent {
+  oneof event {
+    CommitUploaded uploaded = 1;
+    CommitReply reply = 2;
+  }
+}
+
+// CommitUploaded names the transaction's record: a caller whose call breaks
+// after it resolves with this record and declaration, the hash of the Commit
+// the instance declares, opaque to the caller.
+message CommitUploaded {
+  uint64 record = 1;
+  bytes declaration = 2;
+}
+
+// CommitReply is the decision. commit is the commit number when committed
+// (the snapshot for a transaction that wrote nothing). On an abort,
+// conflict_commit, conflict_stream and conflict_key (a 16-byte key hash,
+// empty for a scanned or dropped stream) name the conflict, and detail the
+// reason. unknown: no answer came within the retry window; record is the
+// record to resolve with, and a commit shows up through replay either way.
+message CommitReply {
+  kv.v1.Outcome outcome = 1;
+  uint64 commit = 2;
+  uint64 conflict_commit = 3;
+  bytes conflict_stream = 4;
+  bytes conflict_key = 5;
+  string detail = 6;
+  bool unknown = 7;
+  uint64 record = 8;
+  // refusal is a REFUSED reply's whole Refusal, the layout's
+  // (transactional-kv-design.md §13), retry false: its own REFUSED, or a
+  // definite refusal of the first Commit attempt that the instance settled by
+  // releasing the record; for an account refusal its account_reason,
+  // resets_at and console_url (storage-accounts-design.md §10.3, D9).
+  layout.v1.Refusal refusal = 9;
+}
+
+// CreateStreamRequest names a new stream of the operator's.
+message CreateStreamRequest {
+  string name = 1;
+}
+
+// StreamRequest names a stream by its 16-byte id.
+message StreamRequest {
+  bytes stream = 1;
+}
+
+// MemberRequest changes the role of the principal principal_id in a stream,
+// on the operator's authority.
+message MemberRequest {
+  bytes stream = 1;
+  string principal_id = 2;
+}
+
+// WriterCapRequest sets or clears the cap of the writer principal_id in a
+// stream: max_record_bytes_per_day when capped, no cap otherwise.
+message WriterCapRequest {
+  bytes stream = 1;
+  string principal_id = 2;
+  bool capped = 3;
+  uint64 max_record_bytes_per_day = 4;
+}
+
+// OfferRequest offers a stream to the account to_account.
+message OfferRequest {
+  bytes stream = 1;
+  string to_account = 2;
+}

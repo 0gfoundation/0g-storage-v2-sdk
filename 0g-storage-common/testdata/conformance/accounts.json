@@ -1,0 +1,40 @@
+{
+  "key": "0x4c0883a69102937d6231471b5dbb6204fe5129617082792ae468d01a3f362318",
+  "address": "0x2c7536E3605D9C16a7a3D7b1898e529396a65c23",
+  "registration": [
+    {
+      "account": "01938a8e-0000-7000-8000-000000000001",
+      "principal": "01938a8e-0000-7000-8000-000000000002",
+      "nonce": "7f3a9c1e5b2d4f6a8c0e2b4d6f8a0c2e",
+      "message": "0G account key\naccount: 01938a8e-0000-7000-8000-000000000001\nprincipal: 01938a8e-0000-7000-8000-000000000002\nnonce: 7f3a9c1e5b2d4f6a8c0e2b4d6f8a0c2e",
+      "signature": "0x8f0640341879a5f50cd95940a60e42c342691c6d352f0b1e4a4edd7f63ee96c43601e8a0a849b929c19eaa97f900c34a5768abf7c4348f88cb53fdce1f9b174c1b"
+    },
+    {
+      "account": "01938a8e-0000-7000-8000-000000000003",
+      "principal": "01938a8e-0000-7000-8000-000000000004",
+      "nonce": "ffffffffffffffffffffffffffffffff",
+      "message": "0G account key\naccount: 01938a8e-0000-7000-8000-000000000003\nprincipal: 01938a8e-0000-7000-8000-000000000004\nnonce: ffffffffffffffffffffffffffffffff",
+      "signature": "0xdd67234accdda50f83750f7b12316208ad1349a381f9718e5961d636bf036db65bce781841eabd39e4fb26acddc1266cf4183cfe48602ebb385a2b9b9b87dc1c1b"
+    }
+  ],
+  "signin": [
+    {
+      "domain": "console.example",
+      "uri": "https://console.example",
+      "chain_id": 16602,
+      "nonce": "7f3a9c1e5b2d4f6a8c0e2b4d6f8a0c2e",
+      "issued_at": 1800000000,
+      "message": "console.example wants you to sign in with your Ethereum account:\n0x2c7536E3605D9C16a7a3D7b1898e529396a65c23\n\nSign in to the 0G account service to register a storage key.\n\nURI: https://console.example\nVersion: 1\nChain ID: 16602\nNonce: 7f3a9c1e5b2d4f6a8c0e2b4d6f8a0c2e\nIssued At: 2027-01-15T08:00:00Z",
+      "signature": "0x6a8b8f82c9a3b7092765c22f0ddeb1ee30e2949009d43f3482c1ed7fcfac09db0ced49218efb81fa49ee794f35c62f20cbf73a2f16a10a01b5045b2ed5fe37f01b"
+    },
+    {
+      "domain": "localhost:5173",
+      "uri": "http://localhost:5173",
+      "chain_id": 31337,
+      "nonce": "0123456789abcdef0123456789abcdef",
+      "issued_at": 1803859200,
+      "message": "localhost:5173 wants you to sign in with your Ethereum account:\n0x2c7536E3605D9C16a7a3D7b1898e529396a65c23\n\nSign in to the 0G account service to register a storage key.\n\nURI: http://localhost:5173\nVersion: 1\nChain ID: 31337\nNonce: 0123456789abcdef0123456789abcdef\nIssued At: 2027-03-01T00:00:00Z",
+      "signature": "0x0cac7925a5099001ccd2b3a786f7593c6e24c05c7a41ad0a4a9670d11a9e2d3e2ba1e7c358cc43757b7ca7a40201b85e59734c723ad7d5d9950ad6e6bab642551b"
+    }
+  ]
+}

@@ -1,0 +1,517 @@
+package main
+
+import (
+	"bytes"
+	"encoding/hex"
+	"flag"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/crypto"
+
+	"github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-client/transfer"
+	"github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-common/layoutaddr"
+	layoutv1 "github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-common/proto/gen/layoutv1"
+)
+
+// TestAddTransportFlags_ParsesInsecure: -service-address and -insecure-transport
+// bind and flow into the transfer.Options that drives both the layout and node
+// dials.
+func TestAddTransportFlags_ParsesInsecure(t *testing.T) {
+	fs := flag.NewFlagSet("upload", flag.ContinueOnError)
+	tf := addTransportFlags(fs)
+	if err := fs.Parse([]string{"-service-address", "0x000000000000000000000000000000000000dEaD", "-insecure-transport"}); err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	opts := transportOptions(tf)
+	if opts.LayoutServiceAddress != "0x000000000000000000000000000000000000dEaD" {
+		t.Errorf("LayoutServiceAddress: got %q", opts.LayoutServiceAddress)
+	}
+	if !opts.InsecureTransport {
+		t.Error("InsecureTransport: got false, want true")
+	}
+}
+
+// TestAddTransportFlags_SecureDefault: absent flags default to the secure
+// transport, and an explicitly empty -service-address makes DialLayout fail
+// closed: there is nothing to verify the server against.
+func TestAddTransportFlags_SecureDefault(t *testing.T) {
+	fs := flag.NewFlagSet("upload", flag.ContinueOnError)
+	tf := addTransportFlags(fs)
+	if err := fs.Parse(nil); err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	if transportOptions(tf).InsecureTransport {
+		t.Error("default InsecureTransport: got true, want false (secure by default)")
+	}
+	if err := fs.Parse([]string{"-service-address", ""}); err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	if _, err := transfer.DialLayout("127.0.0.1:1", transportOptions(tf)); err == nil {
+		t.Error("DialLayout secure with no service address: want fail-closed error, got nil")
+	}
+}
+
+// -rpc-timeout and -min-transfer-rate reach the transfer.Options of upload and
+// download; left unset they stay zero, which selects the transfer defaults.
+func TestDataPathFlags(t *testing.T) {
+	fs := flag.NewFlagSet("download", flag.ContinueOnError)
+	df := addDataPathFlags(fs)
+	if err := fs.Parse([]string{"-rpc-timeout", "30s", "-min-transfer-rate", "16384"}); err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	var opts transfer.Options
+	df.apply(&opts)
+	if opts.RPCTimeout != 30*time.Second || opts.MinTransferRate != 16384 {
+		t.Errorf("RPCTimeout=%v MinTransferRate=%d, want 30s and 16384", opts.RPCTimeout, opts.MinTransferRate)
+	}
+
+	fs = flag.NewFlagSet("upload", flag.ContinueOnError)
+	df = addDataPathFlags(fs)
+	if err := fs.Parse(nil); err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	opts = transfer.Options{}
+	df.apply(&opts)
+	if opts.RPCTimeout != 0 || opts.MinTransferRate != 0 {
+		t.Errorf("unset flags gave RPCTimeout=%v MinTransferRate=%d, want zero (the defaults)", opts.RPCTimeout, opts.MinTransferRate)
+	}
+}
+
+// -unreachable-cooldown reaches the transfer.Options of download; left unset
+// it stays zero, which selects the transfer default, and a negative value,
+// which turns the memory off, passes as it is.
+func TestReadFlags(t *testing.T) {
+	for args, want := range map[string]time.Duration{"": 0, "5s": 5 * time.Second, "-1s": -time.Second} {
+		fs := flag.NewFlagSet("download", flag.ContinueOnError)
+		rf := addReadFlags(fs)
+		var argv []string
+		if args != "" {
+			argv = []string{"-unreachable-cooldown", args}
+		}
+		if err := fs.Parse(argv); err != nil {
+			t.Fatalf("parse %q: %v", args, err)
+		}
+		var opts transfer.Options
+		rf.apply(&opts)
+		if opts.UnreachableCooldown != want {
+			t.Errorf("-unreachable-cooldown %q gave %v, want %v", args, opts.UnreachableCooldown, want)
+		}
+	}
+}
+
+func TestDefaultManifestPath(t *testing.T) {
+	cases := []struct {
+		file string
+		want string
+	}{
+		{"foo.bin", "foo.bin.manifest.json"},
+		{"/tmp/data/blob", "/tmp/data/blob.manifest.json"},
+		{"", ".manifest.json"},
+	}
+	for _, c := range cases {
+		if got := defaultManifestPath(c.file); got != c.want {
+			t.Errorf("defaultManifestPath(%q) = %q, want %q", c.file, got, c.want)
+		}
+	}
+}
+
+func TestIsDedupManifest(t *testing.T) {
+	cases := []struct {
+		name string
+		m    transfer.Manifest
+		want bool
+	}{
+		{"zero value (dedup)", transfer.Manifest{}, true},
+		{"data hash only (dedup)", transfer.Manifest{DataHash: strings.Repeat("ab", 32)}, true},
+		{"empty file, real chunk size", transfer.Manifest{ChunkSize: 64, FileSize: 0, Positions: nil}, false},
+		{"normal upload", transfer.Manifest{ChunkSize: 64, FileSize: 320, Positions: []uint64{0, 1, 2, 3, 4}}, false},
+	}
+	for _, c := range cases {
+		if got := isDedupManifest(c.m); got != c.want {
+			t.Errorf("%s: isDedupManifest(%+v) = %v, want %v", c.name, c.m, got, c.want)
+		}
+	}
+}
+
+func TestDescribeUploadFileOutcome(t *testing.T) {
+	// The data hash is what anyone downloads the file by, so an upload
+	// prints it.
+	hash := strings.Repeat("ab", 32)
+
+	t.Run("dedup", func(t *testing.T) {
+		got := describeUploadFileOutcome(42, transfer.Manifest{DataHash: hash}, nil)
+		if !strings.Contains(got, "fileId=42") || !strings.Contains(got, "dedup") || !strings.Contains(got, "dataHash="+hash) {
+			t.Errorf("describeUploadFileOutcome = %q, want fileId=42, dedup and the data hash", got)
+		}
+	})
+
+	t.Run("available", func(t *testing.T) {
+		m := transfer.Manifest{ChunkSize: 64, FileSize: 320, Positions: []uint64{0, 1, 2, 3, 4}, DataHash: hash}
+		got := describeUploadFileOutcome(7, m, nil)
+		if !strings.Contains(got, "fileId=7") || !strings.Contains(got, "available") {
+			t.Errorf("describeUploadFileOutcome = %q, want fileId=7 and available", got)
+		}
+		if !strings.Contains(got, "[0 1 2 3 4]") {
+			t.Errorf("describeUploadFileOutcome = %q, want the positions listed", got)
+		}
+		if !strings.Contains(got, "dataHash="+hash) {
+			t.Errorf("describeUploadFileOutcome = %q, want the data hash", got)
+		}
+	})
+
+	t.Run("not yet available", func(t *testing.T) {
+		err := transfer.ErrNotAvailable{
+			FileID: 9,
+			Failures: []transfer.ProbeFailureInfo{
+				{Position: 3, Endpoint: "10.0.0.1:1", State: "EMPTY"},
+				{Position: 4, Endpoint: "10.0.0.2:1", Unreachable: true},
+			},
+		}
+		m := transfer.Manifest{ChunkSize: 64, FileSize: 320, Positions: []uint64{0, 1, 2, 3, 4}, DataHash: hash}
+		got := describeUploadFileOutcome(9, m, err)
+		if !strings.Contains(got, "fileId=9") || !strings.Contains(got, "not yet available") {
+			t.Errorf("describeUploadFileOutcome = %q, want fileId=9 and not yet available", got)
+		}
+		if !strings.Contains(got, "2 failing position") {
+			t.Errorf("describeUploadFileOutcome = %q, want the failure count", got)
+		}
+		if !strings.Contains(got, "dataHash="+hash) {
+			t.Errorf("describeUploadFileOutcome = %q, want the data hash", got)
+		}
+	})
+}
+
+func TestSummarizeFailures(t *testing.T) {
+	t.Run("empty", func(t *testing.T) {
+		if got := summarizeFailures(nil); got != "" {
+			t.Errorf("summarizeFailures(nil) = %q, want empty", got)
+		}
+	})
+
+	t.Run("state, unreachable and epoch-behind", func(t *testing.T) {
+		fails := []transfer.ProbeFailureInfo{
+			{Position: 1, Endpoint: "10.0.0.1:1", State: "EMPTY"},
+			{Position: 2, Endpoint: "10.0.0.2:1", Unreachable: true},
+			{Position: 2, Endpoint: "10.0.0.3:1", EpochBehind: true},
+		}
+		got := summarizeFailures(fails)
+		if !strings.Contains(got, "pos=1@10.0.0.1:1:EMPTY") {
+			t.Errorf("summarizeFailures = %q, want the EMPTY entry", got)
+		}
+		if !strings.Contains(got, "pos=2@10.0.0.2:1:unreachable") {
+			t.Errorf("summarizeFailures = %q, want the unreachable entry", got)
+		}
+		if !strings.Contains(got, "pos=2@10.0.0.3:1:epoch-behind") {
+			t.Errorf("summarizeFailures = %q, want the epoch-behind entry", got)
+		}
+	})
+
+	// A replica holding other bytes reports DATA; the summary must not read as
+	// a healthy one.
+	t.Run("hash mismatch", func(t *testing.T) {
+		fails := []transfer.ProbeFailureInfo{{Position: 3, Endpoint: "10.0.0.4:1", State: "DATA", HashMismatch: true}}
+		if got := summarizeFailures(fails); !strings.Contains(got, "pos=3@10.0.0.4:1:hash-mismatch") {
+			t.Errorf("summarizeFailures = %q, want the hash-mismatch entry", got)
+		}
+	})
+
+	t.Run("elides beyond 3", func(t *testing.T) {
+		fails := make([]transfer.ProbeFailureInfo, 5)
+		for i := range fails {
+			fails[i] = transfer.ProbeFailureInfo{Position: uint64(i), Endpoint: "10.0.0.1:1", State: "HOLE"}
+		}
+		got := summarizeFailures(fails)
+		if strings.Count(got, "pos=") != 3 {
+			t.Errorf("summarizeFailures = %q, want exactly 3 shown entries", got)
+		}
+		if !strings.Contains(got, "...and 2 more") {
+			t.Errorf("summarizeFailures = %q, want an elision for the remaining 2", got)
+		}
+	})
+}
+
+// A lookup by hash describes the content once and names every file holding an
+// available copy of it.
+func TestDescribeFileCopies(t *testing.T) {
+	hash := bytes.Repeat([]byte{0xab}, 32)
+	resp := &layoutv1.GetFileByHashResponse{
+		FileSize:    320,
+		ChunkHashes: make([]byte, 3*32),
+		Copies:      []*layoutv1.FileCopy{{FileId: 4}, {FileId: 9}},
+	}
+	got := describeFileCopies(hash, resp)
+	for _, want := range []string{"hash=" + hex.EncodeToString(hash), "size=320", "chunks=3", "AVAILABLE", "fileIds=4,9"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("describeFileCopies = %q, want it to contain %q", got, want)
+		}
+	}
+}
+
+// file-status takes a file by exactly one of its id and its data hash.
+func TestFileStatusTakesExactlyOneOfFileAndHash(t *testing.T) {
+	hash := strings.Repeat("ab", 32)
+	for name, args := range map[string][]string{
+		"neither": {"-layout", "127.0.0.1:1"},
+		"both":    {"-layout", "127.0.0.1:1", "-file", "7", "-hash", hash},
+	} {
+		var stderr strings.Builder
+		if code := runFileStatus(args, &stderr); code != 2 {
+			t.Errorf("%s: exit %d, want the usage error 2", name, code)
+		}
+		if !strings.Contains(stderr.String(), "-hash") {
+			t.Errorf("%s: stderr = %q, want it to name -hash", name, stderr.String())
+		}
+	}
+}
+
+// A malformed hash is a usage error, not a lookup that cannot match.
+func TestFileStatusRejectsMalformedHash(t *testing.T) {
+	for _, bad := range []string{"zz", strings.Repeat("ab", 31), "0x" + strings.Repeat("ab", 33)} {
+		var stderr strings.Builder
+		if code := runFileStatus([]string{"-layout", "127.0.0.1:1", "-hash", bad}, &stderr); code != 2 {
+			t.Errorf("-hash %q: exit %d, want the usage error 2", bad, code)
+		}
+	}
+}
+
+func TestDescribeFileStatus(t *testing.T) {
+	resp := &layoutv1.GetFileResponse{
+		User:      "0xabc",
+		FileSize:  320,
+		DataHash:  []byte{0xde, 0xad, 0xbe, 0xef},
+		Status:    layoutv1.FileStatus_FILE_STATUS_AVAILABLE,
+		Positions: []uint64{0, 1, 2, 3, 4},
+	}
+	got := describeFileStatus(7, resp)
+	for _, want := range []string{"fileId=7", "user=0xabc", "size=320", "positions=5", "hash=deadbeef"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("describeFileStatus = %q, want it to contain %q", got, want)
+		}
+	}
+	if !strings.Contains(got, "AVAILABLE") {
+		t.Errorf("describeFileStatus = %q, want the status name", got)
+	}
+}
+
+// ── -user-key resolution ────────────────────────────────────────────────────
+
+func testKeyHex(t *testing.T) (hexKey, addr string) {
+	t.Helper()
+	k, err := crypto.GenerateKey()
+	if err != nil {
+		t.Fatalf("GenerateKey: %v", err)
+	}
+	return hex.EncodeToString(crypto.FromECDSA(k)), crypto.PubkeyToAddress(k.PublicKey).Hex()
+}
+
+// keyFile writes hexKey to a file with the given mode and returns its path.
+func keyFile(t *testing.T, hexKey string, perm os.FileMode) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "user.key")
+	if err := os.WriteFile(path, []byte(hexKey+"\n"), perm); err != nil {
+		t.Fatalf("write key file: %v", err)
+	}
+	// WriteFile is subject to umask, so set the mode explicitly — a test that
+	// means to check the 0644 rejection must actually produce 0644.
+	if err := os.Chmod(path, perm); err != nil {
+		t.Fatalf("chmod key file: %v", err)
+	}
+	return path
+}
+
+// The key names the billed address: it is derived from the key, prefixed or
+// not, and a trailing newline in the file is not part of the key.
+func TestResolveUserKeyDerivesTheAddress(t *testing.T) {
+	key, addr := testKeyHex(t)
+	for _, form := range []string{key, "0x" + key} {
+		got, user, err := resolveUserKey(keyFile(t, form, 0o600))
+		if err != nil {
+			t.Fatalf("resolveUserKey(%q form): %v", form[:4], err)
+		}
+		if got != form || user != addr {
+			t.Errorf("resolveUserKey = (%q…, %s), want the key unchanged and its address %s", got[:4], user, addr)
+		}
+	}
+}
+
+// Every request is billed to the account the key is registered in, so
+// without a key there is nothing to bill: refused locally, naming both ways
+// to give one and how to get one, never the key's address as the account.
+func TestResolveUserKeyRequired(t *testing.T) {
+	t.Setenv("CLIENT_USER_KEY", "")
+	_, _, err := resolveUserKey("")
+	if err == nil || !strings.Contains(err.Error(), "-user-key") || !strings.Contains(err.Error(), "CLIENT_USER_KEY") ||
+		!strings.Contains(err.Error(), "register one with client register") || strings.Contains(err.Error(), "address") {
+		t.Fatalf("resolveUserKey with no key = %v, want an error naming -user-key, CLIENT_USER_KEY and client register, and no address", err)
+	}
+}
+
+// A malformed key is rejected without echoing it.
+func TestResolveUserKeyMalformedLeaksNothing(t *testing.T) {
+	const secret = "not-a-key-but-it-is-secret-shaped"
+	_, _, err := resolveUserKey(keyFile(t, secret, 0o600))
+	if err == nil {
+		t.Fatal("resolveUserKey with a malformed key succeeded")
+	}
+	if strings.Contains(err.Error(), secret) {
+		t.Fatalf("error leaked the key: %q", err)
+	}
+}
+
+// The env var is the fallback, and the flag wins over it.
+func TestResolveUserKeyEnvFallbackAndFlagPrecedence(t *testing.T) {
+	envKey, envAddr := testKeyHex(t)
+	flagKey, flagAddr := testKeyHex(t)
+
+	t.Setenv("CLIENT_USER_KEY", envKey)
+	got, user, err := resolveUserKey("")
+	if err != nil || got != envKey || user != envAddr {
+		t.Fatalf("resolveUserKey with only the env set = (%s, %v), want the env key's address %s", user, err, envAddr)
+	}
+	// With both set the FILE is used, and the address is its key's.
+	if got, user, err = resolveUserKey(keyFile(t, flagKey, 0o600)); err != nil || got != flagKey || user != flagAddr {
+		t.Fatalf("resolveUserKey with both set = (%s, %v), want the file key's address %s", user, err, flagAddr)
+	}
+}
+
+// A key file any other local user can read is refused outright rather than
+// warned about. By the time the request succeeds the key has already been
+// readable, so a warning would be advice about a leak that already happened.
+func TestResolveUserKeyRefusesLooseFileMode(t *testing.T) {
+	key, _ := testKeyHex(t)
+	for _, perm := range []os.FileMode{0o644, 0o640, 0o604, 0o666} {
+		_, _, err := resolveUserKey(keyFile(t, key, perm))
+		if err == nil {
+			t.Fatalf("mode %#o was accepted, want a refusal", perm)
+		}
+		if !strings.Contains(err.Error(), "600") {
+			t.Errorf("mode %#o error %q should name the required mode", perm, err)
+		}
+		if strings.Contains(err.Error(), key) {
+			t.Fatalf("mode %#o error leaked the key: %q", perm, err)
+		}
+	}
+}
+
+// A missing file is a plain error naming the path, not a silent fall-through to
+// the environment: a typo'd -user-key must not quietly bill the env's address.
+func TestResolveUserKeyMissingFileDoesNotFallBackToEnv(t *testing.T) {
+	envKey, _ := testKeyHex(t)
+	t.Setenv("CLIENT_USER_KEY", envKey)
+
+	missing := filepath.Join(t.TempDir(), "absent.key")
+	if _, _, err := resolveUserKey(missing); err == nil {
+		t.Fatal("a missing -user-key file fell back to CLIENT_USER_KEY")
+	}
+}
+
+// TestUploadRequiresAUserKey: every upload is billed to the address its key
+// controls, so the verb refuses to run without one — a usage error, before it
+// opens the file or dials anything.
+func TestUploadRequiresAUserKey(t *testing.T) {
+	t.Setenv("CLIENT_USER_KEY", "")
+	var stdout, stderr strings.Builder
+	code := runUpload([]string{"-layout", "127.0.0.1:1", "-insecure-transport", "-file", "x"}, &stdout, &stderr)
+	if code != 2 {
+		t.Fatalf("upload without a key exited %d; want the usage error 2", code)
+	}
+	if !strings.Contains(stderr.String(), "-user-key") {
+		t.Fatalf("stderr = %q, want it to name -user-key", stderr.String())
+	}
+}
+
+// download reads either a manifest or a data hash, never both and never
+// neither; a hash that is not 32 bytes of hex is refused before any dial.
+func TestDownloadNeedsExactlyOneSource(t *testing.T) {
+	hash := strings.Repeat("ab", 32)
+	for name, args := range map[string][]string{
+		"both":         {"-manifest", "m.json", "-hash", hash},
+		"neither":      {},
+		"short hash":   {"-hash", "abcd"},
+		"non-hex hash": {"-hash", strings.Repeat("zz", 32)},
+	} {
+		var stderr strings.Builder
+		code := runDownload(append([]string{"-layout", "127.0.0.1:1", "-insecure-transport", "-out", filepath.Join(t.TempDir(), "out")}, args...), &stderr)
+		if code != 2 {
+			t.Errorf("%s: exit code %d, want 2", name, code)
+		}
+		if !strings.Contains(stderr.String(), "client download") {
+			t.Errorf("%s: stderr = %q, want a download usage error", name, stderr.String())
+		}
+	}
+}
+
+func TestHashRequiresAFile(t *testing.T) {
+	var stderr strings.Builder
+	if code := runHash([]string{"-insecure-transport"}, &stderr); code != 2 || !strings.Contains(stderr.String(), "usage: client hash") {
+		t.Errorf("exit %d, stderr %q; want 2 and the usage line", code, stderr.String())
+	}
+}
+
+// Without -layout the client dials the testnet's layout service by its name,
+// on port 443, and the flag still overrides it.
+func TestLayoutDefaultsToTestnet(t *testing.T) {
+	fs := flag.NewFlagSet("t", flag.ContinueOnError)
+	tf := addTransportFlags(fs)
+	if err := fs.Parse(nil); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := layoutaddr.Parse(*tf.layout); *tf.layout != testnetLayout || err != nil || got != "galileo-storage-v2-layout.0g.ai:443" {
+		t.Fatalf("default -layout %q dials %q, %v; want the testnet's on 443", *tf.layout, got, err)
+	}
+	if err := fs.Parse([]string{"-layout", "layout.example:9100"}); err != nil {
+		t.Fatal(err)
+	}
+	if *tf.layout != "layout.example:9100" {
+		t.Fatalf("-layout layout.example:9100 gave %q", *tf.layout)
+	}
+}
+
+// Without -service-address the client verifies the layout against the
+// testnet's layout service, and the flag still overrides it.
+func TestServiceAddressDefaultsToTestnet(t *testing.T) {
+	fs := flag.NewFlagSet("t", flag.ContinueOnError)
+	tf := addTransportFlags(fs)
+	if err := fs.Parse(nil); err != nil {
+		t.Fatal(err)
+	}
+	got := transportOptions(tf).LayoutServiceAddress
+	if got != testnetServiceAddress || !common.IsHexAddress(got) || common.HexToAddress(got).Hex() != got {
+		t.Fatalf("default service address = %q, want the testnet's, EIP-55", got)
+	}
+	other := "0x0000000000000000000000000000000000000001"
+	if err := fs.Parse([]string{"-service-address", other}); err != nil {
+		t.Fatal(err)
+	}
+	if got := transportOptions(tf).LayoutServiceAddress; got != other {
+		t.Fatalf("-service-address %s gave %q", other, got)
+	}
+}
+
+// address prints the address a user key controls: the one uploads bill.
+func TestAddressPrintsTheKeysAddress(t *testing.T) {
+	key, addr := testKeyHex(t)
+	var stdout, stderr strings.Builder
+	if code := runAddress([]string{"-user-key", keyFile(t, key, 0o600)}, &stdout, &stderr); code != 0 {
+		t.Fatalf("address exited %d: %s", code, stderr.String())
+	}
+	if got := strings.TrimSpace(stdout.String()); got != addr {
+		t.Fatalf("address printed %q, want %s", got, addr)
+	}
+	if strings.Contains(stdout.String()+stderr.String(), key) {
+		t.Fatal("address echoed the key")
+	}
+}
+
+func TestAddressRequiresAKey(t *testing.T) {
+	t.Setenv("CLIENT_USER_KEY", "")
+	var stdout, stderr strings.Builder
+	if code := runAddress(nil, &stdout, &stderr); code != 2 || !strings.Contains(stderr.String(), "-user-key") {
+		t.Fatalf("address with no key: exit %d, stderr %q; want 2 naming -user-key", code, stderr.String())
+	}
+}

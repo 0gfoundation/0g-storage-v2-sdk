@@ -1,0 +1,365 @@
+syntax = "proto3";
+
+package kv.v1;
+
+option go_package = "github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-common/proto/gen/kvv1;kvv1";
+
+import "layout/v1/layout.proto";
+
+// KVService is the layout's transactional-KV surface
+// (docs/superpowers/specs/transactional-kv-design.md). A transaction uploads
+// its record through LayoutService.SubmitUpload with a kv block, then commits
+// it here: one Commit runs the conflict check and assigns the next dense
+// commit number. Instances replay the commit log through KVSync.
+//
+// Who may call what, enforced by the layout's caller gate in secure mode: the
+// stream admin and ownership calls and ListUncommitted require a user-context
+// binding that controls the caller field; Commit and ReleaseRecord require
+// the binding to own the record. GetStream and KVSync are open reads. With
+// [auth] insecure = true (dev only) there are no bindings: the caller is the
+// one the request names, unproven, still resolved through the account
+// service.
+//
+// A request's caller is the signing key's address. A stream is owned by an
+// account, and its members are principals of any account, named by their
+// account service ids (storage-accounts-design.md §12).
+//
+// It lives in its own file, which the storage node's build does not compile:
+// the node never serves or calls it.
+service KVService {
+  // CreateStream creates the stream keccak256(caller ‖ name)[:16], caller
+  // being the creating key's address, with the caller's account as its owner
+  // and the caller's principal as its creator. A stream is new usage for the
+  // caller's account: refused on account grounds while its verdict stops. A
+  // dropped stream's name cannot be created again.
+  rpc CreateStream(CreateStreamRequest) returns (StreamInfo);
+
+  // GetStream returns a stream's state, owner, members, clocks and tail.
+  rpc GetStream(GetStreamRequest) returns (StreamInfo);
+
+  // GrantAdmin makes principal_id a stream admin; the caller must be an
+  // admin: a stream admin, or a holder of the owner powers (an owner or admin
+  // principal of the owning account).
+  rpc GrantAdmin(MemberRequest) returns (StreamInfo);
+
+  // RenounceAdmin drops the caller's own stream admin role: principal_id is
+  // empty, naming the caller's principal, or names it. A holder of the owner
+  // powers may too, staying an admin by its role in the owning account.
+  rpc RenounceAdmin(MemberRequest) returns (StreamInfo);
+
+  // RevokeAdmin removes a stream admin role; only a holder of the owner
+  // powers may. The owner powers come of a role in the owning account, which
+  // no stream call revokes.
+  rpc RevokeAdmin(MemberRequest) returns (StreamInfo);
+
+  // GrantWriter makes principal_id a writer; the caller must be an admin.
+  rpc GrantWriter(MemberRequest) returns (StreamInfo);
+
+  // RevokeWriter removes a writer at once: no later Commit of theirs to the
+  // stream is decided, their uncommitted records for it are released, and
+  // their cap on it is dropped, so a writer granted again starts uncapped.
+  rpc RevokeWriter(MemberRequest) returns (StreamInfo);
+
+  // SetWriterCap sets or clears the writer principal_id's
+  // max_record_bytes_per_day; the caller must be an admin. capped false
+  // clears it: no cap (AS D10); capped true sets it, 0 included, and a cap
+  // of 0 admits no record bytes. Only a writer of the stream takes a cap,
+  // and revoking the writer drops it. What counts is as WriterCap says; an
+  // upload past the cap is refused REFUSAL_REASON_ACCOUNT with
+  // account_reason writer_cap and resets_at.
+  rpc SetWriterCap(WriterCapRequest) returns (StreamInfo);
+
+  // OfferOwnership offers the stream to the account to_account, replacing
+  // any pending offer; only a holder of the owner powers may. Nothing changes
+  // until the offer is accepted.
+  rpc OfferOwnership(OfferOwnershipRequest) returns (StreamInfo);
+
+  // WithdrawOffer clears the pending offer; only a holder of the owner
+  // powers may.
+  rpc WithdrawOffer(StreamRequest) returns (StreamInfo);
+
+  // AcceptOwnership makes the caller's account, which the pending offer
+  // names, the stream's owner from that second; the caller must be an owner
+  // or admin principal of it. That account pays for the stream from then, so
+  // the acceptance is refused on account grounds while its verdict stops.
+  // The old owner keeps no owner right and no admin role.
+  rpc AcceptOwnership(StreamRequest) returns (StreamInfo);
+
+  // DropStream drops the stream at once; only a holder of the owner powers
+  // may. Commits writing it are refused from the call on, every instance
+  // deletes it when it applies the drop entry, and its id is spent for good.
+  rpc DropStream(StreamRequest) returns (StreamInfo);
+
+  // Commit decides a transaction: committed with the next commit number, or
+  // aborted with its reason. A retried Commit for the same record gets the
+  // original answer.
+  rpc Commit(CommitRequest) returns (CommitResponse);
+
+  // ListUncommitted lists the caller's KV records not yet committed or
+  // released, so a restarted instance can release its orphans.
+  rpc ListUncommitted(ListUncommittedRequest) returns (ListUncommittedResponse);
+
+  // ReleaseRecord gives up one of the caller's uncommitted records. It is a
+  // no-op for a committed record, which is never released.
+  rpc ReleaseRecord(ReleaseRecordRequest) returns (ReleaseRecordResponse);
+
+  // KVSync returns the commit log after commit number from, in order, in a
+  // page bounded by bytes that holds at least one entry.
+  rpc KVSync(KVSyncRequest) returns (KVSyncResponse);
+}
+
+// StreamState is a stream's lifecycle: active until a holder of the owner
+// powers drops it, which first marks it dropping.
+enum StreamState {
+  STREAM_STATE_UNSPECIFIED = 0;
+  STREAM_STATE_ACTIVE = 1;
+  STREAM_STATE_DROPPED = 3;
+  // STREAM_STATE_DROPPING: the owner's DropStream has begun; commits writing
+  // it are refused and it is never resumed, only dropped.
+  STREAM_STATE_DROPPING = 4;
+}
+
+// Role is a stream member's role.
+enum Role {
+  ROLE_UNSPECIFIED = 0;
+  ROLE_ADMIN = 1;
+  ROLE_WRITER = 2;
+}
+
+// Outcome is how a Commit was decided.
+enum Outcome {
+  OUTCOME_UNSPECIFIED = 0;
+  // OUTCOME_COMMITTED: the record holds commit number commit.
+  OUTCOME_COMMITTED = 1;
+  // OUTCOME_CONFLICT: something the transaction read was written (or its
+  // stream dropped) after its snapshot, by conflict_commit.
+  OUTCOME_CONFLICT = 2;
+  // OUTCOME_SNAPSHOT_TOO_OLD: a stream read has evicted cache entries newer
+  // than the snapshot; re-run at a fresh one.
+  OUTCOME_SNAPSHOT_TOO_OLD = 3;
+  // OUTCOME_NEW_SEQUENCER: the snapshot is above the last commit or below the
+  // start mark the layout set on its restart; re-run at a fresh one.
+  OUTCOME_NEW_SEQUENCER = 4;
+  // OUTCOME_REFUSED: the record was refused or released without a conflict
+  // check (detail says why); it is gone.
+  OUTCOME_REFUSED = 5;
+}
+
+// EntryKind is what a commit-log entry decided.
+enum EntryKind {
+  ENTRY_KIND_UNSPECIFIED = 0;
+  // ENTRY_KIND_COMMIT applies a record.
+  ENTRY_KIND_COMMIT = 1;
+  // ENTRY_KIND_DROP deletes drop_stream.
+  ENTRY_KIND_DROP = 2;
+}
+
+// CreateStreamRequest names a new stream of the caller's: its id is
+// keccak256(caller ‖ name)[:16], caller being the creating key's address.
+message CreateStreamRequest {
+  string caller = 1;
+  // name is at most 256 bytes.
+  string name = 2;
+}
+
+// GetStreamRequest names a stream by its 16-byte id.
+message GetStreamRequest {
+  bytes stream = 1;
+}
+
+// MemberRequest changes the role of the principal principal_id in a stream,
+// on the caller's authority.
+message MemberRequest {
+  string caller = 1;
+  bytes stream = 2;
+  string principal_id = 3;
+}
+
+// WriterCapRequest sets (capped true) or clears (capped false) the writer
+// principal_id's cap in a stream, on the caller's authority.
+message WriterCapRequest {
+  string caller = 1;
+  bytes stream = 2;
+  string principal_id = 3;
+  bool capped = 4;
+  uint64 max_record_bytes_per_day = 5;
+}
+
+// WriterCap is a writer's cap: the most record bytes of the writer
+// principal_id the stream counts on one UTC day. A record counts its size
+// from its admission at upload, committed or not, on the UTC day it was
+// submitted, until it is released.
+message WriterCap {
+  string principal_id = 1;
+  uint64 max_record_bytes_per_day = 2;
+}
+
+// OfferOwnershipRequest offers the caller's stream to the account
+// to_account.
+message OfferOwnershipRequest {
+  string caller = 1;
+  bytes stream = 2;
+  string to_account = 3;
+}
+
+// StreamRequest names a stream the caller acts on.
+message StreamRequest {
+  string caller = 1;
+  bytes stream = 2;
+}
+
+// StreamInfo is a stream as the layout holds it. The times are unix seconds,
+// 0 when unset.
+message StreamInfo {
+  bytes stream = 1;
+  string name = 2;
+  // creator_principal is the principal that created the stream.
+  string creator_principal = 3;
+  StreamState state = 5;
+  // admins and writers are the principal ids granted those roles; the owning
+  // account's owner and admin principals are admins by their role and are
+  // not listed.
+  repeated string admins = 6;
+  repeated string writers = 7;
+  // tail is the last commit that wrote the stream; 0 if none.
+  uint64 tail = 8;
+  // drop_mark is the drop entry's commit number; 0 while not dropped.
+  uint64 drop_mark = 9;
+  // owner_account is the account that owns the stream: it pays for the
+  // stream, may drop it and transfers it.
+  string owner_account = 11;
+  // pending_account is the account a pending offer names; empty for none.
+  string pending_account = 12;
+  int64 dropped_at = 15;
+  // writer_caps are the capped writers' caps; a writer not listed has none.
+  repeated WriterCap writer_caps = 16;
+}
+
+// StreamKeys is one stream's key hashes in a commit.
+message StreamKeys {
+  bytes stream = 1;
+  // keys are 16-byte key hashes, keccak256(key)[:16].
+  repeated bytes keys = 2;
+  // whole_stream: the transaction scanned the stream, so any later commit to
+  // it conflicts (reads only).
+  bool whole_stream = 3;
+}
+
+// StreamBytes is a record's bytes in one stream, or a stream's total.
+message StreamBytes {
+  bytes stream = 1;
+  uint64 bytes = 2;
+}
+
+// CommitRequest asks to commit an available KV record of the caller's.
+message CommitRequest {
+  // record is the record's file id.
+  uint64 record = 1;
+  uint32 format_version = 2;
+  // snapshot is S, the commit number the transaction read at.
+  uint64 snapshot = 3;
+  repeated StreamKeys reads = 4;
+  // writes name exactly the record's streams.
+  repeated StreamKeys writes = 5;
+  // counts are the record's bytes per stream written, summing to its size.
+  repeated StreamBytes counts = 6;
+}
+
+// CommitResponse is the decision. On a conflict, conflict_commit names the
+// commit, conflict_stream the stream and conflict_key the 16-byte key hash
+// (empty for a scanned or dropped stream).
+message CommitResponse {
+  Outcome outcome = 1;
+  uint64 commit = 2;
+  uint64 conflict_commit = 3;
+  bytes conflict_stream = 4;
+  bytes conflict_key = 5;
+  string detail = 6;
+  // entries are the log after the snapshot, as KVSync pages them, so an
+  // active instance stays current.
+  repeated LogEntry entries = 7;
+  // snapshot_tag is the snapshot's entry's tag, when 1 ≤ snapshot ≤ last;
+  // empty when the snapshot is 0 or past the log.
+  bytes snapshot_tag = 8;
+  // refusal is a REFUSED reply's whole Refusal, kept in the released
+  // record's tombstone so a retried Commit answers it too
+  // (transactional-kv-design.md §13): its reason, retry false (the record is
+  // released, so the same Commit never passes), and for an account refusal
+  // its account_reason and resets_at, with the layout's [account]
+  // console_url (storage-accounts-design.md §10.3, D9).
+  layout.v1.Refusal refusal = 9;
+}
+
+// ListUncommittedRequest names the caller.
+message ListUncommittedRequest {
+  string caller = 1;
+}
+
+// ListUncommittedResponse lists the caller's uncommitted record ids.
+message ListUncommittedResponse {
+  repeated uint64 records = 1;
+}
+
+// ReleaseRecordRequest names a record of the caller's, and the Refusal the
+// caller gives it up for: its tombstone names that reason, RELEASED when it
+// names none, so a resolve of the record gets it, and for an account refusal
+// its account_reason (at most 64 bytes of a-z, 0-9 and _) and resets_at
+// (never below 0) too; InvalidArgument otherwise (D9). Its retry and
+// console_url are not kept: a resolve answers retry false and the layout's
+// [account] console_url.
+message ReleaseRecordRequest {
+  uint64 record = 1;
+  layout.v1.Refusal refusal = 2;
+}
+
+// ReleaseRecordResponse is empty.
+message ReleaseRecordResponse {}
+
+// KVSyncRequest asks for the log after commit from, at most limit entries
+// (at most 1,000; 0 means the most).
+message KVSyncRequest {
+  uint64 from = 1;
+  uint32 limit = 2;
+}
+
+// KVSyncResponse is one page of the log; last is the last commit number.
+message KVSyncResponse {
+  repeated LogEntry entries = 1;
+  uint64 last = 2;
+  // from_tag is entry from's tag, when 1 ≤ from ≤ last; empty when from is 0
+  // or past the log. An instance asks from its applied number and checks
+  // this against the tag it holds before any entry of the page applies.
+  bytes from_tag = 3;
+}
+
+// LogEntry is one decided commit number: a commit of a record, or a drop.
+message LogEntry {
+  uint64 commit = 1;
+  EntryKind kind = 2;
+  // record, data_hash, size, positions and chunk_hashes locate the record
+  // (packed 32-byte chunk hashes in chunk order), so an instance needs no
+  // further call to read it.
+  uint64 record = 3;
+  bytes data_hash = 4;
+  int64 size = 5;
+  repeated uint64 positions = 6;
+  bytes chunk_hashes = 7;
+  // committer_principal is the principal of the record's writer.
+  string committer_principal = 8;
+  uint32 format_version = 9;
+  repeated StreamBytes counts = 10;
+  // write_keys_hash is keccak256 of the sorted cache keys the commit wrote,
+  // which an instance checks the record's index against.
+  bytes write_keys_hash = 11;
+  // drop_stream is the dropped stream of a drop entry.
+  bytes drop_stream = 12;
+  // reclaimed: every stream the record wrote has been dropped and its bytes
+  // released; an instance applies nothing.
+  bool reclaimed = 13;
+  // tag is 16 random bytes the layout drew when it decided this entry, kept
+  // with it and never changed (transactional-kv-design.md §5.4): an entry
+  // decided again under its number, after the database was restored from a
+  // backup, has another. An instance checks the entry it applied last
+  // against it on every page and reply.
+  bytes tag = 14;
+}

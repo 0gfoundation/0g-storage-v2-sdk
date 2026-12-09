@@ -1,0 +1,158 @@
+{
+  "refusals": [
+    {
+      "name": "reconfig-pending",
+      "code": 9,
+      "message": "refused: reconfig-pending",
+      "reason": "REFUSAL_REASON_RECONFIG_PENDING",
+      "retry": true,
+      "status": "08091219726566757365643a207265636f6e6669672d70656e64696e671a2d0a25747970652e676f6f676c65617069732e636f6d2f6c61796f75742e76312e5265667573616c120408011001"
+    },
+    {
+      "name": "stripe-down",
+      "code": 14,
+      "message": "refused: stripe-down",
+      "reason": "REFUSAL_REASON_STRIPE_DOWN",
+      "retry": true,
+      "status": "080e1214726566757365643a207374726970652d646f776e1a2d0a25747970652e676f6f676c65617069732e636f6d2f6c61796f75742e76312e5265667573616c120408021001"
+    },
+    {
+      "name": "retry-budget",
+      "code": 8,
+      "message": "refused: retry-budget",
+      "reason": "REFUSAL_REASON_RETRY_BUDGET",
+      "retry": false,
+      "status": "08081215726566757365643a2072657472792d6275646765741a2b0a25747970652e676f6f676c65617069732e636f6d2f6c61796f75742e76312e5265667573616c12020803"
+    },
+    {
+      "name": "pending-cap",
+      "code": 8,
+      "message": "refused: pending-cap",
+      "reason": "REFUSAL_REASON_PENDING_CAP",
+      "retry": false,
+      "status": "08081214726566757365643a2070656e64696e672d6361701a2b0a25747970652e676f6f676c65617069732e636f6d2f6c61796f75742e76312e5265667573616c12020804"
+    },
+    {
+      "name": "kv-record-cap",
+      "code": 8,
+      "message": "refused: kv-record-cap",
+      "reason": "REFUSAL_REASON_KV_RECORD_CAP",
+      "retry": false,
+      "status": "08081216726566757365643a206b762d7265636f72642d6361701a2b0a25747970652e676f6f676c65617069732e636f6d2f6c61796f75742e76312e5265667573616c12020805"
+    },
+    {
+      "name": "stream-unknown",
+      "code": 5,
+      "message": "refused: stream-unknown",
+      "reason": "REFUSAL_REASON_STREAM_UNKNOWN",
+      "retry": false,
+      "status": "08051217726566757365643a2073747265616d2d756e6b6e6f776e1a2b0a25747970652e676f6f676c65617069732e636f6d2f6c61796f75742e76312e5265667573616c12020806"
+    },
+    {
+      "name": "stream-dropped",
+      "code": 9,
+      "message": "refused: stream-dropped",
+      "reason": "REFUSAL_REASON_STREAM_DROPPED",
+      "retry": false,
+      "status": "08091217726566757365643a2073747265616d2d64726f707065641a2b0a25747970652e676f6f676c65617069732e636f6d2f6c61796f75742e76312e5265667573616c12020808"
+    },
+    {
+      "name": "not-a-writer",
+      "code": 7,
+      "message": "refused: not-a-writer",
+      "reason": "REFUSAL_REASON_NOT_A_WRITER",
+      "retry": false,
+      "status": "08071215726566757365643a206e6f742d612d7772697465721a2b0a25747970652e676f6f676c65617069732e636f6d2f6c61796f75742e76312e5265667573616c12020809"
+    },
+    {
+      "name": "released",
+      "code": 9,
+      "message": "refused: released",
+      "reason": "REFUSAL_REASON_RELEASED",
+      "retry": false,
+      "status": "08091211726566757365643a2072656c65617365641a2b0a25747970652e676f6f676c65617069732e636f6d2f6c61796f75742e76312e5265667573616c1202080f"
+    },
+    {
+      "name": "authorization-missing",
+      "code": 7,
+      "message": "refused: authorization-missing",
+      "reason": "REFUSAL_REASON_AUTHORIZATION_MISSING",
+      "retry": false,
+      "status": "0807121e726566757365643a20617574686f72697a6174696f6e2d6d697373696e671a2b0a25747970652e676f6f676c65617069732e636f6d2f6c61796f75742e76312e5265667573616c12020810"
+    },
+    {
+      "name": "authorization-invalid",
+      "code": 7,
+      "message": "refused: authorization-invalid",
+      "reason": "REFUSAL_REASON_AUTHORIZATION_INVALID",
+      "retry": false,
+      "status": "0807121e726566757365643a20617574686f72697a6174696f6e2d696e76616c69641a2b0a25747970652e676f6f676c65617069732e636f6d2f6c61796f75742e76312e5265667573616c12020811"
+    },
+    {
+      "name": "authorization-expired",
+      "code": 7,
+      "message": "refused: authorization-expired",
+      "reason": "REFUSAL_REASON_AUTHORIZATION_EXPIRED",
+      "retry": false,
+      "status": "0807121e726566757365643a20617574686f72697a6174696f6e2d657870697265641a2b0a25747970652e676f6f676c65617069732e636f6d2f6c61796f75742e76312e5265667573616c12020812"
+    },
+    {
+      "name": "authorization-mismatch",
+      "code": 7,
+      "message": "refused: authorization-mismatch",
+      "reason": "REFUSAL_REASON_AUTHORIZATION_MISMATCH",
+      "retry": false,
+      "status": "0807121f726566757365643a20617574686f72697a6174696f6e2d6d69736d617463681a2b0a25747970652e676f6f676c65617069732e636f6d2f6c61796f75742e76312e5265667573616c12020813"
+    },
+    {
+      "name": "no-hot-node",
+      "code": 14,
+      "message": "refused: no-hot-node",
+      "reason": "REFUSAL_REASON_NO_HOT_NODE",
+      "retry": true,
+      "status": "080e1214726566757365643a206e6f2d686f742d6e6f64651a2d0a25747970652e676f6f676c65617069732e636f6d2f6c61796f75742e76312e5265667573616c120408141001"
+    },
+    {
+      "name": "account-no-funds",
+      "code": 9,
+      "message": "refused: account-no-funds",
+      "reason": "REFUSAL_REASON_ACCOUNT",
+      "account_reason": "no_funds",
+      "console_url": "https://console.example",
+      "retry": false,
+      "status": "08091219726566757365643a206163636f756e742d6e6f2d66756e64731a4e0a25747970652e676f6f676c65617069732e636f6d2f6c61796f75742e76312e5265667573616c122508151a086e6f5f66756e64732a1768747470733a2f2f636f6e736f6c652e6578616d706c65"
+    },
+    {
+      "name": "account-budget-resets",
+      "code": 9,
+      "message": "refused: account-budget-resets",
+      "reason": "REFUSAL_REASON_ACCOUNT",
+      "account_reason": "account_budget",
+      "resets_at": 1767225600,
+      "console_url": "https://console.example",
+      "retry": false,
+      "status": "0809121e726566757365643a206163636f756e742d6275646765742d7265736574731a5a0a25747970652e676f6f676c65617069732e636f6d2f6c61796f75742e76312e5265667573616c123108151a0e6163636f756e745f6275646765742080f2d6ca062a1768747470733a2f2f636f6e736f6c652e6578616d706c65"
+    },
+    {
+      "name": "account-unavailable",
+      "code": 14,
+      "message": "refused: account-unavailable",
+      "reason": "REFUSAL_REASON_ACCOUNT",
+      "account_reason": "account_unavailable",
+      "console_url": "https://console.example",
+      "retry": true,
+      "status": "080e121c726566757365643a206163636f756e742d756e617661696c61626c651a5b0a25747970652e676f6f676c65617069732e636f6d2f6c61796f75742e76312e5265667573616c1232081510011a136163636f756e745f756e617661696c61626c652a1768747470733a2f2f636f6e736f6c652e6578616d706c65"
+    },
+    {
+      "name": "account-writer-cap",
+      "code": 8,
+      "message": "refused: account-writer-cap",
+      "reason": "REFUSAL_REASON_ACCOUNT",
+      "account_reason": "writer_cap",
+      "resets_at": 1764460800,
+      "console_url": "https://console.example",
+      "retry": false,
+      "status": "0808121b726566757365643a206163636f756e742d7772697465722d6361701a560a25747970652e676f6f676c65617069732e636f6d2f6c61796f75742e76312e5265667573616c122d08151a0a7772697465725f636170208092aec9062a1768747470733a2f2f636f6e736f6c652e6578616d706c65"
+    }
+  ]
+}

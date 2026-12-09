@@ -1,0 +1,51 @@
+# The KV instance's configuration. Every key has a ZG_KV_<KEY> environment
+# override, which wins; unknown keys are refused. Durations are integers in
+# the unit their key names: _ms milliseconds, _secs seconds.
+
+[kv]
+# The instance API: unauthenticated, so loopback. Whoever reaches it commits
+# as the operator; widen it only on purpose (ZG_KV_LISTEN).
+listen = "127.0.0.1:7600"
+# Prometheus; "" turns it off.
+metrics_listen = "127.0.0.1:9103"
+# The store lives in <data_dir>/store, values in flight in <data_dir>/spool.
+data_dir = "/var/lib/0g-storage-kv"
+# spool_dir = "/var/lib/0g-storage-kv/spool"
+# Free space a spool write leaves on its filesystem, for the store.
+spool_reserve_bytes = 268435456
+
+# The layout's address: host, host:port, https://host or https://host:port,
+# the port 443 when absent. TLS or plaintext is insecure_transport's to say.
+layout_address = "layout.example:9100"
+# The layout's on-chain identity (hex) the TLS dial verifies.
+layout_service_address = "0x0000000000000000000000000000000000000001"
+insecure_transport = false
+# A storage key of the account that owns this instance's streams, readable
+# by its owner alone (or ZG_KV_STORAGE_KEY).
+storage_key_file = "/etc/0g/kv.key"
+
+max_commit_keys = 10000
+max_inflight_commits = 64
+max_inflight_reads = 256
+scan_value_limit = 65536
+scan_examine_limit = 10000
+commit_retry_window_secs = 120
+commit_attempt_timeout_ms = 30000
+# The longest a Commit's request may pause between parts before its end.
+commit_idle_timeout_secs = 60
+retry_backoff_ms = 500
+replay_prefetch = 8
+replay_prefetch_bytes = 67108864
+
+# The store's memory is about its block cache plus two memtables.
+store_block_cache_bytes = 33554432
+store_write_buffer_bytes = 16777216
+store_max_open_files = 512
+
+storage_rpc_timeout_ms = 5000
+storage_control_plane_wait_secs = 60
+storage_retry_window_ms = 30000
+storage_download_concurrency = 4
+# How long a storage node a read could not reach is asked after the other
+# replicas, unless it answers a read first; 0 turns that off.
+storage_unreachable_cooldown_ms = 30000

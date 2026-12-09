@@ -1,0 +1,856 @@
+syntax = "proto3";
+
+package layout.v1;
+
+option go_package = "github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-common/proto/gen/layoutv1;layoutv1";
+
+// LayoutService exposes the control-plane layout surface.
+//
+// Who may call what, enforced by a server interceptor in secure mode (the
+// layout's internal/callerauth): the ReplaceNode, AddStripes, UpdateEndpoint,
+// ResumeReconfig, AbortReconfig and RemoveStandbyNode admin RPCs are admitted
+// only from an operator on the service's [auth] operators allowlist, proven by
+// the operator-context binding on the caller's TLS client certificate — an
+// empty allowlist refuses them all. SubmitUpload, CompleteUpload, NextTokens
+// and DeleteFile require a user-context binding that controls the billed
+// address (for an existing file, its registered owner), or, from a caller
+// whose user-context binding recovers to an address on the [auth] relayers
+// list, the billed user's signed statement in authorization
+// (relayer-design.md §3): a relayer carries what the user signed and is
+// refused every KV call. AuthorizeHotDownload comes from a relayer alone,
+// carrying the downloader's HotDownload statement: only a relayer signs the
+// ticket it asks for. GetStanding and ListFiles show the user's account
+// (storage-accounts-design.md §6), so they too require a user-context binding
+// that controls user, or from a relayer the user's Standing or List
+// statement. GetLayout, GetFile, GetFileByHash, GetReconfigStatus,
+// FilesAvailable and GetPrices are open reads.
+// AnnounceNode is gated by its own handler: the node's cert binding must
+// recover to the announced provider's on-chain operator. So is
+// ReportHotUsage: the hot node's binding must recover to a key on the
+// layout's [hot] nodes list (hot-storage-design.md §8.1). With [auth]
+// insecure = true (dev only) there are no bindings: a user-gated call's
+// signer is the one the request names, unproven, still resolved through the
+// account service, and the operator-gated calls pass unchecked.
+//
+// The transactional-KV calls are a separate service, kv.v1.KVService
+// (kv/v1/kv.proto), which the layout serves beside this one; only the kv block
+// of SubmitUploadRequest lives here, since a KV record is uploaded as a file is.
+service LayoutService {
+  // GetLayout returns the current epoch layout including segments and routing.
+  rpc GetLayout(GetLayoutRequest) returns (GetLayoutResponse);
+
+  // NextTokens hands the owner of a PENDING file count retry positions,
+  // recorded against the file, and returns the first one.
+  rpc NextTokens(NextTokensRequest) returns (NextTokensResponse);
+
+  // SubmitUpload registers a new upload and reserves its starting position.
+  rpc SubmitUpload(SubmitUploadRequest) returns (SubmitUploadResponse);
+
+  // CompleteUpload marks an upload's positions as written and probes availability.
+  rpc CompleteUpload(CompleteUploadRequest) returns (CompleteUploadResponse);
+
+  // GetFile returns metadata and status for a previously submitted file.
+  rpc GetFile(GetFileRequest) returns (GetFileResponse);
+
+  // GetFileByHash finds AVAILABLE files by data hash, across users: the chunk
+  // hashes once, and up to four copies to read from. Ungated: reads are open.
+  rpc GetFileByHash(GetFileByHashRequest) returns (GetFileByHashResponse);
+
+  // ListFiles lists the AVAILABLE files of user's account, newest first:
+  // descending file id, which grows in submission order (a file's id is its
+  // reservation's first position plus one). Neither pending uploads nor KV
+  // records are listed. User-gated: the caller's binding, or the List statement a relayer
+  // carries, must recover to user (storage-accounts-design.md §6).
+  rpc ListFiles(ListFilesRequest) returns (ListFilesResponse);
+
+  // DeleteFile deletes the caller's account's file with a data hash, whichever
+  // key of the account uploaded it: it stops being readable through the
+  // layout and billed at once, and its copies are erased from every storage
+  // node within a bounded time. Run again, it reports that erasure's
+  // progress. User-gated: the binding must control user.
+  rpc DeleteFile(DeleteFileRequest) returns (DeleteFileResponse);
+
+  // ReplaceNode swaps a dead provider for a new node across the layout.
+  rpc ReplaceNode(ReplaceNodeRequest) returns (ReplaceNodeResponse);
+
+  // AddStripes appends a new segment made up of the given stripes.
+  rpc AddStripes(AddStripesRequest) returns (AddStripesResponse);
+
+  // GetReconfigStatus reports the state of any in-progress reconfiguration.
+  rpc GetReconfigStatus(GetReconfigStatusRequest) returns (GetReconfigStatusResponse);
+
+  // ResumeReconfig drives a crashed-mid-flight reconfiguration to completion
+  // and returns the resulting (post-resume) status.
+  rpc ResumeReconfig(ResumeReconfigRequest) returns (ResumeReconfigResponse);
+
+  // AbortReconfig resolves an unresolved (or epoch-skewed) reconfiguration
+  // forward and returns the epoch the layout ends up at.
+  rpc AbortReconfig(AbortReconfigRequest) returns (AbortReconfigResponse);
+
+  // UpdateEndpoint re-homes a provider to a new endpoint (a node migration
+  // without data movement) and returns the resulting epoch.
+  rpc UpdateEndpoint(UpdateEndpointRequest) returns (UpdateEndpointResponse);
+
+  // AnnounceNode is the node-facing announcement: a storage node tells the
+  // layout service WHERE it is dialable; the chain only says WHO exists.
+  // In secure mode the handler requires the caller's client-cert binding to
+  // recover to getProvider(provider_id).operator, then dial-back verifies the
+  // announced endpoint (same operator, live GetMetadata) before pooling it.
+  // Insecure mode accepts unverified (dev posture).
+  rpc AnnounceNode(AnnounceNodeRequest) returns (AnnounceNodeResponse);
+
+  // RemoveStandbyNode drops a provider from the standby pool (admin verb,
+  // operator-gated like the other admin RPCs — see the service comment).
+  //
+  // There is deliberately no AddStandbyNode counterpart, for two reasons that
+  // are NOT about secrecy — a provider's operator address and its endpoint are
+  // both public, and knowing them is not a credential.
+  //
+  // First, supplying the endpoint confers no authority. The layout does not
+  // believe an endpoint because of who reported it; it dials the address and
+  // requires the peer to prove possession of that provider's operator key. The
+  // check is identical whoever supplies the claim, so a second entry point adds
+  // surface without adding capability.
+  //
+  // Second, an announcement is a heartbeat, not a delivery mechanism. Its
+  // recency is what the staleness TTL reads, and what ages a dead node out of
+  // the draft pool. A one-shot admin insert would be stale a minute later and
+  // the node's own announcer would have to refresh it anyway.
+  //
+  // Removal is different: a provider can be on-chain-active and reachable while
+  // behaving badly, and this ejects it from the draft pool immediately instead
+  // of waiting out that TTL.
+  //
+  // The roster is never touched: removing a placed provider is a
+  // reconfiguration, not a pool edit.
+  rpc RemoveStandbyNode(RemoveStandbyNodeRequest) returns (RemoveStandbyNodeResponse);
+
+  // HoldReplacement keeps the auto-replacer off one provider, or every
+  // provider, until a time (admin verb, operator-gated like ReplaceNode): the
+  // way planned work longer than [health] auto_replace_after_secs avoids
+  // having the node replaced. A hold is durable; until = 0 releases it.
+  rpc HoldReplacement(HoldReplacementRequest) returns (HoldReplacementResponse);
+
+  // AuthorizeHotDownload authorizes a hot download for the user the call is
+  // made for (hot-storage-design.md §5): the file is available, the user's
+  // verdict does not stop it, a live hot node is picked and the ticket
+  // recorded.
+  // On the relayer branch it carries the user's HotDownload statement.
+  rpc AuthorizeHotDownload(AuthorizeHotDownloadRequest) returns (AuthorizeHotDownloadResponse);
+
+  // GetStanding answers the signing key's standing from its cached verdict
+  // (storage-accounts-design.md §13).
+  rpc GetStanding(GetStandingRequest) returns (GetStandingResponse);
+
+  // ReportHotUsage takes a hot node's usage report and heartbeat (§8.1) and
+  // answers the data hashes deleted since its previous report (§7.4).
+  rpc ReportHotUsage(ReportHotUsageRequest) returns (ReportHotUsageResponse);
+
+  // FilesAvailable answers, per data hash, whether any available file has it.
+  rpc FilesAvailable(FilesAvailableRequest) returns (FilesAvailableResponse);
+
+  // GetPrices answers the prices in effect to anyone, without a key
+  // (storage-accounts-design.md §13): Unavailable, account reason no_price,
+  // until a storage and a hot price are recorded.
+  rpc GetPrices(GetPricesRequest) returns (GetPricesResponse);
+}
+
+// GetLayoutRequest is empty (no parameters needed for the current layout).
+message GetLayoutRequest {}
+
+// GetLayoutResponse carries the current epoch layout.
+message GetLayoutResponse {
+  uint64 epoch = 1;
+  uint32 r = 2;
+  int64 chunk_size = 3;
+  repeated Segment segments = 4;
+  // max_file_size is the largest file_size SubmitUpload accepts: the
+  // layout's max_file_size, a top-level key of its configuration.
+  int64 max_file_size = 5;
+}
+
+// Segment is a contiguous range of stripes starting at start_pos.
+message Segment {
+  uint64 start_pos = 1;
+  repeated Stripe stripes = 2;
+}
+
+// Stripe is one erasure-coding stripe.
+message Stripe {
+  repeated Node nodes = 1;
+}
+
+// Node is a single storage node in a stripe.
+message Node {
+  uint64 provider_id = 1;
+  string endpoint = 2;
+  // operator_address is the node operator's on-chain identity as an EIP-55
+  // checksummed hex address. Clients verify the node's TLS cert binding
+  // against it when dialing in secure mode. It is empty when the layout
+  // service cannot resolve it (unknown provider) or runs in insecure mode;
+  // an empty value is a per-node dial error in a secure client (fail closed),
+  // never a silent plaintext fallback.
+  string operator_address = 3;
+}
+
+// NextTokensRequest asks for retry positions for one PENDING file. Only the
+// file's owner may call it; every position returned is recorded against the
+// file before the response is sent.
+//
+// count is 1 to 64 per call (InvalidArgument otherwise). Over its life a
+// PENDING file is issued at most the layout's [layout] retoken_budget_factor
+// retry positions per chunk (default 4, the client's ReTokenAttempts); a call
+// that would pass that budget is refused whole with ResourceExhausted carrying
+// a Refusal (REFUSAL_REASON_RETRY_BUDGET, retry false), which a client does
+// not retry, and a file with no chunks has no budget.
+message NextTokensRequest {
+  uint32 count = 1;
+  uint64 file_id = 2;
+  // authorization is the file owner's Upload statement, from a relayer only.
+  RelayAuthorization authorization = 3;
+}
+
+// NextTokensResponse confirms the reservation.
+message NextTokensResponse {
+  uint64 start_pos = 1;
+  uint64 epoch = 2;
+  // write_capability grants writes to the count positions from start_pos.
+  bytes write_capability = 3;
+}
+
+// RefusalReason is why the layout refused a request (layout.v1 and kv.v1
+// calls, transactional-kv-design.md §13).
+enum RefusalReason {
+  REFUSAL_REASON_UNSPECIFIED = 0;
+  // A reconfiguration seal wave is unresolved (SubmitUpload, NextTokens).
+  // Retried: the wave resolves with no one acting on the request.
+  REFUSAL_REASON_RECONFIG_PENDING = 1;
+  // Every stripe of the write segment has a member down (SubmitUpload,
+  // NextTokens). Retried: a down member's return, a supervised restart of
+  // seconds, or its replacement clears it with no one acting on the request.
+  REFUSAL_REASON_STRIPE_DOWN = 2;
+  // NextTokens past the file's re-token budget.
+  REFUSAL_REASON_RETRY_BUDGET = 3;
+  // A file past [layout] max_pending_files_per_principal.
+  REFUSAL_REASON_PENDING_CAP = 4;
+  // A KV record past [kv] max_pending_records.
+  REFUSAL_REASON_KV_RECORD_CAP = 5;
+  // A stream written or read does not exist.
+  REFUSAL_REASON_STREAM_UNKNOWN = 6;
+  // A stream written is dropping or dropped: for good.
+  REFUSAL_REASON_STREAM_DROPPED = 8;
+  // The caller does not write a stream written: never granted, or revoked
+  // (a revocation's release of the writer's records names it too).
+  REFUSAL_REASON_NOT_A_WRITER = 9;
+  // Commit: the record is not available yet (every copy verified).
+  REFUSAL_REASON_RECORD_UNAVAILABLE = 12;
+  // Commit: a format version the layout does not accept.
+  REFUSAL_REASON_FORMAT_VERSION = 13;
+  // Commit: reads, writes or counts malformed, past max_commit_keys, or
+  // other streams than the record's.
+  REFUSAL_REASON_DECLARATION = 14;
+  // Commit: the record was released before it was decided — by its
+  // uploader naming no other reason (kv.v1.ReleaseRecordRequest), or by the
+  // sweep at record_pending_ttl or record_timeout.
+  REFUSAL_REASON_RELEASED = 15;
+  // A relayer's call without an authorization (relayer-design.md §3.4).
+  REFUSAL_REASON_AUTHORIZATION_MISSING = 16;
+  // A relayer's authorization is malformed, or its signature recovers to no
+  // address.
+  REFUSAL_REASON_AUTHORIZATION_INVALID = 17;
+  // A relayer's authorization was signed outside the layout's [auth]
+  // signature_window_secs, or, for NextTokens and CompleteUpload, outside the
+  // upload's lifetime.
+  REFUSAL_REASON_AUTHORIZATION_EXPIRED = 18;
+  // A relayer's authorization does not match the call: another user, data
+  // hash or size, or a Delete signed before the file was submitted.
+  REFUSAL_REASON_AUTHORIZATION_MISMATCH = 19;
+  // AuthorizeHotDownload: no live hot node is left once those avoided and
+  // those at capacity are skipped (hot-storage-design.md §6). Retried: nodes
+  // free streams, and a node that died returns or is replaced, with no one
+  // acting on the request.
+  REFUSAL_REASON_NO_HOT_NODE = 20;
+  // A refusal on account grounds: the signing key, its account, or the
+  // verdict that applies (storage-accounts-design.md §6, §10.2). The
+  // Refusal names why in account_reason and carries console_url.
+  REFUSAL_REASON_ACCOUNT = 21;
+}
+
+// Refusal is the detail every refusal for a reason carries in its status
+// details, beside its code.
+message Refusal {
+  RefusalReason reason = 1;
+  // retry is the layout's: true when the same request may succeed soon,
+  // unchanged, without anyone acting; false when it meets the same refusal
+  // until the caller, an account's owner, a stream's admins or owning
+  // account, or the operator acts, or, for an account refusal with resets_at
+  // set, until resets_at. Clients retry on it alone.
+  bool retry = 2;
+  // account_reason is why an account refusal (REFUSAL_REASON_ACCOUNT) was
+  // made, empty on any other: a verdict's stop reason, verbatim from the
+  // account service (closed, sponsor_ending, sponsor_cap, pay_conflict,
+  // no_funds, account_budget, principal_budget, key_budget), which the
+  // layout also names for a scope its unreported spend exhausts; key_unknown,
+  // key_revoked (revoked or expired), key_not_storage or account_inactive
+  // for a signing key the layout does not take; account_unavailable (the
+  // account service out of reach) or lookup_rate (a client's key lookups
+  // past their rate, every cache miss counted); at admission
+  // (storage-accounts-design.md §10), email_required (no owner or billing
+  // manager holds an email login), runway (the payer's balance does not
+  // cover its storage, the growth included), no_price (no price in effect),
+  // contention (the admission lost its rows), erasing (the account's data is
+  // being erased, §11), writer_cap (a stream's writer past the cap a stream
+  // admin set on it for the UTC day) or limit_<name> (a bundle's flag off or
+  // limit past, limit_upload, limit_stored_bytes,
+  // limit_hot_tickets_per_minute, ...).
+  // Retried: account_unavailable, lookup_rate, no_price, contention, erasing
+  // and limit_hot_tickets_per_minute.
+  string account_reason = 3;
+  // resets_at is when an account refusal with retry false lifts by itself,
+  // in Unix seconds: a budget's or a cap's next period. 0 on a retried one,
+  // which clears unaided, and on one only someone acting lifts.
+  int64 resets_at = 4;
+  // console_url is the 0G account console, where an owner tops up or binds
+  // an email: the layout's [account] console_url, set on every account
+  // refusal.
+  string console_url = 5;
+}
+
+// FileStatus describes the availability of a submitted file.
+enum FileStatus {
+  FILE_STATUS_UNSPECIFIED = 0;
+  FILE_STATUS_PENDING = 1;
+  FILE_STATUS_AVAILABLE = 2;
+}
+
+// SubmitUploadRequest registers a new upload for user, of size file_size bytes,
+// identified by data_hash. file_size may be at most the layout's configured
+// max_file_size (default 10 GiB); a larger one is refused with InvalidArgument
+// naming the limit. The cap is what keeps each of the file's lists — the chunk
+// hashes here, the positions at CompleteUpload, both in GetFileByHash — within
+// the message limit, at most layout.MaxChunksPerFile chunks. A request whose
+// chunk_hashes alone outgrow the message limit never reaches the handler: the
+// transport refuses it with ResourceExhausted, which is why the client refuses
+// a file of more than layout.MaxChunksPerFile chunks before hashing it.
+//
+// A principal holds at most the layout's [layout]
+// max_pending_files_per_principal PENDING files (default 64): a request that
+// would register another is refused with ResourceExhausted carrying a Refusal
+// (REFUSAL_REASON_PENDING_CAP, retry false), which a client does not retry.
+// Resuming a PENDING upload or a dedup hit is not a new file and is answered at
+// the cap; a file stops counting once it completes or is reclaimed. While
+// every stripe of the write segment has a member the layout's liveness poller
+// has down, a new file is refused with Unavailable carrying a Refusal
+// (REFUSAL_REASON_STRIPE_DOWN, retry true); NextTokens is refused the same
+// way.
+message SubmitUploadRequest {
+  // user is the signing key's address, which the caller's binding, or the
+  // Upload statement a relayer carries, must recover to.
+  string user = 1;
+  int64 file_size = 2;
+  // data_hash is the file's data hash (datahash.Of): a Merkle root over its
+  // chunks, committed with chunk_size and file_size. It is the dedup key and
+  // the identifier users download by.
+  bytes data_hash = 3;
+  // chunk_hashes are the file's leaves, SHA-256(0x00 ‖ chunk), packed 32 bytes
+  // each in chunk order. The layout refuses a list that does not produce
+  // data_hash, and keeps it to verify every replica at CompleteUpload.
+  bytes chunk_hashes = 4;
+  // kv marks the upload as a transactional-KV record and names the streams its
+  // writes touch; absent, the upload is a file. A KV record is never deduped,
+  // its size counts toward its streams' owning accounts rather than the
+  // uploader's, and it is released unless committed (KVService.Commit) within
+  // the layout's [kv] timeouts.
+  KVRecordSpec kv = 5;
+  // authorization is user's Upload statement, from a relayer only.
+  RelayAuthorization authorization = 6;
+}
+
+// RelayAuthorization is a user's signed statement, carried by a listed
+// relayer (relayer-design.md §3). The RPC says which statement it is:
+// DeleteFile's is a Delete, AuthorizeHotDownload's a HotDownload
+// (hot-storage-design.md §3.1), GetStanding's a Standing and ListFiles's a
+// List (storage-accounts-design.md §6), every other one an Upload.
+message RelayAuthorization {
+  bytes data_hash = 1;  // 32 bytes; empty for Standing and List
+  uint64 file_size = 2; // Upload statements; 0 for every other kind
+  uint64 signed_at = 3; // unix seconds
+  bytes signature = 4;  // 65 bytes, R ‖ S ‖ V, V in {0, 1}
+}
+
+// KVRecordSpec marks an upload as a KV record (transactional-kv-design.md
+// §4.3): the streams its writes touch. The caller must be a writer of every
+// one, and a Commit of the record must declare exactly these streams.
+message KVRecordSpec {
+  // streams are 16-byte stream ids, at least one.
+  repeated bytes streams = 1;
+}
+
+// SubmitUploadResponse reserves the token range for the upload starting at
+// start_pos. If dedup is true, an identical file already exists and file_id
+// refers to it; otherwise start_pos is the file's reservation, which a repeat
+// of an incomplete upload gets back unchanged.
+message SubmitUploadResponse {
+  uint64 file_id = 1;
+  uint64 start_pos = 2;
+  int64 chunk_size = 3;
+  bool dedup = 4;
+  // write_capability grants writes to the file's reservation from start_pos;
+  // empty on a dedup.
+  bytes write_capability = 5;
+}
+
+// CompleteUploadRequest reports that positions have been written for file_id.
+message CompleteUploadRequest {
+  uint64 file_id = 1;
+  repeated uint64 positions = 2;
+  // authorization is the file owner's Upload statement, from a relayer only.
+  RelayAuthorization authorization = 3;
+}
+
+// ProbeFailure reports an unavailable position discovered while probing a
+// completed upload, in exactly one of three ways. state is a string mirroring
+// storage.v1 EntryState ("EMPTY", "HOLE") describing the entry as observed on
+// the responding node. It is left empty when the node reported no state:
+// unreachable when it could not be probed at all, epoch_behind when it
+// answered at an epoch behind the published layout. (state is a string, not
+// the storage.v1 EntryState enum, to keep layout.v1 free of a cross-package
+// proto import.)
+message ProbeFailure {
+  uint64 position = 1;
+  string endpoint = 2;
+  string state = 3;
+  bool unreachable = 4;
+  // epoch_behind: the node missed a seal wave and is not sealed forward yet,
+  // so it refuses the probe as WRONG_EPOCH. The layout has asked its health
+  // poller to seal it forward, so a retry shortly is expected to find it
+  // serving.
+  bool epoch_behind = 5;
+  // hash_mismatch: the replica holds DATA whose leaf hash is not the file's
+  // chunk hash at that index — other bytes than the data hash commits to.
+  bool hash_mismatch = 6;
+}
+
+// CompleteUploadResponse reports the resulting file status and any probe
+// failures found while verifying availability.
+message CompleteUploadResponse {
+  FileStatus status = 1;
+  repeated ProbeFailure failures = 2;
+}
+
+// GetFileRequest asks for metadata and status of file_id.
+message GetFileRequest {
+  uint64 file_id = 1;
+}
+
+// GetFileResponse returns the file's metadata, status, and token positions.
+message GetFileResponse {
+  // user is the address of the key that began the upload.
+  string user = 1;
+  int64 file_size = 2;
+  bytes data_hash = 3;
+  FileStatus status = 4;
+  repeated uint64 positions = 5;
+  // chunk_hashes are the leaves the data hash commits to, packed 32 bytes
+  // each in chunk order: with them a download checks every chunk as it
+  // arrives.
+  bytes chunk_hashes = 6;
+  // start_pos is the first position of the file's reservation, for a pending
+  // file and an available one alike.
+  uint64 start_pos = 7;
+}
+
+// GetFileByHashRequest names the content to find by its data hash.
+message GetFileByHashRequest {
+  bytes data_hash = 1;
+}
+
+// FileCopy is one AVAILABLE file holding the content: its id and its
+// positions in chunk order.
+message FileCopy {
+  uint64 file_id = 1;
+  repeated uint64 positions = 2;
+}
+
+// GetFileByHashResponse describes the content once and lists copies to read
+// it from. Every copy holds the same bytes: CompleteUpload checked each
+// replica of each against the same chunk hashes.
+message GetFileByHashResponse {
+  int64 file_size = 1;
+  int64 chunk_size = 2;
+  // chunk_hashes are the leaves the data hash commits to, packed 32 bytes each.
+  bytes chunk_hashes = 3;
+  repeated FileCopy copies = 4;
+}
+
+// ListFilesRequest pages through the files of user's account: at most limit
+// of them (0 is 100; above 1000 is InvalidArgument), below before_file_id (0:
+// from the newest).
+message ListFilesRequest {
+  // user is the signing key's address; the listing is its account's files.
+  string user = 1;
+  uint32 limit = 2;
+  uint64 before_file_id = 3;
+  // authorization is user's List statement, from a relayer only.
+  RelayAuthorization authorization = 4;
+}
+
+// ListedFile is one of an account's AVAILABLE files.
+message ListedFile {
+  uint64 file_id = 1;
+  bytes data_hash = 2;
+  int64 file_size = 3;
+  // available_at is unix seconds, when the layout found every copy stored.
+  int64 available_at = 4;
+}
+
+// ListFilesResponse is one page, newest first. next_before_file_id is the
+// next page's before_file_id; 0 when no more files follow.
+message ListFilesResponse {
+  repeated ListedFile files = 1;
+  uint64 next_before_file_id = 2;
+}
+
+// DeleteFileRequest names the file to delete: the caller's account's file
+// with data_hash. A file another account holds with the same content is
+// that account's, and is not touched.
+message DeleteFileRequest {
+  // user is the signing key's address, which the caller's binding, or the
+  // Delete statement a relayer carries, must recover to.
+  string user = 1;
+  bytes data_hash = 2;  // 32 bytes
+  // authorization is user's Delete statement, from a relayer only.
+  RelayAuthorization authorization = 3;
+}
+
+// DeleteFileResponse reports the delete, made now or earlier, and how far
+// the erasure of the file's copies from the storage nodes has got.
+message DeleteFileResponse {
+  uint64 file_id = 1;
+  int64 deleted_at = 2;  // unix seconds, the layout's clock
+  bool deleted_now = 3;  // false: this reports an earlier delete
+  uint64 erasing = 4;    // positions not yet erased on every holder; 0 = done
+}
+
+// ReplaceNodeRequest asks that dead_provider_id be swapped for new_node
+// everywhere it appears in the layout.
+message ReplaceNodeRequest {
+  uint64 dead_provider_id = 1;
+  Node new_node = 2; // reuses Node{provider_id,endpoint}
+}
+
+// ReplaceNodeResponse confirms the replacement and the resulting epoch.
+message ReplaceNodeResponse {
+  uint64 epoch = 1;
+}
+
+// AddStripesRequest appends a new segment to the layout. stripes is the
+// complete stripe list for the new segment, not a delta to append to an
+// existing one.
+message AddStripesRequest {
+  repeated Stripe stripes = 1; // reuses Stripe{nodes}
+}
+
+// AddStripesResponse confirms the new segment's epoch and starting position.
+message AddStripesResponse {
+  uint64 epoch = 1;
+  uint64 segment_start = 2;
+}
+
+// GetReconfigStatusRequest is empty (no parameters needed to query status).
+message GetReconfigStatusRequest {}
+
+// ReconfigState describes the phase of an in-progress reconfiguration.
+enum ReconfigState {
+  RECONFIG_STATE_UNSPECIFIED = 0;
+  RECONFIG_STATE_ACTIVE = 1;
+  RECONFIG_STATE_SEALING = 2;
+  RECONFIG_STATE_TRANSFERRING = 3;
+}
+
+// CapacityNodeUsage is one tail-segment member's logical usage as of the
+// capacity watcher's latest poll.
+message CapacityNodeUsage {
+  uint64 provider_id = 1;
+  string endpoint = 2;
+  // used_bytes is the node's logical bytes stored (committed payload bytes).
+  uint64 used_bytes = 3;
+  // quota_bytes is the node's configured ceiling; 0 means unlimited.
+  uint64 quota_bytes = 4;
+  // reachable is false when the latest usage poll failed (used_bytes and
+  // quota_bytes are then zero and meaningless).
+  bool reachable = 5;
+}
+
+// CapacityTrigger describes one capacity auto-reconfiguration: the member
+// whose watermark breach fired it, the epoch the resulting AddStripes
+// published, and when it fired.
+message CapacityTrigger {
+  uint64 provider_id = 1;
+  uint64 epoch = 2;
+  // triggered_at is unix seconds.
+  int64 triggered_at = 3;
+}
+
+// GetReconfigStatusResponse reports the current epoch, reconfiguration
+// state, and a human-readable description of the operation in progress,
+// plus the capacity watcher's latest observations (empty/absent when the
+// serving process runs no watcher).
+message GetReconfigStatusResponse {
+  uint64 epoch = 1;
+  ReconfigState state = 2;
+  string operation = 3;
+  // node_usage is the per-member usage of the layout's tail segment as of
+  // the watcher's latest poll.
+  repeated CapacityNodeUsage node_usage = 4;
+  // last_auto_trigger is the most recent capacity auto-reconfiguration;
+  // absent if none has fired since the process started.
+  CapacityTrigger last_auto_trigger = 5;
+  // capacity_suspended is true while auto-reconfiguration is suspended: a
+  // tail member is past 90% of its quota and no eligible replacement (an
+  // under-watermark member or a verified standby) exists. It gates nothing:
+  // the admission gate refuses only an upload the tail cannot absorb.
+  bool capacity_suspended = 6;
+  // node_health is every LIVE-segment member's liveness as of the health
+  // poller's latest sweep, unhealthy first. It covers the whole roster, not
+  // just the tail that node_usage reports: a node in an older segment still
+  // serves reads and still earns, so its being down still matters. Empty when
+  // no poller is running.
+  repeated NodeHealth node_health = 7;
+  // replacement_holds is every hold on automatic replacement in force now
+  // (see HoldReplacement).
+  repeated ReplacementHold replacement_holds = 8;
+}
+
+// ReplacementHold keeps the auto-replacer off provider_id until a time.
+message ReplacementHold {
+  // provider_id 0 holds every provider: automatic replacement is paused.
+  uint64 provider_id = 1;
+  // until is unix seconds.
+  int64 until = 2;
+}
+
+// NodeHealth is one roster member's liveness.
+//
+// A DOWN node is alerted on and stops accruing fees for the time it was down.
+// It is replaced from the standby pool only once it has been down continuously
+// for [health] auto_replace_after_secs (1800 by default): nodes go offline for
+// bugs, and a restart must never cost a replacement.
+message NodeHealth {
+  uint64 provider_id = 1;
+  string endpoint = 2;
+  bool up = 3;
+  // consecutive_failures is the current run of failed polls. It reaches
+  // [health] down_after before up flips to false, so a nonzero value on an
+  // otherwise-up node is a node that is wobbling but not yet declared down.
+  uint32 consecutive_failures = 4;
+  // down_since is the unix second of the FIRST failed poll of the current
+  // outage, not the moment DOWN was declared — that is also where forfeited
+  // accrual begins. Zero when up.
+  int64 down_since = 5;
+}
+
+// ResumeReconfigRequest is empty (resume acts on the durable state).
+message ResumeReconfigRequest {}
+
+// ResumeReconfigResponse is the post-resume reconfiguration status: the same
+// epoch/state/operation triple GetReconfigStatus reports, so an operator needs
+// no second call to see where resume left the layout.
+message ResumeReconfigResponse {
+  uint64 epoch = 1;
+  ReconfigState state = 2;
+  string operation = 3;
+}
+
+// AbortReconfigRequest is empty (abort acts on the durable state).
+message AbortReconfigRequest {}
+
+// AbortReconfigResponse reports the epoch the layout ends up at after a
+// forward abort (or epoch-skew heal).
+message AbortReconfigResponse {
+  uint64 epoch = 1;
+}
+
+// UpdateEndpointRequest re-homes provider_id to new_endpoint everywhere it
+// appears in the layout. It is used when a provider re-homes its machine (same
+// disk, same data, new address): the data moved with the disk, so no transfer
+// phase is needed.
+message UpdateEndpointRequest {
+  uint64 provider_id = 1;
+  string new_endpoint = 2;
+}
+
+// UpdateEndpointResponse confirms the migration and the resulting epoch.
+message UpdateEndpointResponse {
+  uint64 epoch = 1;
+}
+
+// AnnounceNodeRequest tells the layout service where provider_id is dialable.
+// endpoint is a claim until verified: in secure mode the handler dial-backs
+// it and requires its TLS server binding to recover to the same on-chain
+// operator as the announcing client's binding target.
+message AnnounceNodeRequest {
+  uint64 provider_id = 1;
+  string endpoint = 2;
+}
+
+// AnnounceNodeResponse confirms the announcement was accepted (pooled, or —
+// for an already-placed provider — acknowledged log-only).
+message AnnounceNodeResponse {}
+
+// RemoveStandbyNodeRequest drops provider_id from the standby pool.
+message RemoveStandbyNodeRequest {
+  uint64 provider_id = 1;
+}
+
+// RemoveStandbyNodeResponse reports whether a pool entry existed (removed) —
+// removal is idempotent either way.
+message RemoveStandbyNodeResponse {
+  bool removed = 1;
+}
+
+// HoldReplacementRequest holds provider_id (0 = every provider) until a time.
+message HoldReplacementRequest {
+  uint64 provider_id = 1;
+  // until is unix seconds; 0 releases the hold.
+  int64 until = 2;
+}
+
+// HoldReplacementResponse reports, for a release, whether a hold existed.
+message HoldReplacementResponse {
+  bool released = 1;
+}
+
+// AuthorizeHotDownloadRequest asks for a ticket to a paid download of
+// data_hash (hot-storage-design.md §3.2), billed to the signer of
+// authorization, the HotDownload statement a relayer carries; the layout
+// refuses a direct call.
+message AuthorizeHotDownloadRequest {
+  bytes data_hash = 1;                    // 32 bytes
+  RelayAuthorization authorization = 2;   // a HotDownload statement; file_size 0
+  // avoid_provider_ids are hot nodes the client failed on (§3.5), skipped
+  // in the ranking as nodes at capacity are.
+  repeated uint64 avoid_provider_ids = 3;
+}
+
+// AuthorizeHotDownloadResponse is the ticket the layout recorded, for the
+// relayer to sign (§4.1), and where to use it.
+message AuthorizeHotDownloadResponse {
+  uint64 provider_id = 2;
+  string url = 3;          // the node's base URL, https://host[:port]
+  uint64 file_size = 4;
+  uint64 chunk_size = 5;
+  uint64 expires_at = 6;   // unix seconds
+  bytes ticket_id = 7;     // the ticket's EIP-712 digest, hotticket.ID
+  // account_id, principal_id and key_id are the account service's ids of
+  // the account the download bills, the signer's principal and its key
+  // (storage-accounts-design.md §13).
+  string account_id = 8;
+  string principal_id = 9;
+  string key_id = 10;
+  // max_bytes is the ticket's byte cap: file_size × [hot] ticket_reads.
+  uint64 max_bytes = 11;
+  // nonce is the ticket's nonce, drawn by the layout: each authorization a
+  // ticket of its own.
+  uint64 nonce = 12;
+}
+
+// GetStandingRequest names whose standing is asked.
+message GetStandingRequest {
+  // user is the signing key's address, in any casing.
+  string user = 1;
+  // authorization is user's Standing statement, from a relayer only.
+  RelayAuthorization authorization = 2;
+}
+
+// GetStandingResponse is the signing key's standing, from its cached verdict
+// (storage-accounts-design.md §13).
+message GetStandingResponse {
+  // account_id, principal_id and key_id are the account service's ids of
+  // the signing key's account, its principal and the key.
+  string account_id = 8;
+  string principal_id = 9;
+  string key_id = 10;
+  // verdict is "serve" or "stop". reason is a stop's reason, empty while
+  // serving, and resets_at (unix seconds, 0 for none) is when a stop on a
+  // budget or a cap lifts by itself.
+  string verdict = 11;
+  string reason = 12;
+  int64 resets_at = 13;
+  // allowance_micros is what the signer's budgets alone leave, in micro-USD:
+  // the least remainder among the sponsorship's cap and the account's, the
+  // principal's and the key's budgets, never the payer's balance. Absent,
+  // which is not 0, when no budget bounds the signer.
+  optional int64 allowance_micros = 14;
+  // payer is the paying account's figures, set only for an owner of an
+  // account that pays for itself; anyone else sees its allowance alone.
+  PayerStanding payer = 15;
+}
+
+// PayerStanding is the paying account's figures from the cached verdict
+// (storage-accounts-design.md §13). live_micros is its live balance and
+// recurring_micros the daily cost of what it keeps, both in micro-USD.
+// runway_secs is how long the live balance lasts at that cost; lasts is
+// true, and runway_secs 0, while nothing recurs and the balance is positive.
+// Both are 0 and false when the live balance is not positive.
+message PayerStanding {
+  string payer_id = 1;  // the account service's id of the paying account
+  int64 live_micros = 2;
+  int64 recurring_micros = 3;
+  int64 runway_secs = 4;
+  bool lasts = 5;
+}
+
+// GetPricesRequest is empty: the prices are everyone's.
+message GetPricesRequest {}
+
+// GetPricesResponse is the prices in effect at the layout database's now
+// (storage-accounts-design.md §9, §13), in micro-USD.
+message GetPricesResponse {
+  int64 window_start = 1;                 // the open storage window: the storage row in effect
+  int64 storage_micros_per_tib_hour = 2;  // per copy
+  int64 hot_micros_per_gib = 3;
+  uint32 replicas = 4;                    // copies held of each byte
+}
+
+// HotTicketUsage is one ticket's line in a usage report: the bytes served on
+// it so far, all told, so a repeated line adds nothing.
+message HotTicketUsage {
+  bytes ticket_id = 1;           // 32 bytes, as AuthorizeHotDownload answered it
+  uint64 cumulative_bytes = 2;
+}
+
+// ReportHotUsageRequest is a hot node's report (§7.5, §8.1): where it serves
+// and how loaded it is, which makes it a heartbeat, and the bytes served per
+// ticket.
+message ReportHotUsageRequest {
+  string url = 1;                // the node's base URL, https://host[:port]
+  uint32 max_streams = 2;
+  uint32 streams = 3;            // concurrent streams now
+  uint64 free_disk_bytes = 4;
+  repeated HotTicketUsage usage = 5;
+}
+
+// ReportHotUsageResponse answers a report: the data hashes deleted, or
+// hidden with their account (storage-accounts-design.md §11), since the
+// node's previous report that no visible available file still has (§7.4),
+// which the node purges at once, and how many of the report's lines were
+// refused: an unknown ticket, another provider's, a hidden account's, one
+// past its deadline or stamped, and one past its max_bytes (whose bytes up
+// to the cap are still taken).
+message ReportHotUsageResponse {
+  repeated bytes deleted_data_hashes = 1;   // 32 bytes each
+  uint32 refused_lines = 2;
+}
+
+// FilesAvailableRequest names the data hashes to check: at most 1000, and
+// InvalidArgument above.
+message FilesAvailableRequest {
+  repeated bytes data_hashes = 1;   // 32 bytes each
+}
+
+// FilesAvailableResponse answers whether any available file has each hash:
+// what GetFileByHash tells anyone, batched (§7.4).
+message FilesAvailableResponse {
+  repeated bool available = 1;   // one per hash, in order
+}

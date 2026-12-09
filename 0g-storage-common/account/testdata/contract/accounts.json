@@ -1,0 +1,11 @@
+{"accounts":[
+  {"account":{"id":"0193a8f0-6c1e-7a00-8000-00000000000a","kind":"org","status":"closing","email_bound":false},
+   "flags":{"delete":true,"hot":true,"kv":true,"upload":true},
+   "limits":{"hot_tickets_per_minute":600,"stored_bytes":1099511627776},
+   "verdict":{"account_id":"0193a8f0-6c1e-7a00-8000-00000000000a","principal_id":"","key_id":"",
+              "product":"storage","verdict":"stop","reason":"closed",
+              "payer_id":"0193a8f0-6c1e-7a00-8000-00000000000a",
+              "live_micros":0,"recurring_micros":0,"allowance_micros":0,
+              "scopes":{"payer":{"id":"0193a8f0-6c1e-7a00-8000-00000000000a","left_micros":0},
+                        "account":{"id":"0193a8f0-6c1e-7a00-8000-00000000000a"}}}}],
+ "cursor":4712}

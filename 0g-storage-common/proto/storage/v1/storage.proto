@@ -1,0 +1,189 @@
+syntax = "proto3";
+
+package storage.v1;
+
+option go_package = "github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-common/proto/gen/storagev1;storagev1";
+
+// EntryState describes the state of a log entry at a given position.
+enum EntryState {
+  ENTRY_STATE_UNSPECIFIED = 0;
+  ENTRY_STATE_EMPTY = 1;
+  ENTRY_STATE_DATA = 2;
+  ENTRY_STATE_HOLE = 3;
+}
+
+// RefusalReason is why a node refused a request (storage-unit-design.md §5),
+// each under its status code. Readers act on the reason, under whatever code
+// it arrives.
+enum RefusalReason {
+  REFUSAL_REASON_UNSPECIFIED = 0;
+  // OVERWRITE: another entry holds the position (write-once). AlreadyExists.
+  REFUSAL_REASON_OVERWRITE = 1;
+  // WRONG_EPOCH: the request's epoch is not the unit's, either way; the
+  // Refusal's current_epoch is the unit's. FailedPrecondition.
+  REFUSAL_REASON_WRONG_EPOCH = 2;
+  // OUT_OF_SPACE: the node's disk is full: a Write of new data met ENOSPC, or
+  // an earlier one did and no free-space sample has shown more than the
+  // node's disk reserve since; or any write met the node's database stopped
+  // on a full disk. ResourceExhausted.
+  REFUSAL_REASON_OUT_OF_SPACE = 3;
+  // CAPACITY_EXHAUSTED: a Write of new data would take the unit past its
+  // effective quota (GetMetadataResponse.quota_bytes); one landing exactly at
+  // it is admitted. ResourceExhausted.
+  REFUSAL_REASON_CAPACITY_EXHAUSTED = 4;
+  // WRITE_CAPABILITY_*: a Write on a secure node refused by its write
+  // capability (write-capabilities-design.md §2.2). PermissionDenied.
+  // MISSING: none was sent. INVALID: malformed, or not signed by the layout
+  // service. EXPIRED: past its expiry plus the clock skew; a re-token mints a
+  // fresh one. USER_MISMATCH: minted for another user than the caller's
+  // certificate. OUT_OF_RANGE: the position is outside the range it grants.
+  REFUSAL_REASON_WRITE_CAPABILITY_MISSING = 5;
+  REFUSAL_REASON_WRITE_CAPABILITY_INVALID = 6;
+  REFUSAL_REASON_WRITE_CAPABILITY_EXPIRED = 7;
+  REFUSAL_REASON_WRITE_CAPABILITY_USER_MISMATCH = 8;
+  REFUSAL_REASON_WRITE_CAPABILITY_OUT_OF_RANGE = 9;
+  // NODE_BUSY: a Read refused at once because the node is serving its
+  // configured maximum of concurrent Reads; it is never queued. Only Reads
+  // are refused so. ResourceExhausted, with retry set.
+  REFUSAL_REASON_NODE_BUSY = 10;
+}
+
+// Refusal is the one detail of every status a node refuses for a reason: a
+// google.rpc.Status detail, an Any of type
+// type.googleapis.com/storage.v1.Refusal. A refusal always carries it, and
+// its reason, not the status code, says why.
+message Refusal {
+  RefusalReason reason = 1;
+  // retry is the node's: true when the same request may succeed later,
+  // unchanged, with no one acting (NODE_BUSY alone). Readers retry on it
+  // alone.
+  bool retry = 2;
+  // current_epoch is the unit's epoch, with WRONG_EPOCH.
+  uint64 current_epoch = 3;
+}
+
+// WriteRequest carries a write-once payload to append at a given position.
+message WriteRequest {
+  uint64 epoch = 1;
+  uint64 position = 2;
+  bytes payload = 3;
+  // capability is the layout's write capability for a range holding
+  // position; a secure node requires it.
+  bytes capability = 4;
+}
+
+// WriteResponse is empty; success is signalled by the absence of an error.
+message WriteResponse {}
+
+// ReadRequest asks for the entry at position.
+message ReadRequest {
+  uint64 epoch = 1;
+  uint64 position = 2;
+}
+
+// ReadResponse returns the state of the entry; payload is set only when state == DATA.
+message ReadResponse {
+  EntryState state = 1;
+  bytes payload = 2;
+}
+
+// FillRequest junk-fills a hole at position.
+message FillRequest {
+  uint64 epoch = 1;
+  uint64 position = 2;
+}
+
+// FillResponse is empty.
+message FillResponse {}
+
+// TrimRequest reclaims the given positions (selective per-position trim).
+// Positions are deleted in place; a reclaimed position subsequently reads EMPTY.
+message TrimRequest {
+  uint64 epoch = 1;
+  repeated uint64 positions = 2;
+}
+
+// TrimResponse is empty.
+message TrimResponse {}
+
+// SealRequest advances the unit's epoch.
+message SealRequest {
+  uint64 epoch = 1;
+}
+
+// SealResponse is empty.
+message SealResponse {}
+
+// GetMetadataRequest is empty (read-only; not epoch-guarded).
+message GetMetadataRequest {}
+
+// GetMetadataResponse returns current unit metadata.
+message GetMetadataResponse {
+  uint64 epoch = 1;
+  uint64 tail = 2;
+  // used_bytes is the logical bytes stored: the sum of committed Data payload
+  // lengths (Fill/HOLE and idempotent re-writes count zero).
+  uint64 used_bytes = 3;
+  // quota_bytes is the effective quota (0 = unlimited): the smaller of the
+  // node's configured quota and used_bytes plus its free disk less its
+  // reserve, sampled every second and never 0 once the disk sets it. The node
+  // refuses new data past it, and the capacity watcher compares used_bytes
+  // against it.
+  uint64 quota_bytes = 4;
+}
+
+// GetEntryStatesRequest asks for the states of the given positions
+// (state-only; no payloads). Used for availability probes.
+message GetEntryStatesRequest {
+  uint64 epoch = 1;
+  repeated uint64 positions = 2;
+}
+
+// GetEntryStatesResponse returns one state per requested position, in the
+// same order as GetEntryStatesRequest.positions.
+message GetEntryStatesResponse {
+  repeated EntryState states = 1;
+  // payload_lens[i] is the stored byte length at positions[i], aligned with
+  // states. Zero for anything that is not DATA.
+  //
+  // It is what lets the layout check, at CompleteUpload, that the bytes a client
+  // actually stored sum to the file_size it declared and is billed for. The
+  // length lives in the record header, so reporting it costs nothing beyond the
+  // state probe the layout already performs — no payload is read, and the
+  // control plane never becomes a data path.
+  repeated int64 payload_lens = 2;
+  // leaf_hashes is the leaf SHA-256(0x00 ‖ payload) each position's Data
+  // entry recorded when it was written, packed 32 bytes per position in
+  // request order; 32 zero bytes for a position that is not Data. The probe
+  // does not re-hash payloads, so a payload that rots after the write still
+  // reports its recorded leaf; Read refuses it. The layout compares these
+  // with the file's chunk hashes at CompleteUpload, so AVAILABLE means every
+  // replica stored exactly the bytes the file's data hash commits to.
+  bytes leaf_hashes = 3;
+}
+
+// StorageUnit is the wire API for a single storage unit.
+// Semantics mirror Corfu's LogUnitServer request/response model.
+service StorageUnit {
+  // Write appends payload at position (write-once).
+  rpc Write(WriteRequest) returns (WriteResponse);
+
+  // Read returns the entry at position.
+  rpc Read(ReadRequest) returns (ReadResponse);
+
+  // Fill junk-fills a hole at position.
+  rpc Fill(FillRequest) returns (FillResponse);
+
+  // Trim reclaims the given positions (selective per-position trim).
+  rpc Trim(TrimRequest) returns (TrimResponse);
+
+  // Seal advances the unit's epoch.
+  rpc Seal(SealRequest) returns (SealResponse);
+
+  // GetMetadata returns the current epoch and tail.
+  rpc GetMetadata(GetMetadataRequest) returns (GetMetadataResponse);
+
+  // GetEntryStates returns the state of each requested position, state-only
+  // (no payloads), in the same order as the request.
+  rpc GetEntryStates(GetEntryStatesRequest) returns (GetEntryStatesResponse);
+}

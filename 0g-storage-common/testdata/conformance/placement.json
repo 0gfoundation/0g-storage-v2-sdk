@@ -1,0 +1,539 @@
+{
+  "layouts": [
+    {
+      "name": "one-segment",
+      "layout": {
+        "epoch": 3,
+        "r": 3,
+        "chunk_size": 1048576,
+        "segments": [
+          {
+            "start_pos": 0,
+            "stripes": [
+              [
+                {
+                  "provider_id": 1,
+                  "endpoint": "127.0.0.1:9001"
+                },
+                {
+                  "provider_id": 2,
+                  "endpoint": "127.0.0.1:9002"
+                },
+                {
+                  "provider_id": 3,
+                  "endpoint": "127.0.0.1:9003"
+                }
+              ],
+              [
+                {
+                  "provider_id": 4,
+                  "endpoint": "127.0.0.1:9004"
+                },
+                {
+                  "provider_id": 5,
+                  "endpoint": "127.0.0.1:9005"
+                },
+                {
+                  "provider_id": 6,
+                  "endpoint": "127.0.0.1:9006"
+                }
+              ]
+            ]
+          }
+        ]
+      },
+      "cases": [
+        {
+          "position": 0,
+          "stripe": 0,
+          "replicas": [
+            1,
+            2,
+            3
+          ]
+        },
+        {
+          "position": 1,
+          "stripe": 1,
+          "replicas": [
+            4,
+            5,
+            6
+          ]
+        },
+        {
+          "position": 2,
+          "stripe": 0,
+          "replicas": [
+            1,
+            2,
+            3
+          ]
+        },
+        {
+          "position": 3,
+          "stripe": 1,
+          "replicas": [
+            4,
+            5,
+            6
+          ]
+        },
+        {
+          "position": 4,
+          "stripe": 0,
+          "replicas": [
+            1,
+            2,
+            3
+          ]
+        },
+        {
+          "position": 5,
+          "stripe": 1,
+          "replicas": [
+            4,
+            5,
+            6
+          ]
+        },
+        {
+          "position": 18446744073709551615,
+          "stripe": 1,
+          "replicas": [
+            4,
+            5,
+            6
+          ]
+        }
+      ]
+    },
+    {
+      "name": "one-stripe-of-five",
+      "layout": {
+        "epoch": 1,
+        "r": 5,
+        "chunk_size": 4194304,
+        "segments": [
+          {
+            "start_pos": 0,
+            "stripes": [
+              [
+                {
+                  "provider_id": 1,
+                  "endpoint": "127.0.0.1:9001"
+                },
+                {
+                  "provider_id": 2,
+                  "endpoint": "127.0.0.1:9002"
+                },
+                {
+                  "provider_id": 3,
+                  "endpoint": "127.0.0.1:9003"
+                },
+                {
+                  "provider_id": 4,
+                  "endpoint": "127.0.0.1:9004"
+                },
+                {
+                  "provider_id": 5,
+                  "endpoint": "127.0.0.1:9005"
+                }
+              ]
+            ]
+          }
+        ]
+      },
+      "cases": [
+        {
+          "position": 0,
+          "stripe": 0,
+          "replicas": [
+            1,
+            2,
+            3,
+            4,
+            5
+          ]
+        },
+        {
+          "position": 7,
+          "stripe": 0,
+          "replicas": [
+            1,
+            2,
+            3,
+            4,
+            5
+          ]
+        },
+        {
+          "position": 1099511627776,
+          "stripe": 0,
+          "replicas": [
+            1,
+            2,
+            3,
+            4,
+            5
+          ]
+        }
+      ]
+    },
+    {
+      "name": "three-segments",
+      "layout": {
+        "epoch": 9,
+        "r": 2,
+        "chunk_size": 262144,
+        "segments": [
+          {
+            "start_pos": 0,
+            "stripes": [
+              [
+                {
+                  "provider_id": 1,
+                  "endpoint": "127.0.0.1:9001"
+                },
+                {
+                  "provider_id": 2,
+                  "endpoint": "127.0.0.1:9002"
+                }
+              ],
+              [
+                {
+                  "provider_id": 3,
+                  "endpoint": "127.0.0.1:9003"
+                },
+                {
+                  "provider_id": 4,
+                  "endpoint": "127.0.0.1:9004"
+                }
+              ],
+              [
+                {
+                  "provider_id": 5,
+                  "endpoint": "127.0.0.1:9005"
+                },
+                {
+                  "provider_id": 6,
+                  "endpoint": "127.0.0.1:9006"
+                }
+              ]
+            ]
+          },
+          {
+            "start_pos": 100,
+            "stripes": [
+              [
+                {
+                  "provider_id": 11,
+                  "endpoint": "127.0.0.1:9011"
+                },
+                {
+                  "provider_id": 12,
+                  "endpoint": "127.0.0.1:9012"
+                }
+              ],
+              [
+                {
+                  "provider_id": 13,
+                  "endpoint": "127.0.0.1:9013"
+                },
+                {
+                  "provider_id": 14,
+                  "endpoint": "127.0.0.1:9014"
+                }
+              ]
+            ]
+          },
+          {
+            "start_pos": 250,
+            "stripes": [
+              [
+                {
+                  "provider_id": 21,
+                  "endpoint": "127.0.0.1:9021"
+                },
+                {
+                  "provider_id": 22,
+                  "endpoint": "127.0.0.1:9022"
+                }
+              ],
+              [
+                {
+                  "provider_id": 23,
+                  "endpoint": "127.0.0.1:9023"
+                },
+                {
+                  "provider_id": 24,
+                  "endpoint": "127.0.0.1:9024"
+                }
+              ],
+              [
+                {
+                  "provider_id": 25,
+                  "endpoint": "127.0.0.1:9025"
+                },
+                {
+                  "provider_id": 26,
+                  "endpoint": "127.0.0.1:9026"
+                }
+              ],
+              [
+                {
+                  "provider_id": 27,
+                  "endpoint": "127.0.0.1:9027"
+                },
+                {
+                  "provider_id": 28,
+                  "endpoint": "127.0.0.1:9028"
+                }
+              ],
+              [
+                {
+                  "provider_id": 29,
+                  "endpoint": "127.0.0.1:9029"
+                },
+                {
+                  "provider_id": 30,
+                  "endpoint": "127.0.0.1:9030"
+                }
+              ]
+            ]
+          }
+        ]
+      },
+      "cases": [
+        {
+          "position": 0,
+          "stripe": 0,
+          "replicas": [
+            1,
+            2
+          ]
+        },
+        {
+          "position": 1,
+          "stripe": 1,
+          "replicas": [
+            3,
+            4
+          ]
+        },
+        {
+          "position": 2,
+          "stripe": 2,
+          "replicas": [
+            5,
+            6
+          ]
+        },
+        {
+          "position": 3,
+          "stripe": 0,
+          "replicas": [
+            1,
+            2
+          ]
+        },
+        {
+          "position": 98,
+          "stripe": 2,
+          "replicas": [
+            5,
+            6
+          ]
+        },
+        {
+          "position": 99,
+          "stripe": 0,
+          "replicas": [
+            1,
+            2
+          ]
+        },
+        {
+          "position": 100,
+          "stripe": 0,
+          "replicas": [
+            11,
+            12
+          ]
+        },
+        {
+          "position": 101,
+          "stripe": 1,
+          "replicas": [
+            13,
+            14
+          ]
+        },
+        {
+          "position": 102,
+          "stripe": 0,
+          "replicas": [
+            11,
+            12
+          ]
+        },
+        {
+          "position": 249,
+          "stripe": 1,
+          "replicas": [
+            13,
+            14
+          ]
+        },
+        {
+          "position": 250,
+          "stripe": 0,
+          "replicas": [
+            21,
+            22
+          ]
+        },
+        {
+          "position": 251,
+          "stripe": 1,
+          "replicas": [
+            23,
+            24
+          ]
+        },
+        {
+          "position": 254,
+          "stripe": 4,
+          "replicas": [
+            29,
+            30
+          ]
+        },
+        {
+          "position": 255,
+          "stripe": 0,
+          "replicas": [
+            21,
+            22
+          ]
+        },
+        {
+          "position": 1000,
+          "stripe": 0,
+          "replicas": [
+            21,
+            22
+          ]
+        },
+        {
+          "position": 18446744073709551615,
+          "stripe": 0,
+          "replicas": [
+            21,
+            22
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a-segment-where-another-starts",
+      "layout": {
+        "epoch": 2,
+        "r": 3,
+        "chunk_size": 1024,
+        "segments": [
+          {
+            "start_pos": 0,
+            "stripes": [
+              [
+                {
+                  "provider_id": 1,
+                  "endpoint": "127.0.0.1:9001"
+                },
+                {
+                  "provider_id": 2,
+                  "endpoint": "127.0.0.1:9002"
+                },
+                {
+                  "provider_id": 3,
+                  "endpoint": "127.0.0.1:9003"
+                }
+              ],
+              [
+                {
+                  "provider_id": 4,
+                  "endpoint": "127.0.0.1:9004"
+                },
+                {
+                  "provider_id": 5,
+                  "endpoint": "127.0.0.1:9005"
+                },
+                {
+                  "provider_id": 6,
+                  "endpoint": "127.0.0.1:9006"
+                }
+              ]
+            ]
+          },
+          {
+            "start_pos": 0,
+            "stripes": [
+              [
+                {
+                  "provider_id": 7,
+                  "endpoint": "127.0.0.1:9007"
+                },
+                {
+                  "provider_id": 8,
+                  "endpoint": "127.0.0.1:9008"
+                },
+                {
+                  "provider_id": 9,
+                  "endpoint": "127.0.0.1:9009"
+                }
+              ]
+            ]
+          }
+        ]
+      },
+      "cases": [
+        {
+          "position": 0,
+          "stripe": 0,
+          "replicas": [
+            7,
+            8,
+            9
+          ]
+        },
+        {
+          "position": 1,
+          "stripe": 0,
+          "replicas": [
+            7,
+            8,
+            9
+          ]
+        },
+        {
+          "position": 2,
+          "stripe": 0,
+          "replicas": [
+            7,
+            8,
+            9
+          ]
+        },
+        {
+          "position": 18446744073709551615,
+          "stripe": 0,
+          "replicas": [
+            7,
+            8,
+            9
+          ]
+        }
+      ]
+    }
+  ]
+}

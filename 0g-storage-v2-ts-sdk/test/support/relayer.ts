@@ -1,0 +1,478 @@
+import * as http from "node:http";
+import type { AddressInfo } from "node:net";
+import { dataHashOf, equal, leaf, root, unpack } from "../../src/datahash.js";
+import { NAME, VERSION, digest, type Domain, type Statement } from "../../src/relayauth.js";
+import { recoverSigner } from "./sigs.js";
+import { hex, unhex } from "./vectors.js";
+
+// FakeUpload is an upload as the fake relayer keeps it: where each stored
+// chunk is and its bytes, the positions issued to the file, and how many
+// permissions were minted for it (each begin mints one).
+export interface FakeUpload {
+  fileId: bigint;
+  user: string;
+  dataHash: Uint8Array;
+  size: bigint;
+  leaves: Uint8Array[];
+  startPos: bigint;
+  stored: Map<number, bigint>;
+  bytes: Map<number, Uint8Array>;
+  issued: Set<bigint>;
+  minted: number;
+  status: "PENDING" | "AVAILABLE";
+  deleted: boolean;
+}
+
+// Refusal is an answer of the relayer's other than success (§6.5).
+export interface Refusal {
+  status: number;
+  code: string;
+  reason: string;
+  retry?: boolean;
+  retryAfter?: number;
+  missing?: [number, number][];
+  accountReason?: string;
+  resetsAt?: number;
+  consoleUrl?: string;
+}
+
+// PartPlan is how the fake answers a part: it stores the part's first store
+// chunks (all by default), each at its reservation position or where move
+// says, waits for hold and delayMs, then answers success, or refuse with
+// what it stored, or hangs up without an answer.
+export interface PartPlan {
+  store?: number;
+  move?: Map<number, bigint>;
+  hold?: Promise<void>;
+  delayMs?: number;
+  refuse?: Refusal;
+  hangUp?: boolean;
+}
+
+// DownloadPlan is how the fake answers a download's request: with body in
+// place of the file's bytes from the byte asked for; declaring length bytes,
+// or no length at all with -1; answering etag as its ETag, or none with
+// noEtag, If-Match checked against it unless ignoreIfMatch; written in
+// pieces of split's sizes, each flushed apart; the stream cut after cutAt
+// bytes, or left silent after stallAt until the client hangs up; or a 404,
+// gone, as for a file deleted since its info was asked. A hot node's may
+// also refuse, hang up with no answer, as a dead node does, or stay mute,
+// headers neither, until the client hangs up.
+export interface DownloadPlan {
+  refuse?: Refusal;
+  hangUp?: boolean;
+  mute?: boolean;
+  body?: Uint8Array;
+  length?: number;
+  etag?: string;
+  noEtag?: boolean;
+  ignoreIfMatch?: boolean;
+  split?: number[];
+  gone?: boolean;
+  cutAt?: number;
+  stallAt?: number;
+}
+
+// FakeHotNode is a hot node the fake hands tickets for: its provider id,
+// and its own server, which serves a stored file to a GET carrying one of
+// its tickets for that file as the relayer's download serves it; any other
+// ticket is refused 401 TICKET_INVALID.
+export interface FakeHotNode {
+  providerId: bigint;
+  url: string;
+  server: http.Server;
+}
+
+// FakeRelayer is the relayer's HTTP API in memory, over a layout it models
+// simply: it checks every statement's signature and freshness on its own
+// clock, a part's permission and its chunks against their leaves, and
+// probes a completion with the moved map it is given. It hands tickets for
+// its hot nodes, the first added that a request does not avoid.
+export class FakeRelayer {
+  chunkSize = 4n;
+  maxFileSize = 1n << 30n;
+  maxPartBytes = 256 << 20;
+  readonly domain: Domain = { chainId: 16602n, verifyingContract: "0x8A3366F6E2F44DaDa740Ea725C24F11a180CCEcD" };
+  // The relayer's clock, ahead of the local one.
+  skewMs = 0;
+  readonly uploads: FakeUpload[] = [];
+  // Each call, as "begin", "part <from>", "complete", "delete", "list",
+  // "info" or "download".
+  readonly calls: string[] = [];
+  readonly begins: { resume: boolean; moved: [number, string][] }[] = [];
+  readonly completes: [number, string][][] = [];
+  // The permission each part carried, by the begin that minted it (1 first).
+  readonly partMints: number[] = [];
+  partsInFlight = 0;
+  maxPartsInFlight = 0;
+  onBegin: ((u: FakeUpload) => void) | undefined;
+  // onBegun may change a begin's answer before it is sent.
+  onBegun: ((a: Record<string, unknown>) => void) | undefined;
+  // onWritten may change a part's answer, or what a part that ended early
+  // carries, before it is sent.
+  onWritten: ((w: { stored: number[][]; moved: [number, string][] }) => void) | undefined;
+  onPart: ((u: FakeUpload, from: number, n: number) => PartPlan | undefined) | undefined;
+  onComplete: ((u: FakeUpload) => Refusal | undefined) | undefined;
+  // Each download request's Range and If-Match, and how the n-th (0 first)
+  // is answered.
+  readonly downloads: { range?: string; ifMatch?: string }[] = [];
+  onDownload: ((n: number) => DownloadPlan | undefined) | undefined;
+  readonly hotNodes: FakeHotNode[] = [];
+  // Each ticket request: who signed it, and the providers it avoided.
+  readonly ticketAsks: { user: string; avoid: bigint[] }[] = [];
+  // What each listing asked for: the signer of its List statement, and its
+  // query, as sent.
+  readonly listAsks: { user: string; query: string }[] = [];
+  // onTicket may refuse a ticket request; onTicketed may change a ticket's
+  // answer before it is sent.
+  onTicket: ((avoid: bigint[]) => Refusal | undefined) | undefined;
+  onTicketed: ((t: Record<string, unknown>) => void) | undefined;
+  // Each hot GET's provider, Range and If-Match, and how the n-th (0 first)
+  // is answered.
+  readonly hotGets: { provider: bigint; range?: string; ifMatch?: string }[] = [];
+  onHotGet: ((provider: bigint, n: number) => DownloadPlan | undefined) | undefined;
+  // What GET /v1/standing answers, by the lowercased address of its
+  // Standing statement's signer, a payer's figures in it for an owner of an
+  // account that pays for itself; another signer serves, unlimited by a
+  // budget, with no payer, as a member does.
+  readonly standings = new Map<string, Record<string, unknown>>();
+  // standingRefusal, when set, answers every standing with it instead.
+  standingRefusal: Refusal | undefined;
+  // What GET /v1/prices answers anyone, after pricesRefusals, each answered
+  // to one request in turn.
+  prices: Record<string, unknown> = { storageMicrosPerTibHour: 0, hotMicrosPerGib: 0, replicas: 0 };
+  readonly pricesRefusals: Refusal[] = [];
+  url = "";
+  private readonly tickets = new Map<string, { provider: bigint; dataHash: string }>();
+  private nextPos = 0n;
+  private server: http.Server | undefined;
+
+  async start(): Promise<string> {
+    this.server = http.createServer((req, res) => {
+      this.handle(req, res).catch((e) => { res.destroy(e as Error); });
+    });
+    await new Promise<void>((resolve) => this.server!.listen(0, "127.0.0.1", resolve));
+    this.url = `http://127.0.0.1:${(this.server.address() as AddressInfo).port}`;
+    return this.url;
+  }
+
+  async close(): Promise<void> {
+    for (const s of [this.server, ...this.hotNodes.map((n) => n.server)]) {
+      s?.closeAllConnections();
+      await new Promise<void>((resolve) => (s ? s.close(() => resolve()) : resolve()));
+    }
+  }
+
+  // addHotNode starts a hot node of providerId.
+  async addHotNode(providerId: bigint): Promise<FakeHotNode> {
+    const server = http.createServer((req, res) => {
+      this.hotGet(providerId, req, res).catch((e) => { res.destroy(e as Error); });
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const n = { providerId, url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, server };
+    this.hotNodes.push(n);
+    return n;
+  }
+
+  upload(fileId: bigint): FakeUpload {
+    return this.uploads.find((u) => u.fileId === fileId)!;
+  }
+
+  // serve stores data as an available file, as though uploaded, for
+  // downloads to read.
+  serve(data: Uint8Array): FakeUpload {
+    const cs = Number(this.chunkSize);
+    const bytes = new Map<number, Uint8Array>();
+    for (let i = 0; i * cs < data.length; i++) bytes.set(i, data.slice(i * cs, (i + 1) * cs));
+    const leaves = [...bytes.values()].map((b) => leaf(b));
+    const u: FakeUpload = {
+      fileId: BigInt(this.uploads.length + 1), user: "0x0", dataHash: dataHashOf(this.chunkSize, BigInt(data.length), root(leaves)), size: BigInt(data.length),
+      leaves, startPos: this.nextPos, stored: new Map(), bytes, issued: new Set(), minted: 0, status: "AVAILABLE", deleted: false,
+    };
+    this.nextPos += BigInt(leaves.length);
+    this.uploads.push(u);
+    return u;
+  }
+
+  private now(): number {
+    return Date.now() + this.skewMs;
+  }
+
+  private async handle(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
+    const chunks: Buffer[] = [];
+    for await (const c of req) chunks.push(c as Buffer);
+    const body = Buffer.concat(chunks);
+    const answer = (status: number, json: unknown, headers: Record<string, string> = {}) => {
+      res.writeHead(status, { "content-type": "application/json", date: new Date(this.now()).toUTCString(), ...headers });
+      res.end(JSON.stringify(json));
+    };
+    const refuse = (r: Refusal, extra: Record<string, unknown> = {}) =>
+      answer(r.status, { code: r.code, reason: r.reason, message: `refused: ${r.reason || r.code}`, retry: r.retry ?? false, ...(r.missing && { missing: r.missing }),
+        ...(r.accountReason && { accountReason: r.accountReason }), ...(r.resetsAt && { resetsAt: r.resetsAt }), ...(r.consoleUrl && { consoleUrl: r.consoleUrl }), ...extra },
+        r.retryAfter !== undefined ? { "retry-after": String(r.retryAfter) } : {});
+    // signer recovers who signed the request's statement s, or refuses it.
+    const signer = (s: (signedAt: bigint) => Statement): string | undefined => {
+      const signedAt = BigInt(req.headers["x-0g-signed-at"] as string);
+      if (Math.abs(Number(signedAt) * 1000 - this.now()) > 900_000) {
+        refuse({ status: 401, code: "PermissionDenied", reason: "AUTHORIZATION_EXPIRED" });
+        return undefined;
+      }
+      return recoverSigner(digest(this.domain, s(signedAt)), unhex((req.headers["x-0g-signature"] as string).slice(2)));
+    };
+    const url = new URL(req.url!, "http://relayer");
+    const route = `${req.method} ${url.pathname}`;
+    let m: RegExpMatchArray | null;
+    if (route === "GET /v1/info") {
+      const domain = { name: NAME, version: VERSION, chainId: Number(this.domain.chainId), verifyingContract: this.domain.verifyingContract };
+      return answer(200, { chunkSize: Number(this.chunkSize), maxFileSize: Number(this.maxFileSize), maxChunksPerFile: 58254, maxPartBytes: this.maxPartBytes, replicas: 3, domain });
+    }
+    if (route === "POST /v1/uploads") {
+      this.calls.push("begin");
+      const b = JSON.parse(body.toString()) as { fileSize: number; dataHash: string; chunkHashes: string; resume?: boolean; moved?: [number, string][] };
+      this.begins.push({ resume: b.resume === true, moved: b.moved ?? [] });
+      const dataHash = unhex(b.dataHash);
+      const size = BigInt(b.fileSize);
+      const user = signer((signedAt) => ({ kind: "Upload", dataHash, fileSize: size, signedAt }));
+      if (!user) return;
+      let u = this.uploads.find((x) => x.user === user && equal(x.dataHash, dataHash) && !x.deleted);
+      if (!u) {
+        const leaves = unpack(new Uint8Array(Buffer.from(b.chunkHashes, "base64")));
+        u = { fileId: BigInt(this.uploads.length + 1), user, dataHash, size, leaves, startPos: this.nextPos, stored: new Map(), bytes: new Map(), issued: new Set(), minted: 0, status: "PENDING", deleted: false };
+        for (let i = 0; i < leaves.length; i++) u.issued.add(u.startPos + BigInt(i));
+        this.nextPos += BigInt(leaves.length);
+        this.uploads.push(u);
+      }
+      this.onBegin?.(u);
+      const moved = new Map((b.moved ?? []).map(([i, p]) => [i, BigInt(p)]));
+      if ([...moved.values()].some((p) => !u.issued.has(p))) return refuse({ status: 400, code: "InvalidArgument", reason: "MOVED_INVALID" });
+      // As Begin's probe: chunk 0 absent decides a fresh upload unless the
+      // client says it resumes.
+      const probed = b.resume === true || moved.size > 0 || u.stored.get(0) === u.startPos;
+      const missing = u.status === "AVAILABLE" ? [] : runs(u.leaves.map((_, i) => !probed || u.stored.get(i) !== (moved.get(i) ?? u.startPos + BigInt(i))));
+      const completed = u.status === "PENDING" && missing.length === 0 && u.leaves.length > 0;
+      if (completed) u.status = "AVAILABLE";
+      const dedup = u.status === "AVAILABLE";
+      if (!dedup) u.minted++;
+      // A dedup names no position, as the layout's answers none; a begin that
+      // completed the upload names the reservation it completed.
+      const startPos = dedup && !completed ? 0n : u.startPos;
+      const begun: Record<string, unknown> = {
+        fileId: String(u.fileId), startPos: String(startPos), chunkSize: Number(this.chunkSize), chunks: u.leaves.length, dedup, completed,
+        ...(!dedup && { capability: Buffer.from(`cap-${u.fileId}-${u.minted}`).toString("base64") }), missing,
+      };
+      this.onBegun?.(begun);
+      return answer(200, begun);
+    }
+    if ((m = route.match(/^PUT \/v1\/uploads\/(\d+)\/chunks\/(\d+)$/))) {
+      const u = this.upload(BigInt(m[1]!));
+      const from = Number(m[2]!);
+      this.calls.push(`part ${from}`);
+      const user = signer((signedAt) => ({ kind: "Upload", dataHash: u.dataHash, fileSize: u.size, signedAt }));
+      if (!user) return;
+      const mint = /^cap-\d+-(\d+)$/.exec(Buffer.from(req.headers["x-0g-capability"] as string, "base64").toString());
+      this.partMints.push(Number(mint?.[1]));
+      if (Number(mint?.[1]) !== u.minted) return refuse({ status: 409, code: "FailedPrecondition", reason: "CAPABILITY_STALE" });
+      if (u.status !== "PENDING") return refuse({ status: 409, code: "FailedPrecondition", reason: "NOT_PENDING" });
+      if (user !== u.user) return refuse({ status: 401, code: "PermissionDenied", reason: "AUTHORIZATION_MISMATCH" });
+      const n = Math.ceil(body.length / Number(this.chunkSize));
+      this.partsInFlight++;
+      this.maxPartsInFlight = Math.max(this.maxPartsInFlight, this.partsInFlight);
+      try {
+        const plan = this.onPart?.(u, from, n) ?? {};
+        const stored: boolean[] = new Array<boolean>(u.leaves.length).fill(false);
+        const moved: [number, string][] = [];
+        const written = () => {
+          const w = { stored: runs(stored), moved };
+          this.onWritten?.(w);
+          return w;
+        };
+        for (let k = 0; k < Math.min(n, plan.store ?? n); k++) {
+          const i = from + k;
+          const chunk = body.subarray(k * Number(this.chunkSize), (k + 1) * Number(this.chunkSize));
+          if (!equal(leaf(chunk), u.leaves[i]!)) {
+            return refuse({ status: 409, code: "InvalidArgument", reason: "CHUNK_MISMATCH" }, written());
+          }
+          const pos = plan.move?.get(i) ?? u.startPos + BigInt(i);
+          if (plan.move?.has(i)) {
+            u.issued.add(pos);
+            moved.push([i, String(pos)]);
+          }
+          u.stored.set(i, pos);
+          u.bytes.set(i, new Uint8Array(chunk));
+          stored[i] = true;
+        }
+        await plan.hold;
+        if (plan.delayMs) await new Promise((r) => setTimeout(r, plan.delayMs));
+        if (plan.hangUp) return void req.socket.destroy();
+        if (plan.refuse) return refuse(plan.refuse, written());
+        return answer(200, written());
+      } finally {
+        this.partsInFlight--;
+      }
+    }
+    if ((m = route.match(/^POST \/v1\/uploads\/(\d+)\/complete$/))) {
+      const u = this.upload(BigInt(m[1]!));
+      this.calls.push("complete");
+      const user = signer((signedAt) => ({ kind: "Upload", dataHash: u.dataHash, fileSize: u.size, signedAt }));
+      if (!user) return;
+      const moved = (JSON.parse(body.toString()) as { moved: [number, string][] }).moved;
+      this.completes.push(moved);
+      if (u.status !== "PENDING") return refuse({ status: 409, code: "FailedPrecondition", reason: "NOT_PENDING" });
+      const hooked = this.onComplete?.(u);
+      if (hooked) return refuse(hooked);
+      const at = new Map(moved.map(([i, p]) => [i, BigInt(p)]));
+      if ([...at.values()].some((p) => !u.issued.has(p))) return refuse({ status: 400, code: "InvalidArgument", reason: "MOVED_INVALID" });
+      const missing = runs(u.leaves.map((_, i) => u.stored.get(i) !== (at.get(i) ?? u.startPos + BigInt(i))));
+      if (missing.length > 0) return refuse({ status: 409, code: "FailedPrecondition", reason: "INCOMPLETE", missing });
+      u.status = "AVAILABLE";
+      return answer(200, { fileId: String(u.fileId), dataHash: hex(u.dataHash) });
+    }
+    if ((m = route.match(/^DELETE \/v1\/files\/([0-9a-f]{64})$/))) {
+      this.calls.push("delete");
+      const dataHash = unhex(m[1]!);
+      const user = signer((signedAt) => ({ kind: "Delete", dataHash, signedAt }));
+      if (!user) return;
+      const u = this.uploads.find((x) => x.user === user && equal(x.dataHash, dataHash));
+      if (!u) return refuse({ status: 404, code: "NotFound", reason: "" });
+      const now = !u.deleted;
+      u.deleted = true;
+      return answer(200, { fileId: String(u.fileId), deletedAt: 1_790_000_000, deletedNow: now, erasing: now ? u.leaves.length : 0 });
+    }
+    if (route === "GET /v1/files") {
+      this.calls.push("list");
+      const user = signer((signedAt) => ({ kind: "List", signedAt }));
+      if (!user) return;
+      this.listAsks.push({ user, query: url.searchParams.toString() });
+      const limit = Number(url.searchParams.get("limit") ?? 100);
+      const before = BigInt(url.searchParams.get("before") ?? 0);
+      const mine = this.uploads.filter((u) => u.user.toLowerCase() === user.toLowerCase() && u.status === "AVAILABLE" && !u.deleted && (before === 0n || u.fileId < before)).reverse();
+      const page = mine.slice(0, limit);
+      return answer(200, {
+        files: page.map((u) => ({ fileId: String(u.fileId), dataHash: hex(u.dataHash), fileSize: Number(u.size), availableAt: 1_790_000_000 + Number(u.fileId) })),
+        ...(mine.length > limit && { next: String(page[page.length - 1]!.fileId) }),
+      });
+    }
+    if ((m = route.match(/^POST \/v1\/hot\/([0-9a-f]{64})$/))) {
+      this.calls.push("ticket");
+      const dataHash = unhex(m[1]!);
+      const user = signer((signedAt) => ({ kind: "HotDownload", dataHash, signedAt }));
+      if (!user) return;
+      const avoid = ((JSON.parse(body.toString()) as { avoid?: string[] }).avoid ?? []).map(BigInt);
+      this.ticketAsks.push({ user, avoid });
+      const u = this.uploads.find((x) => hex(x.dataHash) === m![1] && x.status === "AVAILABLE" && !x.deleted);
+      if (!u) return refuse({ status: 404, code: "NotFound", reason: "" });
+      const hooked = this.onTicket?.(avoid);
+      if (hooked) return refuse(hooked);
+      const node = this.hotNodes.find((n) => !avoid.includes(n.providerId));
+      if (!node) return refuse({ status: 503, code: "Unavailable", reason: "NO_HOT_NODE", retry: true, retryAfter: 1 });
+      const ticket = `ticket-${this.tickets.size + 1}`;
+      this.tickets.set(ticket, { provider: node.providerId, dataHash: m[1]! });
+      const t: Record<string, unknown> = {
+        url: `${node.url}/v1/files/${m[1]}?ticket=${ticket}`, ticket, providerId: String(node.providerId), fileSize: Number(u.size), maxBytes: 2 * Number(u.size),
+        chunkSize: Number(this.chunkSize), expiresAt: Math.floor(this.now() / 1000) + 3600,
+      };
+      this.onTicketed?.(t);
+      return answer(200, t);
+    }
+    if (route === "GET /v1/standing") {
+      this.calls.push("standing");
+      const user = signer((signedAt) => ({ kind: "Standing", signedAt }));
+      if (!user) return;
+      if (this.standingRefusal) return refuse(this.standingRefusal);
+      const serving = { accountId: "", principalId: "", keyId: "", verdict: "serve", reason: "", resetsAt: 0 };
+      return answer(200, this.standings.get(user.toLowerCase()) ?? serving);
+    }
+    if (route === "GET /v1/prices") {
+      this.calls.push("prices");
+      const refusal = this.pricesRefusals.shift();
+      if (refusal) return refuse(refusal);
+      return answer(200, this.prices);
+    }
+    if ((m = route.match(/^GET \/v1\/files\/([0-9a-f]{64})(\/info)?$/))) {
+      const u = this.uploads.find((x) => hex(x.dataHash) === m![1] && x.status === "AVAILABLE" && !x.deleted);
+      this.calls.push(m[2] ? "info" : "download");
+      if (!u) return refuse({ status: 404, code: "NotFound", reason: "" });
+      if (m[2]) return answer(200, { fileSize: Number(u.size), chunkSize: Number(this.chunkSize), chunks: u.leaves.length, fileIds: [String(u.fileId)] });
+      return this.download(u, req, res, refuse);
+    }
+    return refuse({ status: 404, code: "NotFound", reason: "" });
+  }
+
+  // hotGet serves provider's node's GET of a stored file on one of its
+  // tickets for that file, as the relayer's download serves it.
+  private async hotGet(provider: bigint, req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
+    req.resume(); // a GET has no body to read
+    const range = req.headers.range;
+    const ifMatch = req.headers["if-match"] as string | undefined;
+    const plan = this.onHotGet?.(provider, this.hotGets.length) ?? {};
+    this.hotGets.push({ provider, ...(range !== undefined && { range }), ...(ifMatch !== undefined && { ifMatch }) });
+    const refuse = (r: Refusal) => {
+      res.writeHead(r.status, { "content-type": "application/json", ...(r.retryAfter !== undefined && { "retry-after": String(r.retryAfter) }) });
+      res.end(JSON.stringify({ code: r.code, reason: r.reason, message: `refused: ${r.reason || r.code}`, retry: r.retry ?? false }));
+    };
+    const url = new URL(req.url!, "http://hot");
+    const m = /^\/v1\/files\/([0-9a-f]{64})$/.exec(url.pathname);
+    const t = this.tickets.get(url.searchParams.get("ticket") ?? "");
+    if (!m || !t || t.provider !== provider || t.dataHash !== m[1]) return refuse({ status: 401, code: "PermissionDenied", reason: "TICKET_INVALID" });
+    const u = this.uploads.find((x) => hex(x.dataHash) === m[1] && x.status === "AVAILABLE" && !x.deleted);
+    if (!u) return refuse({ status: 404, code: "NotFound", reason: "" });
+    return this.serveBytes(u, req, res, refuse, plan);
+  }
+
+  // download streams u's bytes as the relayer does (relayer-design.md §6.3):
+  // the whole file, or from a Range's first byte, against If-Match.
+  private async download(u: FakeUpload, req: http.IncomingMessage, res: http.ServerResponse, refuse: (r: Refusal) => void): Promise<void> {
+    const range = req.headers.range;
+    const ifMatch = req.headers["if-match"] as string | undefined;
+    const plan = this.onDownload?.(this.downloads.length) ?? {};
+    this.downloads.push({ ...(range !== undefined && { range }), ...(ifMatch !== undefined && { ifMatch }) });
+    return this.serveBytes(u, req, res, refuse, plan);
+  }
+
+  // serveBytes answers a download of u as plan says.
+  private async serveBytes(u: FakeUpload, req: http.IncomingMessage, res: http.ServerResponse, refuse: (r: Refusal) => void, plan: DownloadPlan): Promise<void> {
+    const range = req.headers.range;
+    const ifMatch = req.headers["if-match"] as string | undefined;
+    if (plan.hangUp) return void req.socket.destroy();
+    if (plan.refuse) return refuse(plan.refuse);
+    if (plan.mute) return void (await new Promise((r) => req.socket.once("close", r)));
+    if (plan.gone) return refuse({ status: 404, code: "NotFound", reason: "" });
+    const etag = plan.etag ?? `"${hex(u.dataHash)}"`;
+    if (ifMatch !== undefined && ifMatch !== etag && !plan.ignoreIfMatch) return refuse({ status: 412, code: "FailedPrecondition", reason: "" });
+    const from = range === undefined ? 0 : Number(/^bytes=(\d+)-$/.exec(range)![1]);
+    const body = plan.body ?? Buffer.concat([...u.bytes.keys()].sort((a, b) => a - b).map((i) => u.bytes.get(i)!)).subarray(from);
+    const length = plan.length ?? body.length;
+    res.writeHead(range === undefined ? 200 : 206, {
+      "content-type": "application/octet-stream", ...(!plan.noEtag && { etag }), ...(length >= 0 && { "content-length": String(length) }),
+    });
+    let rest = body;
+    for (const n of plan.split ?? []) {
+      res.write(rest.subarray(0, n));
+      rest = rest.subarray(n);
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    const stop = plan.cutAt ?? plan.stallAt;
+    if (stop === undefined) return void res.end(rest);
+    res.flushHeaders();
+    res.write(rest.subarray(0, stop));
+    if (plan.cutAt !== undefined) {
+      // Flushed before the connection drops, so the client reads them.
+      await new Promise((r) => setTimeout(r, 20));
+      return void req.socket.destroy();
+    }
+    await new Promise((r) => req.socket.once("close", r));
+  }
+}
+
+// runs is the runs of set entries, as half-open ranges.
+export function runs(set: boolean[]): [number, number][] {
+  const out: [number, number][] = [];
+  for (let i = 0; i < set.length; i++) {
+    if (!set[i]) continue;
+    let j = i + 1;
+    while (j < set.length && set[j]) j++;
+    out.push([i, j]);
+    i = j;
+  }
+  return out;
+}

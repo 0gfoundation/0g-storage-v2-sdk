@@ -1,0 +1,259 @@
+{
+  "key": "0x4c0883a69102937d6231471b5dbb6204fe5129617082792ae468d01a3f362318",
+  "signer": "0x2c7536E3605D9C16a7a3D7b1898e529396a65c23",
+  "cases": [
+    {
+      "name": "upload",
+      "chain_id": 16602,
+      "verifying_contract": "0x8A3366F6E2F44DaDa740Ea725C24F11a180CCEcD",
+      "kind": "Upload",
+      "data_hash": "0x9f2c5e1a7b3d4c6e8f0a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60",
+      "file_size": 10737418240,
+      "signed_at": 1762000000,
+      "separator": "0x9d350929539060f67cf5712e03d589b7edd753a7de69fa7a0779a6c3e7af1f11",
+      "struct_hash": "0x051a5d1b8e8ad97cc86298fe2a5130fe499d3df0f196638832ae825fc2d9ad72",
+      "digest": "0xb71a3b531d68e64158b30100ab5b6f37d38fafef6602619365461fbeae055fd3",
+      "signature": "0x273f074fbe5d3e1b866ed886261aec85bbe7fbb7f4a83a5de346f08c964c5632074a5ee03452828256d58e7ab85f6e33e91514f96185c1f47553d808ff9a319200",
+      "verdict": {
+        "ok": true,
+        "signer": "0x2c7536E3605D9C16a7a3D7b1898e529396a65c23"
+      }
+    },
+    {
+      "name": "delete",
+      "chain_id": 16602,
+      "verifying_contract": "0x8A3366F6E2F44DaDa740Ea725C24F11a180CCEcD",
+      "kind": "Delete",
+      "data_hash": "0x9f2c5e1a7b3d4c6e8f0a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60",
+      "file_size": 0,
+      "signed_at": 1762000900,
+      "separator": "0x9d350929539060f67cf5712e03d589b7edd753a7de69fa7a0779a6c3e7af1f11",
+      "struct_hash": "0xe3c3918f0c29c40d383d61bba71983b4bbf298dd078e0b0beeb80382366d9038",
+      "digest": "0xcc3e94012a703edbf2e7d63c22773fc352c873661fe86bd7ed42e466292e4bf0",
+      "signature": "0xbdf42d89bd06b395e5f5dc0698ea0c24a0e0c716410780e266ea7f7c4f4c5367001ac0b044d9c545886629d15c202ba2e8e84130f6f96318c4bcf2c02e5d344c00",
+      "verdict": {
+        "ok": true,
+        "signer": "0x2c7536E3605D9C16a7a3D7b1898e529396a65c23"
+      }
+    },
+    {
+      "name": "hot-download",
+      "chain_id": 16602,
+      "verifying_contract": "0x8A3366F6E2F44DaDa740Ea725C24F11a180CCEcD",
+      "kind": "HotDownload",
+      "data_hash": "0x9f2c5e1a7b3d4c6e8f0a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60",
+      "file_size": 0,
+      "signed_at": 1762001800,
+      "separator": "0x9d350929539060f67cf5712e03d589b7edd753a7de69fa7a0779a6c3e7af1f11",
+      "struct_hash": "0x55cf6b105cb1261b513936bee7993aa2fc5bfc639f578b34a65c5b6bfe1d6796",
+      "digest": "0xefcf3e496e8025b474d7c38975afe0c077f9d69a68e9bf4fce445b26f5eb2e82",
+      "signature": "0x25395f84695e99b742f8cbacc342562dc1e38766a2ad5802f21b31d6b76fbbb702d25bd98f51657132bcf71bd90b7324ba0e9a4f33debde0705e94891141571e01",
+      "verdict": {
+        "ok": true,
+        "signer": "0x2c7536E3605D9C16a7a3D7b1898e529396a65c23"
+      }
+    },
+    {
+      "name": "standing",
+      "chain_id": 16602,
+      "verifying_contract": "0x8A3366F6E2F44DaDa740Ea725C24F11a180CCEcD",
+      "kind": "Standing",
+      "data_hash": "0x0000000000000000000000000000000000000000000000000000000000000000",
+      "file_size": 0,
+      "signed_at": 1762002700,
+      "separator": "0x9d350929539060f67cf5712e03d589b7edd753a7de69fa7a0779a6c3e7af1f11",
+      "struct_hash": "0xcea977b4f466c172a5470c0beecfb26d7d92c667c23feab18692c7db13801c4f",
+      "digest": "0xaca12354625e992ef8917feeed2294e3136fd85b6db17735c476ef7896717de5",
+      "signature": "0xcbc6f356588accd9e427d3ea10fcefdc9e6f333f98902816683893c3526cc13714abb8ece996f932bdf5df87a08602a854f2f74cd41717bd1422c9574308240901",
+      "verdict": {
+        "ok": true,
+        "signer": "0x2c7536E3605D9C16a7a3D7b1898e529396a65c23"
+      }
+    },
+    {
+      "name": "list",
+      "chain_id": 16602,
+      "verifying_contract": "0x8A3366F6E2F44DaDa740Ea725C24F11a180CCEcD",
+      "kind": "List",
+      "data_hash": "0x0000000000000000000000000000000000000000000000000000000000000000",
+      "file_size": 0,
+      "signed_at": 1762003600,
+      "separator": "0x9d350929539060f67cf5712e03d589b7edd753a7de69fa7a0779a6c3e7af1f11",
+      "struct_hash": "0x35c6132dc3db47212ef10f4f9bace4c9fcd17e71015ff9c2b58f3c6963fb2f19",
+      "digest": "0x24514ce78d2dae42331ec4aba1dcc11f562eb1d40386c6f82c669447a8bdf978",
+      "signature": "0x3b1624409c8ac1550327474e5acc2bca93193b6b5baf5063bddcde5e491fbc3a74a4078cb9daf5a4b303a05f5dc27b6eff94bc2d68e174f05650e214d93e669601",
+      "verdict": {
+        "ok": true,
+        "signer": "0x2c7536E3605D9C16a7a3D7b1898e529396a65c23"
+      }
+    },
+    {
+      "name": "empty-file",
+      "chain_id": 16602,
+      "verifying_contract": "0x8A3366F6E2F44DaDa740Ea725C24F11a180CCEcD",
+      "kind": "Upload",
+      "data_hash": "0x9f2c5e1a7b3d4c6e8f0a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60",
+      "file_size": 0,
+      "signed_at": 1762000000,
+      "separator": "0x9d350929539060f67cf5712e03d589b7edd753a7de69fa7a0779a6c3e7af1f11",
+      "struct_hash": "0xfb1f82d93438cf9e483f0445f010d2b08476f28c58fdea74525823d7864bfb8e",
+      "digest": "0x0f93e75f2d5f0ce2244a3f1ec2f10b87f2d091b6dff1460b1a662fd42ea967ea",
+      "signature": "0xa1dd28b0aa6d48e6a84225f51f404809148d529c3addfbe29f899d07534c63e05007b6cca3482811f9ced49807d7e152eadec9bc470d12a678d45c6bdc48030b00",
+      "verdict": {
+        "ok": true,
+        "signer": "0x2c7536E3605D9C16a7a3D7b1898e529396a65c23"
+      }
+    },
+    {
+      "name": "widest-values",
+      "chain_id": 16602,
+      "verifying_contract": "0x8A3366F6E2F44DaDa740Ea725C24F11a180CCEcD",
+      "kind": "Upload",
+      "data_hash": "0x9f2c5e1a7b3d4c6e8f0a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60",
+      "file_size": 18446744073709551615,
+      "signed_at": 18446744073709551615,
+      "separator": "0x9d350929539060f67cf5712e03d589b7edd753a7de69fa7a0779a6c3e7af1f11",
+      "struct_hash": "0x8d3a964010103b601671f94795e9fafd7701fb72309ef0a6f5f55ebaf4fa57c9",
+      "digest": "0xd47c8d3410e9ab5ab9b39fde55a16f20530e03df6754c3570f8198e8187f618a",
+      "signature": "0xd8af5aa737b3b687ff09e1680c890fd4a33cb0b27ff8fdcf6b5e4f85713dcb1608a8b064a46544d354aafe58d74120a799a2dbbed0dfc26933177b0f9ac15f0501",
+      "verdict": {
+        "ok": true,
+        "signer": "0x2c7536E3605D9C16a7a3D7b1898e529396a65c23"
+      }
+    },
+    {
+      "name": "upload-verified-as-delete",
+      "chain_id": 16602,
+      "verifying_contract": "0x8A3366F6E2F44DaDa740Ea725C24F11a180CCEcD",
+      "kind": "Delete",
+      "data_hash": "0x9f2c5e1a7b3d4c6e8f0a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60",
+      "file_size": 10737418240,
+      "signed_at": 1762000000,
+      "separator": "0x9d350929539060f67cf5712e03d589b7edd753a7de69fa7a0779a6c3e7af1f11",
+      "struct_hash": "0xebedbdaeae768766c7f667cad8f250b1e4a13f6f112736274941136eabff3bc9",
+      "digest": "0x18ca0420e60bd806d1f4ce8a1f6583091dc2073b3721834a655b325ae9cd3250",
+      "signature": "0x273f074fbe5d3e1b866ed886261aec85bbe7fbb7f4a83a5de346f08c964c5632074a5ee03452828256d58e7ab85f6e33e91514f96185c1f47553d808ff9a319200",
+      "verdict": {
+        "ok": true,
+        "signer": "0x3994922c4baC80B50E59A6E731093750d9Bd18aa"
+      }
+    },
+    {
+      "name": "delete-verified-as-hot-download",
+      "chain_id": 16602,
+      "verifying_contract": "0x8A3366F6E2F44DaDa740Ea725C24F11a180CCEcD",
+      "kind": "HotDownload",
+      "data_hash": "0x9f2c5e1a7b3d4c6e8f0a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60",
+      "file_size": 0,
+      "signed_at": 1762000900,
+      "separator": "0x9d350929539060f67cf5712e03d589b7edd753a7de69fa7a0779a6c3e7af1f11",
+      "struct_hash": "0xa8e3e5f6ce38e201f4e65b8db3e4c17b0c0703f934b510038a43447f2af92284",
+      "digest": "0x03eb4aad8b38bbdbed816a317c37be72a8f783c50d35ee26c08678cd35ecd009",
+      "signature": "0xbdf42d89bd06b395e5f5dc0698ea0c24a0e0c716410780e266ea7f7c4f4c5367001ac0b044d9c545886629d15c202ba2e8e84130f6f96318c4bcf2c02e5d344c00",
+      "verdict": {
+        "ok": true,
+        "signer": "0xcFA74Aa709E7d43578A958f3aB3080Eb5FA8e0b5"
+      }
+    },
+    {
+      "name": "list-verified-as-standing",
+      "chain_id": 16602,
+      "verifying_contract": "0x8A3366F6E2F44DaDa740Ea725C24F11a180CCEcD",
+      "kind": "Standing",
+      "data_hash": "0x0000000000000000000000000000000000000000000000000000000000000000",
+      "file_size": 0,
+      "signed_at": 1762003600,
+      "separator": "0x9d350929539060f67cf5712e03d589b7edd753a7de69fa7a0779a6c3e7af1f11",
+      "struct_hash": "0x7c9298468a17dbd2135f4d65e3c8050f90d04a5e3a8a81224ee7cb992e80a467",
+      "digest": "0x6205a5e069772ab6341dac9c14be7c6f45e914c624e7bd785ed83fecc61e2808",
+      "signature": "0x3b1624409c8ac1550327474e5acc2bca93193b6b5baf5063bddcde5e491fbc3a74a4078cb9daf5a4b303a05f5dc27b6eff94bc2d68e174f05650e214d93e669601",
+      "verdict": {
+        "ok": true,
+        "signer": "0xE35Ae492710376De67675d30132Dd570CCFDa67a"
+      }
+    },
+    {
+      "name": "another-chain",
+      "chain_id": 1,
+      "verifying_contract": "0x8A3366F6E2F44DaDa740Ea725C24F11a180CCEcD",
+      "kind": "Upload",
+      "data_hash": "0x9f2c5e1a7b3d4c6e8f0a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60",
+      "file_size": 10737418240,
+      "signed_at": 1762000000,
+      "separator": "0xe3a8fb768385ee8b86cdf4b38871287afb34a9cb4bec2ce3e3c5dcc831bd481f",
+      "struct_hash": "0x051a5d1b8e8ad97cc86298fe2a5130fe499d3df0f196638832ae825fc2d9ad72",
+      "digest": "0xe9d67bb25f69e828e9aa865cad52089626e499e34c02b25d1b9a042fdd315621",
+      "signature": "0x273f074fbe5d3e1b866ed886261aec85bbe7fbb7f4a83a5de346f08c964c5632074a5ee03452828256d58e7ab85f6e33e91514f96185c1f47553d808ff9a319200",
+      "verdict": {
+        "ok": true,
+        "signer": "0x7e20AfF8CDCd6662f746c5Af7e2423f9576D8FC9"
+      }
+    },
+    {
+      "name": "another-contract",
+      "chain_id": 16602,
+      "verifying_contract": "0x0000000000000000000000000000000000000001",
+      "kind": "Upload",
+      "data_hash": "0x9f2c5e1a7b3d4c6e8f0a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60",
+      "file_size": 10737418240,
+      "signed_at": 1762000000,
+      "separator": "0xd569b33a8d541f24b35bd9176e8b17cc47a4d0c4c0f223cdea9884c12094f29f",
+      "struct_hash": "0x051a5d1b8e8ad97cc86298fe2a5130fe499d3df0f196638832ae825fc2d9ad72",
+      "digest": "0xf4540bd98e70ba94d963cc536a94aaac59226215fd29727cf6c56da4a4e6ba62",
+      "signature": "0x273f074fbe5d3e1b866ed886261aec85bbe7fbb7f4a83a5de346f08c964c5632074a5ee03452828256d58e7ab85f6e33e91514f96185c1f47553d808ff9a319200",
+      "verdict": {
+        "ok": true,
+        "signer": "0xe0787DdD63268d7182B827656506B5171d447865"
+      }
+    },
+    {
+      "name": "high-s",
+      "chain_id": 16602,
+      "verifying_contract": "0x8A3366F6E2F44DaDa740Ea725C24F11a180CCEcD",
+      "kind": "Upload",
+      "data_hash": "0x9f2c5e1a7b3d4c6e8f0a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60",
+      "file_size": 10737418240,
+      "signed_at": 1762000000,
+      "separator": "0x9d350929539060f67cf5712e03d589b7edd753a7de69fa7a0779a6c3e7af1f11",
+      "struct_hash": "0x051a5d1b8e8ad97cc86298fe2a5130fe499d3df0f196638832ae825fc2d9ad72",
+      "digest": "0xb71a3b531d68e64158b30100ab5b6f37d38fafef6602619365461fbeae055fd3",
+      "signature": "0x273f074fbe5d3e1b866ed886261aec85bbe7fbb7f4a83a5de346f08c964c5632f8b5a11fcbad7d7da92a718547a091cad199c7ed4dc2de474a7e8683d09c0faf01",
+      "verdict": {
+        "ok": true,
+        "signer": "0x2c7536E3605D9C16a7a3D7b1898e529396a65c23"
+      }
+    },
+    {
+      "name": "recovery-id-27",
+      "chain_id": 16602,
+      "verifying_contract": "0x8A3366F6E2F44DaDa740Ea725C24F11a180CCEcD",
+      "kind": "Upload",
+      "data_hash": "0x9f2c5e1a7b3d4c6e8f0a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60",
+      "file_size": 10737418240,
+      "signed_at": 1762000000,
+      "separator": "0x9d350929539060f67cf5712e03d589b7edd753a7de69fa7a0779a6c3e7af1f11",
+      "struct_hash": "0x051a5d1b8e8ad97cc86298fe2a5130fe499d3df0f196638832ae825fc2d9ad72",
+      "digest": "0xb71a3b531d68e64158b30100ab5b6f37d38fafef6602619365461fbeae055fd3",
+      "signature": "0x273f074fbe5d3e1b866ed886261aec85bbe7fbb7f4a83a5de346f08c964c5632074a5ee03452828256d58e7ab85f6e33e91514f96185c1f47553d808ff9a31921b",
+      "verdict": {
+        "ok": false
+      }
+    },
+    {
+      "name": "signature-64-bytes",
+      "chain_id": 16602,
+      "verifying_contract": "0x8A3366F6E2F44DaDa740Ea725C24F11a180CCEcD",
+      "kind": "Upload",
+      "data_hash": "0x9f2c5e1a7b3d4c6e8f0a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60",
+      "file_size": 10737418240,
+      "signed_at": 1762000000,
+      "separator": "0x9d350929539060f67cf5712e03d589b7edd753a7de69fa7a0779a6c3e7af1f11",
+      "struct_hash": "0x051a5d1b8e8ad97cc86298fe2a5130fe499d3df0f196638832ae825fc2d9ad72",
+      "digest": "0xb71a3b531d68e64158b30100ab5b6f37d38fafef6602619365461fbeae055fd3",
+      "signature": "0x273f074fbe5d3e1b866ed886261aec85bbe7fbb7f4a83a5de346f08c964c5632074a5ee03452828256d58e7ab85f6e33e91514f96185c1f47553d808ff9a3192",
+      "verdict": {
+        "ok": false
+      }
+    }
+  ]
+}
