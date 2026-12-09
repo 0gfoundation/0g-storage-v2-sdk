@@ -697,8 +697,7 @@ type Refusal struct {
 	// contention (the admission lost its rows), erasing (the account's data is
 	// being erased, §11), writer_cap (a stream's writer past the cap a stream
 	// admin set on it for the UTC day) or limit_<name> (a bundle's flag off or
-	// limit past, limit_upload, limit_stored_bytes,
-	// limit_hot_tickets_per_minute, ...).
+	// limit past, limit_upload, limit_hot_tickets_per_minute, ...).
 	// Retried: account_unavailable, lookup_rate, no_price, contention, erasing
 	// and limit_hot_tickets_per_minute.
 	AccountReason string `protobuf:"bytes,3,opt,name=account_reason,json=accountReason,proto3" json:"account_reason,omitempty"`

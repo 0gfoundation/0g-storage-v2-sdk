@@ -351,9 +351,17 @@ func (f *Fake) serveAccounts(w http.ResponseWriter, r *http.Request) {
 		list[i].Verdict, list[i].Suspension = verdicts[i], suspensions[i]
 	}
 	writeJSON(w, http.StatusOK, struct {
-		Accounts []account.Entry `json:"accounts"`
-		Cursor   account.Cursor  `json:"cursor"`
+		Accounts []entryBody    `json:"accounts"`
+		Cursor   account.Cursor `json:"cursor"`
 	}{list, cursor})
+}
+
+// entryBody is an account's entry as the service writes it
+// (accountEntryBody): account.Entry and the account level's bounds, which
+// storage does not read.
+type entryBody struct {
+	account.Entry
+	Limits map[string]int64 `json:"limits"`
 }
 
 // accountEntries are the entries of the accounts ids names, each once,
@@ -362,17 +370,17 @@ func (f *Fake) serveAccounts(w http.ResponseWriter, r *http.Request) {
 // them. An entry is the account by itself, none of its principals acting:
 // its flags and bounds at the account level alone (productapi's
 // accountEntryBody).
-func (f *Fake) accountEntries(ids []string) ([]account.Entry, account.Cursor) {
+func (f *Fake) accountEntries(ids []string) ([]entryBody, account.Cursor) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	cursor, out, seen := f.head, []account.Entry{}, map[string]bool{}
+	cursor, out, seen := f.head, []entryBody{}, map[string]bool{}
 	for _, id := range ids {
 		a, ok := f.accounts[id]
 		if !ok || seen[id] {
 			continue
 		}
 		seen[id] = true
-		e := account.Entry{Account: a.body(id)}
+		e := entryBody{Entry: account.Entry{Account: a.body(id)}}
 		e.Flags, e.Limits = evaluateAccount(f.limits, f.valuesAt(LevelAccount, id))
 		out = append(out, e)
 	}

@@ -116,8 +116,8 @@ type principalsAnswer struct {
 
 // accountsAnswer is an accounts lookup's answer.
 type accountsAnswer struct {
-	Accounts []account.Entry `json:"accounts"`
-	Cursor   account.Cursor  `json:"cursor"`
+	Accounts []entryBody    `json:"accounts"`
+	Cursor   account.Cursor `json:"cursor"`
 }
 
 // manyIDs are n ids, none of them known.
@@ -158,7 +158,9 @@ func panics(fn func()) (yes bool) {
 // A control given an unknown id, or anything the service would refuse,
 // panics, changing nothing: it is a test's mistake.
 func TestFakeControlsPanicOnMistakes(t *testing.T) {
-	f := New(DefaultConfig())
+	cfg := DefaultConfig()
+	cfg.Limits = append(cfg.Limits, Limit{Name: "bytes", Kind: "quantity", Unit: "bytes", Ceiling: 1 << 40})
+	f := New(cfg)
 	a := f.Account("org")
 	p := f.Principal(a, "member", "owner")
 	svc := f.Principal(a, "service", "")
@@ -188,9 +190,10 @@ func TestFakeControlsPanicOnMistakes(t *testing.T) {
 		"a limit at an unknown key":         func() { f.SetLimit(LevelKey, "nope", "kv", 0) },
 		"a limit at an unknown level":       func() { f.SetLimit("org", a, "kv", 0) },
 		"a limit the product lacks":         func() { f.SetLimit(LevelKey, k, "egress", 0) },
+		"storage's stored_bytes":            func() { f.SetLimit(LevelKey, k, "stored_bytes", 1) },
 		"a flag of 2":                       func() { f.SetLimit(LevelKey, k, "kv", 2) },
-		"a quantity below 0":                func() { f.SetLimit(LevelKey, k, "stored_bytes", -1) },
-		"a quantity past its ceiling":       func() { f.SetLimit(LevelKey, k, "stored_bytes", 1<<40+1) },
+		"a quantity below 0":                func() { f.SetLimit(LevelKey, k, "bytes", -1) },
+		"a quantity past its ceiling":       func() { f.SetLimit(LevelKey, k, "bytes", 1<<40+1) },
 		"a rate past its ceiling":           func() { f.SetLimit(LevelKey, k, "hot_tickets_per_minute", 601) },
 		"a limit at another product's key":  func() { f.SetLimit(LevelKey, compute, "kv", 0) },
 	} {
@@ -206,7 +209,7 @@ func TestFakeControlsPanicOnMistakes(t *testing.T) {
 // Each change a control makes is kept as an event for the feed, at the
 // fake's clock: one of kind key, principal or account about what it
 // changed, or of kind product about the product, a limit at each level
-// taking a flag on, a rate of 0 or a quantity at its ceiling. Making an
+// taking a flag on, a rate to 0 or a rate to its ceiling. Making an
 // account, a principal or a key is none, as at the service.
 func TestFakeKeepsAnEventPerChange(t *testing.T) {
 	o := newOrg(t)
@@ -225,7 +228,7 @@ func TestFakeKeepsAnEventPerChange(t *testing.T) {
 		{func() { o.f.ExpireKey(o.k, o.f.now()) }, account.KindKey, o.k},
 		{func() { o.f.SetLimit(LevelAccount, o.a, "kv", 1) }, account.KindAccount, o.a},
 		{func() { o.f.SetLimit(LevelPrincipal, o.p, "hot_tickets_per_minute", 0) }, account.KindPrincipal, o.p},
-		{func() { o.f.SetLimit(LevelKey, o.k, "stored_bytes", 1<<40) }, account.KindKey, o.k},
+		{func() { o.f.SetLimit(LevelKey, o.k, "hot_tickets_per_minute", 600) }, account.KindKey, o.k},
 		{func() { o.f.SetProductLimits(nil) }, account.KindProduct, "storage"},
 	} {
 		head := o.f.Head()
@@ -250,7 +253,7 @@ func TestFakeKeepsAnEventPerChange(t *testing.T) {
 func TestFakeKeyLookup(t *testing.T) {
 	o := newOrg(t)
 	o.f.SetLimit(LevelKey, o.k, "upload", 0)
-	o.f.SetLimit(LevelPrincipal, o.p, "stored_bytes", 1<<30)
+	o.f.SetLimit(LevelPrincipal, o.p, "hot_tickets_per_minute", 60)
 	compute := addr(newKey(t))
 	o.f.Key(o.p, compute, "compute")
 	hex := strings.ToLower(o.user.Hex()[2:])
@@ -272,8 +275,7 @@ func TestFakeKeyLookup(t *testing.T) {
 			t.Errorf("%s: %+v of %+v, want %+v of %+v", address, got.Principal, got.Account, wantPrincipal, wantAccount)
 		}
 		wantFlags := map[string]bool{"upload": false, "delete": true, "hot": true, "kv": true}
-		wantLimits := map[string]account.Bounds{"stored_bytes": {Account: 1 << 40, Principal: 1 << 30, Key: 1 << 40},
-			"hot_tickets_per_minute": {Account: 600, Principal: 600, Key: 600}}
+		wantLimits := map[string]account.Bounds{"hot_tickets_per_minute": {Account: 600, Principal: 60, Key: 600}}
 		if !maps.Equal(got.Flags, wantFlags) || !maps.Equal(got.Limits, wantLimits) {
 			t.Errorf("%s: flags %v, limits %v; want %v, %v", address, got.Flags, got.Limits, wantFlags, wantLimits)
 		}
@@ -415,12 +417,12 @@ func TestFakeEvaluatesTheAccountAsTheService(t *testing.T) {
 		{Name: "kv", Kind: "flag", PrincipalDefault: ptr(0), KeyDefault: ptr(0)},
 		{Name: "hot", Kind: "flag", AccountDefault: ptr(0)},
 		{Name: "beta", Kind: "flag", Allowed: &off},
-		{Name: "stored_bytes", Kind: "quantity", Unit: "bytes", Ceiling: 1000, AccountDefault: ptr(300),
+		{Name: "bytes", Kind: "quantity", Unit: "bytes", Ceiling: 1000, AccountDefault: ptr(300),
 			PrincipalDefault: ptr(20), KeyDefault: ptr(5)},
 		{Name: "rpm", Kind: "rate", Unit: "requests/minute", Ceiling: 1000},
 	}
 	flags := func(kv, hot bool) map[string]bool { return map[string]bool{"kv": kv, "hot": hot, "beta": false} }
-	bounds := func(stored, rpm int64) map[string]int64 { return map[string]int64{"stored_bytes": stored, "rpm": rpm} }
+	bounds := func(bytes, rpm int64) map[string]int64 { return map[string]int64{"bytes": bytes, "rpm": rpm} }
 	for name, c := range map[string]struct {
 		account map[string]int64
 		flags   map[string]bool
@@ -429,8 +431,8 @@ func TestFakeEvaluatesTheAccountAsTheService(t *testing.T) {
 		"nothing set":      {nil, flags(true, false), bounds(300, 1000)},
 		"the account off":  {map[string]int64{"kv": 0}, flags(false, false), bounds(300, 1000)},
 		"the account on":   {map[string]int64{"kv": 1, "hot": 1, "beta": 1}, flags(true, true), bounds(300, 1000)},
-		"values set":       {map[string]int64{"stored_bytes": 5, "rpm": 0}, flags(true, false), bounds(5, 0)},
-		"past the ceiling": {map[string]int64{"stored_bytes": 5000}, flags(true, false), bounds(1000, 1000)},
+		"values set":       {map[string]int64{"bytes": 5, "rpm": 0}, flags(true, false), bounds(5, 0)},
+		"past the ceiling": {map[string]int64{"bytes": 5000}, flags(true, false), bounds(1000, 1000)},
 	} {
 		gotFlags, gotBounds := evaluateAccount(limits, c.account)
 		if !maps.Equal(gotFlags, c.flags) || !maps.Equal(gotBounds, c.bounds) {
@@ -505,8 +507,7 @@ func TestFakePrincipalAndAccountLookups(t *testing.T) {
 	b := principals.Principals[0]
 	wantPrincipal := account.Principal{ID: svc, Kind: "service", Status: "active"}
 	wantFlags := map[string]bool{"upload": true, "delete": true, "hot": true, "kv": false}
-	wantBounds := map[string]account.Bounds{"stored_bytes": {Account: 1 << 40, Principal: 1 << 40, Key: 1 << 40},
-		"hot_tickets_per_minute": {Account: 600, Principal: 600, Key: 600}}
+	wantBounds := map[string]account.Bounds{"hot_tickets_per_minute": {Account: 600, Principal: 600, Key: 600}}
 	wantEntry := account.VerdictEntry{AccountID: o.a, PrincipalID: svc}
 	if b.Key != nil || b.Principal != wantPrincipal || b.Account.ID != o.a || !maps.Equal(b.Flags, wantFlags) ||
 		!maps.Equal(b.Limits, wantBounds) || b.Verdict.VerdictEntry != wantEntry {
@@ -522,7 +523,7 @@ func TestFakePrincipalAndAccountLookups(t *testing.T) {
 	}
 	e := accounts.Accounts[0]
 	wantAccount := account.Account{ID: o.a, Kind: "org", Status: "active"}
-	wantLimits := map[string]int64{"stored_bytes": 1 << 40, "hot_tickets_per_minute": 600}
+	wantLimits := map[string]int64{"hot_tickets_per_minute": 600}
 	if e.Account != wantAccount || !maps.Equal(e.Flags, wantFlags) || !maps.Equal(e.Limits, wantLimits) ||
 		e.Verdict.VerdictEntry != (account.VerdictEntry{AccountID: o.a}) {
 		t.Errorf("the account's entry: %+v; want %+v, flags %v, limits %v, its own verdict", e, wantAccount, wantFlags, wantLimits)

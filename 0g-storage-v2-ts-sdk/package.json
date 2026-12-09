@@ -1,6 +1,6 @@
 {
   "name": "@0glabs/0g-storage-v2-ts-sdk",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "The 0G Storage v2 client for Node.js: register a key, upload, download, file status, delete and balance.",
   "license": "MIT",
   "repository": {

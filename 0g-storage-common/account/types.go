@@ -160,14 +160,14 @@ type Bundle struct {
 }
 
 // Entry is an account lookup's answer for an account by itself, none of its
-// principals acting (accountEntryBody): its flags and bounds at the account
-// level, and its own verdict, of no principal and no key.
+// principals acting (accountEntryBody): its flags at the account level, and
+// its own verdict, of no principal and no key. The service also sends the
+// account level's bounds, "limits", which storage does not read.
 type Entry struct {
-	Account    Account          `json:"account"`
-	Flags      map[string]bool  `json:"flags"`
-	Limits     map[string]int64 `json:"limits"`
-	Verdict    Verdict          `json:"verdict"`
-	Suspension *Suspension      `json:"suspension,omitempty"`
+	Account    Account         `json:"account"`
+	Flags      map[string]bool `json:"flags"`
+	Verdict    Verdict         `json:"verdict"`
+	Suspension *Suspension     `json:"suspension,omitempty"`
 }
 
 // Item is a usage item as storage reports it (itemBody, spec §8.1):

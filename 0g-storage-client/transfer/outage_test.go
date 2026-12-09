@@ -4,8 +4,12 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"net"
+	"os"
+	"runtime"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -19,26 +23,75 @@ import (
 // flakyFake hosts a fakeUnit at a fixed address that can go down — listener
 // and connections closed, so a dial is refused as a crashed node's is — and
 // come back on the same address, as a supervised restart does.
+//
+// Its socket stays bound while it is down (#744): a listening socket that is
+// shut down for reading stops listening, so connects are refused, but keeps
+// a port it was bound to by number, so no other listener can take it before
+// the fake listens on it again. Linux behaves so, and tests using the fake
+// run only there; CI runs there.
 type flakyFake struct {
 	t    *testing.T
 	f    *fakeUnit
 	mu   sync.Mutex
+	sock *os.File // the bound socket, for as long as the test runs
 	addr string
 	gs   *grpc.Server
+	lis  *abortingListener
 	done bool
 }
 
 func startFlakyFake(t *testing.T, f *fakeUnit) *flakyFake {
 	t.Helper()
-	s := &flakyFake{t: t, f: f, addr: "127.0.0.1:0"}
+	if runtime.GOOS != "linux" {
+		t.Skip("the flaky fake holds its port while down only on Linux")
+	}
+	sock, addr := bindLoopback(t)
+	s := &flakyFake{t: t, f: f, sock: sock, addr: addr}
 	s.up()
 	t.Cleanup(func() {
 		s.mu.Lock()
 		s.done = true
 		s.mu.Unlock()
 		s.down()
+		sock.Close()
 	})
 	return s
+}
+
+// bindLoopback binds a socket to a loopback port by number, which the
+// socket keeps through any shutdown, and returns it with its address. The
+// port is picked free and bound at once; when another process takes it in
+// between, nothing has used it yet, so another is picked.
+func bindLoopback(t *testing.T) (*os.File, string) {
+	t.Helper()
+	for range 10 {
+		l, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatalf("flaky fake: pick a port: %v", err)
+		}
+		port := l.Addr().(*net.TCPAddr).Port
+		l.Close()
+		syscall.ForkLock.RLock() // close-on-exec at once, as package net does
+		fd, err := syscall.Socket(syscall.AF_INET, syscall.SOCK_STREAM, 0)
+		if err == nil {
+			syscall.CloseOnExec(fd)
+		}
+		syscall.ForkLock.RUnlock()
+		if err != nil {
+			t.Fatalf("flaky fake: socket: %v", err)
+		}
+		err = syscall.Bind(fd, &syscall.SockaddrInet4{Port: port, Addr: [4]byte{127, 0, 0, 1}})
+		if errors.Is(err, syscall.EADDRINUSE) {
+			syscall.Close(fd)
+			continue
+		}
+		if err != nil {
+			t.Fatalf("flaky fake: bind %d: %v", port, err)
+		}
+		return os.NewFile(uintptr(fd), "flaky fake"), fmt.Sprintf("127.0.0.1:%d", port)
+	}
+	t.Fatal("flaky fake: every port picked was taken before it was bound")
+	return nil, ""
 }
 
 func (s *flakyFake) up() {
@@ -47,25 +100,65 @@ func (s *flakyFake) up() {
 	if s.done || s.gs != nil {
 		return
 	}
-	lis, err := net.Listen("tcp", s.addr)
-	if err != nil {
+	if err := syscall.Listen(int(s.sock.Fd()), syscall.SOMAXCONN); err != nil {
 		s.t.Errorf("flaky fake: listen %s: %v", s.addr, err)
 		return
 	}
-	s.addr = lis.Addr().String()
+	fl, err := net.FileListener(s.sock) // a duplicate of the socket
+	if err != nil {
+		s.t.Errorf("flaky fake: listener on %s: %v", s.addr, err)
+		return
+	}
+	lis := &abortingListener{Listener: fl}
 	gs := grpc.NewServer(grpc.MaxRecvMsgSize(layout.MaxMessageSize))
 	storagev1.RegisterStorageUnitServer(gs, s.f)
 	go func() { _ = gs.Serve(lis) }()
-	s.gs = gs
+	s.gs, s.lis = gs, lis
 }
 
+// down stops listening, so connects are refused, and closes the server and
+// its connections; the socket keeps the port. The connections are reset, as
+// a crash resets them: one closed gracefully could leave a TIME_WAIT on the
+// port, which keeps the socket from listening again.
 func (s *flakyFake) down() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.gs != nil {
+		if err := syscall.Shutdown(int(s.sock.Fd()), syscall.SHUT_RD); err != nil {
+			s.t.Errorf("flaky fake: stop listening on %s: %v", s.addr, err)
+		}
+		s.lis.abort()
 		s.gs.Stop()
-		s.gs = nil
+		s.gs, s.lis = nil, nil
 	}
+}
+
+// abortingListener remembers the connections it accepts, so that abort can
+// make their close a reset.
+type abortingListener struct {
+	net.Listener
+	mu    sync.Mutex
+	conns []*net.TCPConn
+}
+
+func (l *abortingListener) Accept() (net.Conn, error) {
+	c, err := l.Listener.Accept()
+	if tc, ok := c.(*net.TCPConn); ok {
+		l.mu.Lock()
+		l.conns = append(l.conns, tc)
+		l.mu.Unlock()
+	}
+	return c, err
+}
+
+// abort makes closing each connection accepted so far send a reset.
+func (l *abortingListener) abort() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for _, c := range l.conns {
+		_ = c.SetLinger(0) // fails only for one already closed
+	}
+	l.conns = nil
 }
 
 // downFor takes the fake down now and brings it back after d.
@@ -78,6 +171,65 @@ func (s *flakyFake) endpoint() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.addr
+}
+
+// The fake keeps its address while it is down (#744): a dial is refused, as
+// a crashed node's is, yet no other listener — another suite's, picking a
+// free port — can take the port, so the fake always comes back on it.
+func TestFlakyFake_HoldsItsAddressWhileDown(t *testing.T) {
+	s := startFlakyFake(t, newFakeUnit(&seqClock{}))
+	addr := s.endpoint()
+	s.down()
+	if c, err := net.Dial("tcp", addr); err == nil {
+		c.Close()
+		t.Fatalf("a dial to the fake while down connected")
+	} else if !errors.Is(err, syscall.ECONNREFUSED) {
+		t.Errorf("a dial to the fake while down = %v, want refused", err)
+	}
+	if thief, err := net.Listen("tcp", addr); err == nil {
+		t.Cleanup(func() { thief.Close() })
+		t.Errorf("another listener took %s while the fake was down", addr)
+	}
+	s.up()
+	c, err := net.Dial("tcp", addr)
+	if err != nil {
+		t.Fatalf("the fake did not come back on %s: %v", addr, err)
+	}
+	c.Close()
+}
+
+// A connection the fake served leaves no TIME_WAIT on its port when the
+// fake goes down, whatever the client does: one would keep the held socket
+// from listening again (#744). A bare TCP client that answers the fake's
+// close with its own leaves one behind a close the fake made first.
+func TestFlakyFake_ComesBackAfterAClientClosedLast(t *testing.T) {
+	s := startFlakyFake(t, newFakeUnit(&seqClock{}))
+	c, err := net.Dial("tcp", s.endpoint())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	// HTTP/2's client preface and an empty SETTINGS frame: gRPC serves the
+	// connection, as a transport the fake's Stop closes, once it has them.
+	if _, err := c.Write([]byte("PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n\x00\x00\x00\x04\x00\x00\x00\x00\x00")); err != nil {
+		t.Fatal(err)
+	}
+	_ = c.SetReadDeadline(time.Now().Add(5 * time.Second))
+	if _, err := c.Read(make([]byte, 1)); err != nil { // the server's settings
+		t.Fatalf("read the fake's preface: %v", err)
+	}
+	s.down()
+	for buf := make([]byte, 512); err == nil; {
+		_, err = c.Read(buf)
+	}
+	c.Close()
+	time.Sleep(100 * time.Millisecond) // the close reaches the fake
+	s.up()
+	if c, err := net.Dial("tcp", s.endpoint()); err != nil {
+		t.Errorf("the fake did not come back on %s: %v", s.endpoint(), err)
+	} else {
+		c.Close()
+	}
 }
 
 // A replica refusing connections for a moment — a crashed node its supervisor

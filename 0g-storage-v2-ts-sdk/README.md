@@ -13,7 +13,7 @@ any language, uses the relayer's HTTP API instead: see
 ## Install
 
 ```sh
-npm install @0glabs/0g-storage-v2-ts-sdk@0.3.0
+npm install @0glabs/0g-storage-v2-ts-sdk@0.3.1
 ```
 
 ## Quick start
@@ -218,7 +218,7 @@ const direct = await StorageClient.connect({ userKey: process.env.USER_KEY, rela
 ```
 
 A direct upload sends every chunk to each of its replicas, five times on the
-testnet. Through a relayer it sends each byte once, over HTTPS, and the
+testnet, four chunks at once. Through a relayer it sends each byte once, over HTTPS, and the
 relayer writes the replicas: parts of 64 MiB, three at once, resumed where
 they stopped. `download` and `downloadObject` read through it as it streams
 the file, resuming where a stream was cut and checking the whole against its
@@ -347,7 +347,7 @@ status says what to do:
 | Status | `accountReason` | |
 |---|---|---|
 | `402` | `no_funds`, `runway`, `account_budget`, `principal_budget`, `key_budget`, `sponsor_ending`, `sponsor_cap`, `pay_conflict`, `closed` | The account's verdict stops new usage, or it does not cover the runway of what it would hold. `no_funds`, `runway`: the account is funded (on the testnet, through 0G). `account_budget`, `principal_budget`: an owner or billing manager raises it; `key_budget`: the key's own principal, an owner or admin raises it; or wait for `resetsAt`. `sponsor_cap`: wait for `resetsAt`, or the sponsor raises its cap. `sponsor_ending`: funding lifts nothing while the sponsorship hands back; the account's owner or billing manager leaves it at the account service (`POST /v1/sponsorships/{id}/leave`, with the sponsorship's id: the received one, the account as its `beneficiary_id`, that `GET /v1/accounts/{account id}/sponsorships` lists), and the account's own balance then serves. `pay_conflict`: ask 0G. `closed`: use another account. |
-| `403` | `email_required`, `key_not_storage`, `account_inactive`, `limit_<name>` | `email_required`: an owner or billing manager binds an email login, from their own session: `POST /v1/me/logins/email/start` with `{"address"}` mails a code, then `POST /v1/me/logins` with `{"kind": "email", "address", "code"}`. A user `registerKey({ walletKey })` made gets that session by a wallet sign-in, since an email sign-in with a new address is a new user: `POST /v1/auth/wallet/nonce`, then `POST /v1/auth/wallet/verify` with `{"message", "signature"}`, the EIP-4361 message naming `console`'s host, as `registerKey` signs it. `key_not_storage`: register a storage key. `account_inactive`: the account or principal is not active; an owner or admin acts, or use another account. `limit_<name>`: an owner or admin raises or turns on that limit at the account service. |
+| `403` | `email_required`, `key_not_storage`, `account_inactive`, `limit_<name>` | `email_required`: an owner or billing manager binds an email login, from their own session: `POST /v1/me/logins/email/start` with `{"address"}` mails a code, then `POST /v1/me/logins` with `{"kind": "email", "address", "code"}`. A user `registerKey({ walletKey })` made gets that session by a wallet sign-in, since an email sign-in with a new address is a new user: `POST /v1/auth/wallet/nonce`, then `POST /v1/auth/wallet/verify` with `{"message", "signature"}`, the EIP-4361 message naming `console`'s host, as `registerKey` signs it. `key_not_storage`: register a storage key. `account_inactive`: the account or principal is not active; an owner or admin acts, or use another account. `limit_<name>`: the flag `<name>` (`upload`, `delete`, `hot` or `kv`) is off for the account, the principal or the key; an owner or admin turns it on at the account service. |
 | `401` | `key_unknown`, `key_revoked` | The account service does not know the key, or it is revoked or expired: register another. |
 | `429` | `limit_hot_tickets_per_minute` | The hot tickets' rate: try again shortly. |
 | `503` | `account_unavailable`, `lookup_rate`, `no_price`, `contention`, `erasing` | Clears by itself: try again shortly. |

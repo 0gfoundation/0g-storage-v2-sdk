@@ -7,7 +7,7 @@ use (
 )
 
 replace (
-	github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-common v0.3.0 => ./0g-storage-common
-	github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-kv v0.3.0 => ./0g-storage-kv
+	github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-common v0.3.1 => ./0g-storage-common
+	github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-kv v0.3.1 => ./0g-storage-kv
 	google.golang.org/genproto v0.0.0-20230410155749-daa745c078e1 => google.golang.org/genproto v0.0.0-20240624140628-dc46fd24d27d
 )

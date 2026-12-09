@@ -160,16 +160,16 @@ func TestControlHandlerChangesIdentities(t *testing.T) {
 		{"/control/remove-principal", obj("principal", w.svc)},
 		{"/control/revoke-key", obj("key", w.k)},
 		{"/control/limit", obj("level", "account", "id", w.a, "name", "kv", "value", 0)},
-		{"/control/limit", obj("level", "key", "id", w.k, "name", "stored_bytes", "value", 1000)},
+		{"/control/limit", obj("level", "key", "id", w.k, "name", "hot_tickets_per_minute", "value", 60)},
 	} {
 		postJSON(t, url+c.path, c.body, http.StatusNoContent, nil)
 	}
 	if e := w.lookUp(t, w.sponsor); e.Account.Status != "closing" || !e.Account.EmailBound {
 		t.Errorf("the sponsor's account: %s; want closing, its email bound", js(e.Account))
 	}
-	if b := w.keyBundle(t); b.Principal.Role != "member" || !b.Key.Revoked || b.Flags["kv"] || b.Limits["stored_bytes"].Key != 1000 {
-		t.Errorf("k's bundle: role %q, revoked %t, kv %t, stored_bytes %+v; want member, revoked, kv off, 1000 at the key",
-			b.Principal.Role, b.Key.Revoked, b.Flags["kv"], b.Limits["stored_bytes"])
+	if b := w.keyBundle(t); b.Principal.Role != "member" || !b.Key.Revoked || b.Flags["kv"] || b.Limits["hot_tickets_per_minute"].Key != 60 {
+		t.Errorf("k's bundle: role %q, revoked %t, kv %t, hot_tickets_per_minute %+v; want member, revoked, kv off, 60 at the key",
+			b.Principal.Role, b.Key.Revoked, b.Flags["kv"], b.Limits["hot_tickets_per_minute"])
 	}
 	var got principalsAnswer
 	if status := call(t, w.f, w.layout, http.MethodPost, "/v1/principals:lookup", idsBody(w.svc), &got); status != http.StatusOK ||

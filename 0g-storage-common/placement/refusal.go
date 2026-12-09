@@ -57,8 +57,8 @@ const (
 
 // The account reasons the layout names at admission, in its database
 // (storage-accounts-design.md §10). A bundle's limit refuses as limit_<name>
-// (limit_upload, limit_stored_bytes, limit_hot_tickets_per_minute, …), and a
-// scope its unreported spend exhausts as the verdict's reason for it.
+// (limit_upload, limit_hot_tickets_per_minute, …), and a scope its
+// unreported spend exhausts as the verdict's reason for it.
 const (
 	// AccountEmailRequired: [account] require_email is on and no owner or
 	// billing manager of the account holds an email login.

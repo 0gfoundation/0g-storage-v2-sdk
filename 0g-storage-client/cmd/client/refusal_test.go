@@ -63,7 +63,7 @@ func TestHintsForEveryReason(t *testing.T) {
 		{refusal{Reason: "key_budget", ResetsAt: until}, "the key budget is spent until 2027-01-16T08:00:00Z: the key's principal, an owner or admin can raise it in the 0G account console"},
 		{refusal{Reason: "key_budget", Console: console}, "the key budget is spent: the key's principal, an owner or admin can raise it at https://console.example"},
 		{refusal{Reason: "email_required", Console: console + "/email"}, "the account needs an email before it holds data: add one at https://console.example/email"},
-		{refusal{Reason: "limit_stored_bytes", Console: console}, "the account's stored_bytes limit stops this: an owner or admin can change it at https://console.example"},
+		{refusal{Reason: "limit_upload", Console: console}, "the account's upload limit stops this: an owner or admin can change it at https://console.example"},
 		{refusal{Reason: "runway", Console: console}, "the paying account does not cover the runway kept for what it would hold: top it up at https://console.example"},
 		{refusal{Reason: "key_unknown", Console: console}, "the account service does not know this key: register one with client register"},
 		{refusal{Reason: "key_revoked", Console: console}, "the key is revoked or has expired: register another with client register"},

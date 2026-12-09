@@ -173,8 +173,8 @@ Who may do what in a stream:
 - **Writers** commit. Owner powers do not make a principal a writer: grant
   it. Revoking a writer takes effect at once.
 - A writer may be a principal of another account. Its commits are paid by the
-  owning account and held to that account's standing, email, `kv` flag and
-  stored-bytes limit; the writer's own account only needs its `kv` flag on.
+  owning account and held to that account's standing, email and `kv` flag;
+  the writer's own account only needs its `kv` flag on.
 
 Grants and offers are checked with the account service. Granting writer to
 a principal whose `kv` flag is off is refused `PermissionDenied` with the
@@ -198,7 +198,7 @@ Nothing lists an account's streams: keep their ids.
 **6. Use it from Go.** Add the SDK to your module, with Go 1.25 or newer:
 
 ```bash
-go get github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-kv/sdk@v0.3.0
+go get github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-kv/sdk@v0.3.1
 ```
 
 ```go

@@ -3,8 +3,8 @@ module github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-client
 go 1.25.0
 
 require (
-	github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-common v0.3.0
-	github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-kv v0.3.0
+	github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-common v0.3.1
+	github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-kv v0.3.1
 	github.com/ethereum/go-ethereum v1.15.11
 	github.com/go-sql-driver/mysql v1.9.3
 	google.golang.org/genproto/googleapis/rpc v0.0.0-20260226221140-a57be14db171 // indirect

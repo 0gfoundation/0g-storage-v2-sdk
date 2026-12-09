@@ -121,7 +121,7 @@ func TestRefuseAccountCarriesItsReason(t *testing.T) {
 		{"principal_budget", codes.FailedPrecondition, false},
 		{"key_budget", codes.FailedPrecondition, false},
 		// Plan 4's admission: contention, a missing price and a rate past its
-		// bound clear by themselves; the runway, the email and stored bytes
+		// bound clear by themselves; the runway, the email and a flag off
 		// wait on the owner.
 		{"contention", codes.Aborted, true},
 		{"no_price", codes.Unavailable, true},
@@ -131,7 +131,7 @@ func TestRefuseAccountCarriesItsReason(t *testing.T) {
 		{"limit_hot_tickets_per_minute", codes.ResourceExhausted, true},
 		{"runway", codes.FailedPrecondition, false},
 		{"email_required", codes.FailedPrecondition, false},
-		{"limit_stored_bytes", codes.ResourceExhausted, false},
+		{"limit_upload", codes.PermissionDenied, false},
 		// Plan 7: a writer past its cap waits on its next UTC day or an admin.
 		{"writer_cap", codes.ResourceExhausted, false},
 	} {

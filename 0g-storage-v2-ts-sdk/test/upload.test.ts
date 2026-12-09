@@ -6,11 +6,13 @@ import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { create } from "@bufbuild/protobuf";
 import { Code, ConnectError } from "@connectrpc/connect";
 import { dataHashOf, leaf, root, toHex } from "../src/datahash.js";
+import type { Env } from "../src/env.js";
 import { IntegrityError, NotAvailableError, RefusedError, StorageError, UsageError, layoutRefusal } from "../src/errors.js";
 import { CompleteUploadResponseSchema, FileStatus, RefusalReason as LayoutReason } from "../src/gen/layout/v1/layout_pb.js";
 import { EntryState, RefusalReason as NodeReason } from "../src/gen/storage/v1/storage_pb.js";
 import { MAX_CHUNKS_PER_FILE } from "../src/layout.js";
 import { openSource } from "../src/source.js";
+import { DEFAULT_TUNING } from "../src/tuning.js";
 import { uploadFile } from "../src/upload.js";
 import { FakeCluster } from "./support/cluster.js";
 import { fast, layoutRefused, nodeRefused, unavailable } from "./support/fakes.js";
@@ -312,5 +314,345 @@ describe("uploadFile", () => {
     const ac = new AbortController();
     c.node(1).onWrite = () => { ac.abort(new Error("stopped")); return unavailable(); };
     await expect(uploadFile(c.env(), USER, await openSource(bytes(4)), { signal: ac.signal })).rejects.toThrow("stopped");
+  });
+});
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+// watchWrites wraps env's node writes and counts those running. While hold
+// is set a write waits until release, but at a position in free; otherwise
+// it takes delay(position) milliseconds. done lists each finished write as
+// [provider, position].
+function watchWrites(env: Env, delay: (pos: bigint) => number = () => 1) {
+  const inner = env.transport;
+  const w = { running: 0, peak: 0, started: 0, hold: false, free: new Set<bigint>(), held: [] as (() => void)[], done: [] as [number, bigint][] };
+  env.transport = {
+    ...inner,
+    write: async (ref, req, deadline, signal) => {
+      w.started++;
+      w.peak = Math.max(w.peak, ++w.running);
+      try {
+        if (w.hold && !w.free.has(req.position)) await new Promise<void>((r) => w.held.push(r));
+        else await sleep(delay(req.position));
+        await inner.write(ref, req, deadline, signal);
+        w.done.push([Number(ref.providerId), req.position]);
+      } finally {
+        w.running--;
+      }
+    },
+  };
+  const release = () => {
+    w.hold = false;
+    for (const r of w.held.splice(0)) r();
+  };
+  return { w, release };
+}
+
+// pacedTokens makes the layout's NextTokens take ms() milliseconds, a
+// layout's round trip, before it allocates, and counts the calls under way.
+function pacedTokens(c: FakeCluster, ms: () => number) {
+  const inner = c.api.nextTokens;
+  const s = { running: 0, peak: 0, calls: 0 };
+  c.api.nextTokens = async (req, opts) => {
+    s.calls++;
+    s.peak = Math.max(s.peak, ++s.running);
+    try {
+      await sleep(ms());
+      return await inner(req, opts);
+    } finally {
+      s.running--;
+    }
+  };
+  return s;
+}
+
+describe("uploadFile's window of chunks", () => {
+  it("writes uploadConcurrency chunks at once, 4 by default, and no more", async () => {
+    expect(DEFAULT_TUNING.uploadConcurrency).toBe(4);
+    const c = twoStripes();
+    const env = c.env({ ...fast, uploadConcurrency: 4 });
+    const { w, release } = watchWrites(env);
+    w.hold = true;
+    const done = upload(c, bytes(40), env); // 10 chunks
+    await vi.waitFor(() => expect(w.held).toHaveLength(4));
+    await sleep(20);
+    expect(w.held).toHaveLength(4); // no fifth chunk started
+    release();
+    await done;
+    expect(w.peak).toBe(4);
+    expect(c.files[0]!.status).toBe(FileStatus.AVAILABLE);
+  });
+
+  it("writes one chunk at a time at uploadConcurrency 1, in chunk order", async () => {
+    const c = twoStripes();
+    const env = c.env({ ...fast, uploadConcurrency: 1 });
+    const { w } = watchWrites(env, () => 2);
+    await upload(c, bytes(24), env); // 6 chunks
+    expect(w.peak).toBe(1);
+    expect(w.done.filter(([id]) => id === 1 || id === 4).map(([, pos]) => pos)).toEqual([0n, 1n, 2n, 3n, 4n, 5n]);
+  });
+
+  it("completes with the positions in chunk order whatever order the chunks finish in", async () => {
+    const c = twoStripes();
+    const env = c.env({ ...fast, uploadConcurrency: 4 });
+    // Later chunks write faster, and chunk 1 moves to a fresh position.
+    const { w } = watchWrites(env, (pos) => (pos < 8n ? (8 - Number(pos)) * 3 : 1));
+    c.node(5).onWrite = (req) => (req.position === 1n ? nodeRefused(NodeReason.CAPACITY_EXHAUSTED, false, Code.ResourceExhausted) : undefined);
+    const data = bytes(32); // 8 chunks
+    await upload(c, data, env);
+    const tails = w.done.filter(([id]) => id === 3 || id === 6).map(([, pos]) => pos);
+    expect(tails.indexOf(3n)).toBeLessThan(tails.indexOf(0n));
+    expect(c.files[0]!.status).toBe(FileStatus.AVAILABLE);
+    expect(c.files[0]!.positions).toEqual([0n, 8n, 2n, 3n, 4n, 5n, 6n, 7n]);
+    for (const n of c.replicas(8n)) expect(n.entries.get(8n)?.payload).toEqual(data.subarray(4, 8));
+  });
+
+  it("starts no chunk after a hard failure, lets those in flight finish, then throws it", async () => {
+    const c = twoStripes();
+    const env = c.env({ ...fast, uploadConcurrency: 4 });
+    const { w } = watchWrites(env, () => 5);
+    c.node(1).onWrite = (req) => (req.position === 2n ? nodeRefused(NodeReason.WRITE_CAPABILITY_USER_MISMATCH, false, Code.PermissionDenied) : undefined);
+    const err = await upload(c, bytes(48), env).catch((e) => e); // 12 chunks
+    expect(w.running).toBe(0); // no write outlives the upload
+    expect(err).toBeInstanceOf(RefusedError);
+    for (const n of c.nodes.values()) for (const x of n.writes) expect(x.position).toBeLessThan(4n);
+    for (const pos of [0n, 1n, 3n]) for (const n of c.replicas(pos)) expect(n.entries.has(pos)).toBe(true);
+    expect(c.calls).not.toContain("CompleteUpload");
+    const started = w.started;
+    await sleep(30);
+    expect(w.started).toBe(started);
+  });
+
+  it("stops at an abort mid-window, the chunks in flight settled first", async () => {
+    const c = twoStripes();
+    const env = c.env({ ...fast, uploadConcurrency: 4 });
+    const { w, release } = watchWrites(env);
+    w.hold = true;
+    const ac = new AbortController();
+    let settled = false;
+    const done = uploadFile(env, USER, await openSource(bytes(40)), { signal: ac.signal }).catch((e) => e).finally(() => (settled = true));
+    await vi.waitFor(() => expect(w.held).toHaveLength(4));
+    ac.abort(new Error("stopped"));
+    await sleep(20);
+    expect(settled).toBe(false); // the 4 writes in flight hold the upload
+    release();
+    const err = await done;
+    expect(err).toEqual(new Error("stopped"));
+    expect(w.running).toBe(0);
+    expect(w.done).toHaveLength(4); // they ran to their end
+    for (const n of c.nodes.values()) for (const x of n.writes) expect(x.position).toBeLessThan(4n);
+  });
+
+  // The refusal of chunk 2's head reaches the upload with no timer on its
+  // way: once its write is seen and a timer has run, the upload has failed.
+  const refusedAt = async (c: FakeCluster, pos: bigint) => {
+    await vi.waitFor(() => expect(c.node(1).writes.some((x) => x.position === pos)).toBe(true));
+    await sleep(10);
+  };
+  const mismatch = () => nodeRefused(NodeReason.WRITE_CAPABILITY_USER_MISMATCH, false, Code.PermissionDenied);
+
+  it("throws a hard failure that came before an abort, not the abort", async () => {
+    const c = twoStripes();
+    const env = c.env({ ...fast, uploadConcurrency: 4 });
+    const { w, release } = watchWrites(env);
+    w.hold = true;
+    w.free.add(2n);
+    c.node(1).onWrite = (req) => (req.position === 2n ? mismatch() : undefined);
+    const ac = new AbortController();
+    const done = uploadFile(env, USER, await openSource(bytes(40)), { signal: ac.signal }).catch((e) => e);
+    await vi.waitFor(() => expect(w.held).toHaveLength(3));
+    await refusedAt(c, 2n);
+    ac.abort(new Error("stopped"));
+    release();
+    const err = await done;
+    expect(err).toBeInstanceOf(RefusedError);
+    expect(err.reason).toBe("WRITE_CAPABILITY_USER_MISMATCH");
+    expect(w.running).toBe(0);
+  });
+
+  it("throws the first hard failure, not one that came after it", async () => {
+    const c = twoStripes();
+    const env = c.env({ ...fast, uploadConcurrency: 4 });
+    const { w, release } = watchWrites(env);
+    w.hold = true;
+    w.free.add(2n);
+    c.node(1).onWrite = (req) =>
+      req.position === 2n ? mismatch() : req.position === 0n ? nodeRefused(NodeReason.WRITE_CAPABILITY_INVALID, false, Code.PermissionDenied) : undefined;
+    const done = upload(c, bytes(40), env).catch((e) => e);
+    await vi.waitFor(() => expect(w.held).toHaveLength(3));
+    await refusedAt(c, 2n);
+    release();
+    const err = await done;
+    expect(err).toBeInstanceOf(RefusedError);
+    expect(err.reason).toBe("WRITE_CAPABILITY_USER_MISMATCH");
+    expect(c.node(1).writes.some((x) => x.position === 0n)).toBe(true); // the later failure did happen
+  });
+
+  it("writes no chunk whose read finished after a failure", async () => {
+    const c = twoStripes();
+    const env = c.env({ ...fast, uploadConcurrency: 4 });
+    c.node(1).onWrite = (req) => (req.position === 2n ? mismatch() : undefined);
+    const inner = await openSource(bytes(40));
+    let reads = 0;
+    let reading = false;
+    let unblock!: () => void;
+    const blocked = new Promise<void>((r) => (unblock = r));
+    const src = {
+      size: inner.size,
+      // Chunk 1's second read, the upload's after the hash's, waits.
+      read: async (offset: bigint, length: number) => {
+        if (offset === 4n && ++reads === 2) {
+          reading = true;
+          await blocked;
+        }
+        return inner.read(offset, length);
+      },
+      grewPastSize: () => inner.grewPastSize(),
+      close: () => inner.close(),
+    };
+    const done = uploadFile(env, USER, src).catch((e) => e);
+    await vi.waitFor(() => expect(reading).toBe(true));
+    await refusedAt(c, 2n);
+    unblock();
+    const err = await done;
+    expect(err).toBeInstanceOf(RefusedError);
+    for (const n of c.nodes.values()) expect(n.writes.some((x) => x.position === 1n)).toBe(false);
+  });
+
+  it("throws the abort's reason for a hard failure met after the abort", async () => {
+    const c = twoStripes();
+    const env = c.env({ ...fast, uploadConcurrency: 4 });
+    const inner = await openSource(bytes(8)); // 2 chunks
+    let reads = 0;
+    let reading = false;
+    let unblock!: () => void;
+    const blocked = new Promise<void>((r) => (unblock = r));
+    const src = {
+      size: inner.size,
+      // Chunk 1's second read, the upload's after the hash's, waits and then
+      // finds other bytes.
+      read: async (offset: bigint, length: number) => {
+        if (offset === 4n && ++reads === 2) {
+          reading = true;
+          await blocked;
+          return new Uint8Array(length).fill(9);
+        }
+        return inner.read(offset, length);
+      },
+      grewPastSize: () => inner.grewPastSize(),
+      close: () => inner.close(),
+    };
+    let stored = 0;
+    const ac = new AbortController();
+    const done = uploadFile(env, USER, src, { signal: ac.signal, onProgress: (p) => (stored = p.chunksDone) }).catch((e) => e);
+    await vi.waitFor(() => expect([reading, stored]).toEqual([true, 1])); // chunk 1's read is all the upload has left
+    ac.abort(new Error("stopped"));
+    unblock();
+    expect(await done).toEqual(new Error("stopped"));
+  });
+
+  it("reports progress in order up to n, the chunks already stored counted", async () => {
+    const c = twoStripes();
+    const env = c.env({ ...fast, uploadConcurrency: 4 });
+    const data = bytes(32); // 8 chunks
+    c.node(4).onWrite = () => new ConnectError("bad", Code.Internal); // the odd chunks' stripe refuses for good...
+    c.onNextTokens = () => new ConnectError("no", Code.FailedPrecondition); // ...and no fresh position is given
+    await expect(upload(c, data, env)).rejects.toThrow();
+    c.node(4).onWrite = undefined;
+    c.onNextTokens = undefined;
+    const seen: number[] = [];
+    await uploadFile(env, USER, await openSource(data), { onProgress: (p) => seen.push(p.chunksDone) });
+    expect(seen).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
+    expect(c.node(1).writes.filter((x) => x.position === 0n)).toHaveLength(1); // chunk 0, stored, was not written again
+    expect(c.files[0]!.status).toBe(FileStatus.AVAILABLE);
+  });
+
+  // A node that refuses for want of room costs the chunks it refuses its
+  // stripe, not their attempts, however many of the window it refuses at
+  // once: re-tokens are taken in turn, so a chunk's fresh positions are
+  // consecutive and walk the stripes, as with one chunk in flight.
+  it("moves the chunks a full node refuses off its stripe on their next re-token", async () => {
+    const c = twoStripes();
+    c.node(6).onWrite = () => nodeRefused(NodeReason.CAPACITY_EXHAUSTED, false, Code.ResourceExhausted); // the tail of every odd position
+    const tokens = pacedTokens(c, () => 20); // the window's other refusals come within one round trip
+    const env = c.env({ ...fast, uploadConcurrency: 4 });
+    const data = bytes(32); // 8 chunks
+    await upload(c, data, env);
+    const positions = c.files[0]!.positions;
+    expect(positions.filter((p, i) => p !== BigInt(i))).toHaveLength(4); // the 4 chunks of odd positions moved
+    for (const p of positions) expect(p % 2n).toBe(0n);
+    expect(tokens.peak).toBe(1);
+    // Each chunk met a head at most 3 times: its first position and at most
+    // 2 fresh ones, consecutive, so one of them off the full stripe.
+    for (let i = 0; i < 8; i++) {
+      const chunk = data.subarray(i * 4, i * 4 + 4);
+      const heads = [1, 4].flatMap((id) => c.node(id).writes.filter((x) => Buffer.compare(x.payload, chunk) === 0).map((x) => x.position));
+      expect(heads.length, `chunk ${i} written at ${heads}`).toBeLessThanOrEqual(3);
+    }
+  });
+
+  it("uploads past a full node however the window's re-tokens are paced", async () => {
+    const c = twoStripes();
+    c.node(6).onWrite = () => nodeRefused(NodeReason.CAPACITY_EXHAUSTED, false, Code.ResourceExhausted);
+    const tokens = pacedTokens(c, () => 5 + Math.random() * 15);
+    const env = c.env({ ...fast, uploadConcurrency: 4 });
+    await upload(c, bytes(256), env); // 64 chunks, 32 refused
+    expect(c.files[0]!.status).toBe(FileStatus.AVAILABLE);
+    for (const p of c.files[0]!.positions) expect(p % 2n).toBe(0n);
+    expect(tokens.peak).toBe(1);
+  });
+
+  // A chunk that spends its attempts while it holds the turn passes it on:
+  // the chunk waiting for it re-tokens in its turn, and the upload ends.
+  it("passes the turn on from a chunk that gives up to the chunk waiting for it", async () => {
+    const c = twoStripes();
+    c.node(1).onWrite = () => nodeRefused(NodeReason.OUT_OF_SPACE, false, Code.ResourceExhausted);
+    c.node(4).onWrite = () => nodeRefused(NodeReason.OUT_OF_SPACE, false, Code.ResourceExhausted);
+    const env = c.env({ ...fast, uploadConcurrency: 2 });
+    await expect(upload(c, bytes(8), env)).rejects.toThrow(/not committed after 4 attempts/); // 2 chunks, both refused
+    expect(c.calls.filter((x) => x === "NextTokens")).toHaveLength(6); // 3 for each chunk
+  }, 2_000);
+
+  it("calls NextTokens no more once an abort meets chunks waiting for the turn", async () => {
+    const c = twoStripes();
+    c.node(6).onWrite = () => nodeRefused(NodeReason.CAPACITY_EXHAUSTED, false, Code.ResourceExhausted);
+    // The first NextTokens waits until open: its chunk holds the turn meanwhile.
+    const inner = c.api.nextTokens;
+    let calls = 0;
+    let open!: () => void;
+    const opened = new Promise<void>((r) => (open = r));
+    c.api.nextTokens = async (req, opts) => {
+      calls++;
+      await opened;
+      return inner(req, opts);
+    };
+    const env = c.env({ ...fast, uploadConcurrency: 4 });
+    const ac = new AbortController();
+    const done = uploadFile(env, USER, await openSource(bytes(32)), { signal: ac.signal }).catch((e) => e);
+    // Chunks 1 and 3 are refused by node 6: one holds the turn, and the
+    // other, its refusal seen and a timer run, waits for it.
+    await vi.waitFor(() => expect(calls).toBe(1));
+    await vi.waitFor(() => expect(c.node(6).writes.filter((x) => x.position === 1n || x.position === 3n)).toHaveLength(2));
+    await sleep(10);
+    ac.abort(new Error("stopped"));
+    open();
+    expect(await done).toEqual(new Error("stopped"));
+    expect(calls).toBe(1);
+  }, 2_000);
+
+  it("reads a file's chunks several at once", async () => {
+    const c = twoStripes();
+    const env = c.env({ ...fast, uploadConcurrency: 4 });
+    const { w } = watchWrites(env, () => 2);
+    const dir = await mkdtemp(join(tmpdir(), "0g-test-"));
+    onTestFinished(() => rm(dir, { recursive: true, force: true }));
+    const path = join(dir, "f");
+    const data = bytes(38); // 10 chunks, the last partial
+    await writeFile(path, data);
+    const src = await openSource(path);
+    await uploadFile(env, USER, src);
+    await src.close();
+    expect(w.peak).toBe(4);
+    for (const [i, pos] of c.files[0]!.positions.entries()) expect(c.node(Number(pos % 2n) * 3 + 1).entries.get(pos)?.payload).toEqual(data.subarray(i * 4, i * 4 + 4));
   });
 });
