@@ -1,0 +1,4 @@
+{"outcomes":[
+  {"event_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","outcome":"voided"},
+  {"event_id":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","outcome":"frozen"},
+  {"event_id":"ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff","outcome":"not_found"}]}

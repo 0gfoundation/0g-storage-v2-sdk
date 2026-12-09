@@ -1,0 +1,322 @@
+{
+  "objects": [
+    {
+      "name": "empty",
+      "chunk_size": 16,
+      "piece_size": 64,
+      "size": 0,
+      "content_id": "9d7bece300a5f90086e6630a744ea969806dc4763fe9dec3184eb753a5f39c6b",
+      "pieces": [],
+      "list": "30474f424a30303100000000000000000000000000000040000000009d7bece300a5f90086e6630a744ea969806dc4763fe9dec3184eb753a5f39c6b",
+      "id": "ef7da86832c46183d8319735bfc83bc54136c841c8e9bc6c48b746ce1d070cbb"
+    },
+    {
+      "name": "one-byte",
+      "chunk_size": 16,
+      "piece_size": 64,
+      "size": 1,
+      "content_id": "18002d879f062bd62e1d78d68a9e7dde5047ed619eca43aa055ca3307ec74df1",
+      "pieces": [
+        {
+          "raw": "424c142735831254a717bfa3344c485e4833a2858b11e7b7412c91ef00fb7226",
+          "stored": "cb5090a0261aee658f3a33c65a561b60351604ef818300fa42370ed0101a12bc",
+          "trailer": "304750494543453118002d879f062bd62e1d78d68a9e7dde5047ed619eca43aa055ca3307ec74df10000000000000001"
+        }
+      ],
+      "list": "30474f424a303031000000000000000100000000000000400000000118002d879f062bd62e1d78d68a9e7dde5047ed619eca43aa055ca3307ec74df1cb5090a0261aee658f3a33c65a561b60351604ef818300fa42370ed0101a12bc",
+      "id": "0659933f9bdedaf7678a2059dc9d8dee6bdd9d93f5a1db85cf06998f7ef1727b"
+    },
+    {
+      "name": "one-chunk-short-of-a-piece",
+      "chunk_size": 16,
+      "piece_size": 64,
+      "size": 48,
+      "content_id": "45b190c687864963e2b47c5560e9e2db4b891f7fe967f130d740eb20a0132d1d",
+      "pieces": [
+        {
+          "raw": "93f0a4b9d094900ba5a58537a0c44c5d89b66ae96b76bfe67c52feebc2bf1fca",
+          "stored": "588fa11f61ed4be36f0b1bdcede3059637a67fe1f81acb03863b862fca951d9c",
+          "trailer": "304750494543453145b190c687864963e2b47c5560e9e2db4b891f7fe967f130d740eb20a0132d1d0000000000000001"
+        }
+      ],
+      "list": "30474f424a303031000000000000003000000000000000400000000145b190c687864963e2b47c5560e9e2db4b891f7fe967f130d740eb20a0132d1d588fa11f61ed4be36f0b1bdcede3059637a67fe1f81acb03863b862fca951d9c",
+      "id": "72c77c9c7a5f859d5fb9766985b862ad2cefc3fe645fa2cdaa69ee19686b2dfc"
+    },
+    {
+      "name": "one-piece",
+      "chunk_size": 16,
+      "piece_size": 64,
+      "size": 64,
+      "content_id": "85756d04d01393a5b6eff136db9658d357285ff6c6014bc3ae7427b9d2b36178",
+      "pieces": [
+        {
+          "raw": "61ea64f72087cfb4b07f7424b66c7662458b2c4f6936b104199489d22a78cfac",
+          "stored": "ce4feb120f925dfc61d34c30a5f2c398fd4ef4f8d50d4c48024d3dce90d46b9f",
+          "trailer": "304750494543453185756d04d01393a5b6eff136db9658d357285ff6c6014bc3ae7427b9d2b361780000000000000001"
+        }
+      ],
+      "list": "30474f424a303031000000000000004000000000000000400000000185756d04d01393a5b6eff136db9658d357285ff6c6014bc3ae7427b9d2b36178ce4feb120f925dfc61d34c30a5f2c398fd4ef4f8d50d4c48024d3dce90d46b9f",
+      "id": "ba6313cbc11d33f75cc5bf449754d4f9ab9c474de1b1534a9b0ba6e9bdcf6c24"
+    },
+    {
+      "name": "one-piece-and-one-byte",
+      "chunk_size": 16,
+      "piece_size": 64,
+      "size": 65,
+      "content_id": "2b4873c230458dadcaac5bc61f012f21351b02913c46edf2c0a2f52cdb39e9ef",
+      "pieces": [
+        {
+          "raw": "61ea64f72087cfb4b07f7424b66c7662458b2c4f6936b104199489d22a78cfac",
+          "stored": "7bb0547193786ed17d3ca6e16a64aa1148634b117067c0437fa80f3161292cd1",
+          "trailer": "30475049454345312b4873c230458dadcaac5bc61f012f21351b02913c46edf2c0a2f52cdb39e9ef0000000000000002"
+        },
+        {
+          "raw": "e883cfe94f227aa5f0e4fd2638aebde75461537ac15291ff873e96ae126570bd",
+          "stored": "b5ae8a3dd1542a9c9dfbf87d47af0d5ff7d643933c0a641f4d615a8d65dc2314",
+          "trailer": "30475049454345312b4873c230458dadcaac5bc61f012f21351b02913c46edf2c0a2f52cdb39e9ef0000000100000002"
+        }
+      ],
+      "list": "30474f424a30303100000000000000410000000000000040000000022b4873c230458dadcaac5bc61f012f21351b02913c46edf2c0a2f52cdb39e9ef7bb0547193786ed17d3ca6e16a64aa1148634b117067c0437fa80f3161292cd1b5ae8a3dd1542a9c9dfbf87d47af0d5ff7d643933c0a641f4d615a8d65dc2314",
+      "id": "a590f5049a52aedcbbd316d0c79e666563cd2a14e20874e3246d810fc29903c3"
+    },
+    {
+      "name": "last-piece-part-of-a-chunk",
+      "chunk_size": 16,
+      "piece_size": 64,
+      "size": 90,
+      "content_id": "0da0286ee0cb916549773e02a1ff3c0eb7b815dba25008819bc1bd7e4c6a866d",
+      "pieces": [
+        {
+          "raw": "61ea64f72087cfb4b07f7424b66c7662458b2c4f6936b104199489d22a78cfac",
+          "stored": "a58e286bcdf0163cab74bb1fc57ffa34fa95e5b7572c9fdb1f64a9402a42e03d",
+          "trailer": "30475049454345310da0286ee0cb916549773e02a1ff3c0eb7b815dba25008819bc1bd7e4c6a866d0000000000000002"
+        },
+        {
+          "raw": "7f8c111a61f171e0831b85726e338b92a77b1e469bbd35db9dd7a758adc16319",
+          "stored": "7ddb61c76960cbb655f949dff582481b10da520c340d9b7d4cbbf871cd9e17ce",
+          "trailer": "30475049454345310da0286ee0cb916549773e02a1ff3c0eb7b815dba25008819bc1bd7e4c6a866d0000000100000002"
+        }
+      ],
+      "list": "30474f424a303031000000000000005a0000000000000040000000020da0286ee0cb916549773e02a1ff3c0eb7b815dba25008819bc1bd7e4c6a866da58e286bcdf0163cab74bb1fc57ffa34fa95e5b7572c9fdb1f64a9402a42e03d7ddb61c76960cbb655f949dff582481b10da520c340d9b7d4cbbf871cd9e17ce",
+      "id": "5f4c6747fa7e35dc3f813a2d0007f49fcf0519394f09f46d81c19f49d92d363f"
+    },
+    {
+      "name": "last-piece-whole-chunks",
+      "chunk_size": 16,
+      "piece_size": 64,
+      "size": 160,
+      "content_id": "0f3ce0f08c7c4094e1dd69ae4cf13e73b8dfd8a3da023ed1bb5b96c7c0199910",
+      "pieces": [
+        {
+          "raw": "61ea64f72087cfb4b07f7424b66c7662458b2c4f6936b104199489d22a78cfac",
+          "stored": "188e6e8efe1e972f9af78d4f477633152e8a63195e8bf87ee7466137fbd877ac",
+          "trailer": "30475049454345310f3ce0f08c7c4094e1dd69ae4cf13e73b8dfd8a3da023ed1bb5b96c7c01999100000000000000003"
+        },
+        {
+          "raw": "0739410d092a159587df835183a45885905336ec8860139b20acf46801e26d15",
+          "stored": "99cb5c675aa260c7f920419f0eb726c9751b105e5005373e8371913ae8e05b9a",
+          "trailer": "30475049454345310f3ce0f08c7c4094e1dd69ae4cf13e73b8dfd8a3da023ed1bb5b96c7c01999100000000100000003"
+        },
+        {
+          "raw": "82534e389357c8e72c3168782bf16be593c29e1031b77059071fbf157abbbabe",
+          "stored": "b841d6b9ada8144a82d1eee47cef873f62e8fd415b20eaf9f27bb8f284f6716a",
+          "trailer": "30475049454345310f3ce0f08c7c4094e1dd69ae4cf13e73b8dfd8a3da023ed1bb5b96c7c01999100000000200000003"
+        }
+      ],
+      "list": "30474f424a30303100000000000000a00000000000000040000000030f3ce0f08c7c4094e1dd69ae4cf13e73b8dfd8a3da023ed1bb5b96c7c0199910188e6e8efe1e972f9af78d4f477633152e8a63195e8bf87ee7466137fbd877ac99cb5c675aa260c7f920419f0eb726c9751b105e5005373e8371913ae8e05b9ab841d6b9ada8144a82d1eee47cef873f62e8fd415b20eaf9f27bb8f284f6716a",
+      "id": "4a79ee556c2872ee0f71ad23b73e57d4f9c0ca65d2786ea14e41b472a6972adf"
+    },
+    {
+      "name": "three-pieces",
+      "chunk_size": 16,
+      "piece_size": 64,
+      "size": 192,
+      "content_id": "2533a6459a00e0d757603f02983d7ee004b68b100b91fb7806399d8d687cf91c",
+      "pieces": [
+        {
+          "raw": "61ea64f72087cfb4b07f7424b66c7662458b2c4f6936b104199489d22a78cfac",
+          "stored": "20d699e7c2c2baef21c6315b643bea7004dafb37ccf974bbe92424bd04e7aa1c",
+          "trailer": "30475049454345312533a6459a00e0d757603f02983d7ee004b68b100b91fb7806399d8d687cf91c0000000000000003"
+        },
+        {
+          "raw": "0739410d092a159587df835183a45885905336ec8860139b20acf46801e26d15",
+          "stored": "3979dd8167ed6c9a5ebb97392244e8f7a7bbbd4d70b4639e058cb118ec8a486c",
+          "trailer": "30475049454345312533a6459a00e0d757603f02983d7ee004b68b100b91fb7806399d8d687cf91c0000000100000003"
+        },
+        {
+          "raw": "f145a8de3bf5cfe3171ebbd8afb6b0d6a0f4f117086a5ffb16a5cf2dc54be24e",
+          "stored": "37aff180ab76005a0630c4a04be56bd779167d79eac6a106af134c044ab54ba0",
+          "trailer": "30475049454345312533a6459a00e0d757603f02983d7ee004b68b100b91fb7806399d8d687cf91c0000000200000003"
+        }
+      ],
+      "list": "30474f424a30303100000000000000c00000000000000040000000032533a6459a00e0d757603f02983d7ee004b68b100b91fb7806399d8d687cf91c20d699e7c2c2baef21c6315b643bea7004dafb37ccf974bbe92424bd04e7aa1c3979dd8167ed6c9a5ebb97392244e8f7a7bbbd4d70b4639e058cb118ec8a486c37aff180ab76005a0630c4a04be56bd779167d79eac6a106af134c044ab54ba0",
+      "id": "516e35b5387c7f0cfb1374f4ec83a4140c2240a8d8ba6bf2aa5f96a086557ae9"
+    },
+    {
+      "name": "trailer-in-one-chunk",
+      "chunk_size": 64,
+      "piece_size": 256,
+      "size": 600,
+      "content_id": "8200cc72428a06f10c93666eb6c8e349f96cad1de21652f522d0e1450fea1f44",
+      "pieces": [
+        {
+          "raw": "69af18ba75f883f05a9fc0b88bf874215bac6bb01268f166aa424e5a9ecfdf5e",
+          "stored": "e3380fb5574407ce582c2f9e0871571a08253c9433c8c798a9a1806a4dc28c39",
+          "trailer": "30475049454345318200cc72428a06f10c93666eb6c8e349f96cad1de21652f522d0e1450fea1f440000000000000003"
+        },
+        {
+          "raw": "e978c85f8386e1bc1e1e7ed710e39595eb7f43d728c8311550480d259d73299c",
+          "stored": "cb873b12e5c514a476335fb880ac8adfa8f3ad4c8f4a39fc233c08c83bf736ce",
+          "trailer": "30475049454345318200cc72428a06f10c93666eb6c8e349f96cad1de21652f522d0e1450fea1f440000000100000003"
+        },
+        {
+          "raw": "0193e3c12f768d60adbe77a0091916e81d1980006ea065d07c412e86ea89314d",
+          "stored": "5db5395b464cef54bce06f2a9bf1658e1c7fc55f87d52be3f7283a14256cf2af",
+          "trailer": "30475049454345318200cc72428a06f10c93666eb6c8e349f96cad1de21652f522d0e1450fea1f440000000200000003"
+        }
+      ],
+      "list": "30474f424a30303100000000000002580000000000000100000000038200cc72428a06f10c93666eb6c8e349f96cad1de21652f522d0e1450fea1f44e3380fb5574407ce582c2f9e0871571a08253c9433c8c798a9a1806a4dc28c39cb873b12e5c514a476335fb880ac8adfa8f3ad4c8f4a39fc233c08c83bf736ce5db5395b464cef54bce06f2a9bf1658e1c7fc55f87d52be3f7283a14256cf2af",
+      "id": "7573bb171b046e65831ed5bf99bedf875fc98f8f3657b79ba03b495cd8efeb10"
+    },
+    {
+      "name": "trailer-in-one-chunk-last-piece-full",
+      "chunk_size": 64,
+      "piece_size": 256,
+      "size": 768,
+      "content_id": "99ea302816b601640376aa0307555cbd1554d36f67e691e8fddb0acd3b6af29d",
+      "pieces": [
+        {
+          "raw": "69af18ba75f883f05a9fc0b88bf874215bac6bb01268f166aa424e5a9ecfdf5e",
+          "stored": "dc00570b05f55a10825cec6ef3bbd31dff2a7e564fcd2ef074112071c96a044a",
+          "trailer": "304750494543453199ea302816b601640376aa0307555cbd1554d36f67e691e8fddb0acd3b6af29d0000000000000003"
+        },
+        {
+          "raw": "e978c85f8386e1bc1e1e7ed710e39595eb7f43d728c8311550480d259d73299c",
+          "stored": "b2b242ad5ff2fdfdbc9fc1112ade132e023777121670623eba5a1e89361bc49d",
+          "trailer": "304750494543453199ea302816b601640376aa0307555cbd1554d36f67e691e8fddb0acd3b6af29d0000000100000003"
+        },
+        {
+          "raw": "da51b204f2458d66a18e6e68669e822bee95db5c188b50d6803021eb7054dbe6",
+          "stored": "10d5ec6514c2528d1ce8e0a74fe03cfdb229677c9cb74a21ecebfb2b9645f8f6",
+          "trailer": "304750494543453199ea302816b601640376aa0307555cbd1554d36f67e691e8fddb0acd3b6af29d0000000200000003"
+        }
+      ],
+      "list": "30474f424a303031000000000000030000000000000001000000000399ea302816b601640376aa0307555cbd1554d36f67e691e8fddb0acd3b6af29ddc00570b05f55a10825cec6ef3bbd31dff2a7e564fcd2ef074112071c96a044ab2b242ad5ff2fdfdbc9fc1112ade132e023777121670623eba5a1e89361bc49d10d5ec6514c2528d1ce8e0a74fe03cfdb229677c9cb74a21ecebfb2b9645f8f6",
+      "id": "cdfb11259d09f4cf0f9bb59a5ab2b20ca7714c46ff03991a1524dd151b9cdbeb"
+    }
+  ],
+  "piece_sizes": [
+    {
+      "chunk_size": 1048576,
+      "max_file_size": 10737418240,
+      "piece_size": 4294967296
+    },
+    {
+      "chunk_size": 1048576,
+      "max_file_size": 4294967344,
+      "piece_size": 4294967296
+    },
+    {
+      "chunk_size": 1048576,
+      "max_file_size": 4294967343,
+      "piece_size": 2147483648
+    },
+    {
+      "chunk_size": 4194304,
+      "max_file_size": 244334985216,
+      "piece_size": 4294967296
+    },
+    {
+      "chunk_size": 1000,
+      "max_file_size": 10737418240,
+      "piece_size": 4194304000
+    },
+    {
+      "chunk_size": 1048576,
+      "max_file_size": 1048624,
+      "piece_size": 1048576
+    },
+    {
+      "chunk_size": 16,
+      "max_file_size": 112,
+      "piece_size": 64
+    },
+    {
+      "chunk_size": 1,
+      "max_file_size": 58254,
+      "piece_size": 32768
+    },
+    {
+      "chunk_size": 1048576,
+      "max_file_size": 1048623,
+      "piece_size": 0
+    },
+    {
+      "chunk_size": 16,
+      "max_file_size": 100,
+      "piece_size": 0
+    }
+  ],
+  "malformed": [
+    {
+      "name": "larger-than-any-list",
+      "size": 320061,
+      "refusal": "a 320061-byte file, larger than any list (320060 bytes)"
+    },
+    {
+      "name": "shorter-than-the-header",
+      "list": "30474f424a30303100000000000000c00000000000000040000000032533a6459a00e0d757603f02983d7ee004b68b100b91fb7806399d8d687cf9",
+      "refusal": "59 bytes, shorter than the 60-byte header"
+    },
+    {
+      "name": "another-magic",
+      "list": "30474f424a30303200000000000000c00000000000000040000000032533a6459a00e0d757603f02983d7ee004b68b100b91fb7806399d8d687cf91c20d699e7c2c2baef21c6315b643bea7004dafb37ccf974bbe92424bd04e7aa1c3979dd8167ed6c9a5ebb97392244e8f7a7bbbd4d70b4639e058cb118ec8a486c37aff180ab76005a0630c4a04be56bd779167d79eac6a106af134c044ab54ba0",
+      "refusal": "the magic is not 0GOBJ001"
+    },
+    {
+      "name": "more-than-10000-pieces",
+      "list": "30474f424a30303100000000000000c00000000000000040000027112533a6459a00e0d757603f02983d7ee004b68b100b91fb7806399d8d687cf91c",
+      "refusal": "n = 10001, more than 10000 pieces"
+    },
+    {
+      "name": "a-hash-short",
+      "list": "30474f424a30303100000000000000c00000000000000040000000032533a6459a00e0d757603f02983d7ee004b68b100b91fb7806399d8d687cf91c20d699e7c2c2baef21c6315b643bea7004dafb37ccf974bbe92424bd04e7aa1c3979dd8167ed6c9a5ebb97392244e8f7a7bbbd4d70b4639e058cb118ec8a486c",
+      "refusal": "124 bytes for n = 3, want 156"
+    },
+    {
+      "name": "a-byte-long",
+      "list": "30474f424a30303100000000000000c00000000000000040000000032533a6459a00e0d757603f02983d7ee004b68b100b91fb7806399d8d687cf91c20d699e7c2c2baef21c6315b643bea7004dafb37ccf974bbe92424bd04e7aa1c3979dd8167ed6c9a5ebb97392244e8f7a7bbbd4d70b4639e058cb118ec8a486c37aff180ab76005a0630c4a04be56bd779167d79eac6a106af134c044ab54ba000",
+      "refusal": "157 bytes for n = 3, want 156"
+    },
+    {
+      "name": "no-piece-size",
+      "list": "30474f424a30303100000000000000c00000000000000000000000032533a6459a00e0d757603f02983d7ee004b68b100b91fb7806399d8d687cf91c20d699e7c2c2baef21c6315b643bea7004dafb37ccf974bbe92424bd04e7aa1c3979dd8167ed6c9a5ebb97392244e8f7a7bbbd4d70b4639e058cb118ec8a486c37aff180ab76005a0630c4a04be56bd779167d79eac6a106af134c044ab54ba0",
+      "refusal": "piece size 0"
+    },
+    {
+      "name": "pieces-over-4-gib",
+      "list": "30474f424a30303100000000000000c00000000100000001000000032533a6459a00e0d757603f02983d7ee004b68b100b91fb7806399d8d687cf91c20d699e7c2c2baef21c6315b643bea7004dafb37ccf974bbe92424bd04e7aa1c3979dd8167ed6c9a5ebb97392244e8f7a7bbbd4d70b4639e058cb118ec8a486c37aff180ab76005a0630c4a04be56bd779167d79eac6a106af134c044ab54ba0",
+      "refusal": "piece size 4294967297, more than 4294967296"
+    },
+    {
+      "name": "too-few-pieces",
+      "list": "30474f424a30303100000000000000c00000000000000040000000022533a6459a00e0d757603f02983d7ee004b68b100b91fb7806399d8d687cf91c20d699e7c2c2baef21c6315b643bea7004dafb37ccf974bbe92424bd04e7aa1c3979dd8167ed6c9a5ebb97392244e8f7a7bbbd4d70b4639e058cb118ec8a486c",
+      "refusal": "n = 2 for 192 bytes in 64-byte pieces, want 3"
+    },
+    {
+      "name": "too-many-pieces-for-the-size",
+      "list": "30474f424a30303100000000000000c00000000000000040000000042533a6459a00e0d757603f02983d7ee004b68b100b91fb7806399d8d687cf91c20d699e7c2c2baef21c6315b643bea7004dafb37ccf974bbe92424bd04e7aa1c3979dd8167ed6c9a5ebb97392244e8f7a7bbbd4d70b4639e058cb118ec8a486c37aff180ab76005a0630c4a04be56bd779167d79eac6a106af134c044ab54ba037aff180ab76005a0630c4a04be56bd779167d79eac6a106af134c044ab54ba0",
+      "refusal": "n = 4 for 192 bytes in 64-byte pieces, want 3"
+    },
+    {
+      "name": "an-empty-object-with-a-piece",
+      "list": "30474f424a30303100000000000000000000000000000040000000012533a6459a00e0d757603f02983d7ee004b68b100b91fb7806399d8d687cf91c20d699e7c2c2baef21c6315b643bea7004dafb37ccf974bbe92424bd04e7aa1c",
+      "refusal": "n = 1 for 0 bytes in 64-byte pieces, want 0"
+    },
+    {
+      "name": "the-widest-size",
+      "list": "30474f424a303031ffffffffffffffff0000000000000040000000032533a6459a00e0d757603f02983d7ee004b68b100b91fb7806399d8d687cf91c20d699e7c2c2baef21c6315b643bea7004dafb37ccf974bbe92424bd04e7aa1c3979dd8167ed6c9a5ebb97392244e8f7a7bbbd4d70b4639e058cb118ec8a486c37aff180ab76005a0630c4a04be56bd779167d79eac6a106af134c044ab54ba0",
+      "refusal": "n = 3 for 18446744073709551615 bytes in 64-byte pieces, want 288230376151711744"
+    }
+  ]
+}
