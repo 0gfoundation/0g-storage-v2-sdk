@@ -2,7 +2,7 @@ import { appendFile, mkdtemp, readdir, rm, truncate, writeFile } from "node:fs/p
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
-import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { create } from "@bufbuild/protobuf";
 import { Code, ConnectError } from "@connectrpc/connect";
 import { dataHashOf, leaf, root, toHex } from "../src/datahash.js";
@@ -121,6 +121,49 @@ describe("uploadFile", () => {
     c.node(2).entries.set(0n, { state: EntryState.DATA, payload: data });
     await upload(c, data);
     expect(c.files[0]!.positions).toEqual([0n]);
+  });
+
+  it("a refused write's read-back sends the position's capability", async () => {
+    const c = twoStripes();
+    const data = bytes(4);
+    c.node(2).entries.set(0n, { state: EntryState.DATA, payload: data });
+    await upload(c, data);
+    const backs = c.node(2).reads.filter((r) => r.position === 0n);
+    expect(backs).toHaveLength(1);
+    expect(new TextDecoder().decode(backs[0]!.ticket)).toBe("cap-1");
+  });
+
+  it("a resumed upload's head probe sends the reservation's capability", async () => {
+    const c = twoStripes();
+    const data = bytes(8);
+    c.node(1).entries.set(0n, { state: EntryState.DATA, payload: data.subarray(0, 4) });
+    await upload(c, data);
+    expect(c.node(1).reads[0]!.position).toBe(0n);
+    expect(new TextDecoder().decode(c.node(1).reads[0]!.ticket)).toBe("cap-1");
+  });
+
+  it("a re-tokened chunk's read-back sends the newer capability", async () => {
+    const c = twoStripes();
+    const data = bytes(4);
+    c.capability = (fileId, start) => new TextEncoder().encode(start === 0n ? `cap-${fileId}` : "cap-2");
+    c.node(1).onWrite = (req) => (req.position === 0n ? nodeRefused(NodeReason.CAPACITY_EXHAUSTED, false, Code.ResourceExhausted) : undefined);
+    c.node(5).entries.set(1n, { state: EntryState.DATA, payload: data }); // the re-token's position holds our bytes
+    await upload(c, data);
+    expect(c.files[0]!.positions).toEqual([1n]);
+    const backs = c.node(5).reads.filter((r) => r.position === 1n);
+    expect(backs).toHaveLength(1);
+    expect(new TextDecoder().decode(backs[0]!.ticket)).toBe("cap-2");
+  });
+
+  it("an upload on an insecure layout reads back with an empty ticket", async () => {
+    const c = twoStripes();
+    const data = bytes(4);
+    c.capability = () => new Uint8Array();
+    c.node(2).entries.set(0n, { state: EntryState.DATA, payload: data });
+    await upload(c, data);
+    const backs = c.node(2).reads.filter((r) => r.position === 0n);
+    expect(backs).toHaveLength(1);
+    expect(backs[0]!.ticket).toHaveLength(0);
   });
 
   it("re-tokens a fenced position", async () => {
@@ -654,5 +697,207 @@ describe("uploadFile's window of chunks", () => {
     await src.close();
     expect(w.peak).toBe(4);
     for (const [i, pos] of c.files[0]!.positions.entries()) expect(c.node(Number(pos % 2n) * 3 + 1).entries.get(pos)?.payload).toEqual(data.subarray(i * 4, i * 4 + 4));
+  });
+});
+
+// reTokenFrom makes the layout re-token at start, start + step, ...: a step
+// of 2 keeps every re-token on one stripe, as a layout steering re-tokens off
+// a node it marked down does.
+function reTokenFrom(c: FakeCluster, start: bigint, step: bigint): void {
+  const inner = c.api.nextTokens;
+  let next = start;
+  c.api.nextTokens = async (req, opts) => {
+    c.nextPos = next;
+    next += step;
+    return inner(req, opts);
+  };
+}
+
+const NODE_7 = { providerId: 7n, endpoint: "node-7:9000", operatorAddress: "" };
+const NextTokensOf = (c: FakeCluster) => c.calls.filter((x) => x === "NextTokens").length;
+const writesAt = (c: FakeCluster, id: number) => c.node(id).writes.map((w) => w.position);
+
+// The write cooldown, as the Go client keeps it (client/transfer/cooldown_test.go):
+// a replica a chunk gave up on, unanswered after its retries and window,
+// makes the chunks after it whose chains hold it re-token at once, once,
+// until it answers a write or the cooldown ends. retryWindowMs 0 gives each
+// replica 1 + retriesPerReplica writes.
+describe("uploadFile's write cooldown", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("costs a replica back within the retry window no re-token", async () => {
+    const c = twoStripes();
+    let fails = 5; // past its retries, within the window
+    c.node(1).onWrite = () => (fails-- > 0 ? unavailable() : undefined);
+    await upload(c, bytes(24), c.env({ ...fast, uploadConcurrency: 1, retryWindowMs: 60_000 })); // 6 chunks
+    expect(c.files[0]!.positions).toEqual([0n, 1n, 2n, 3n, 4n, 5n]);
+    expect(writesAt(c, 1)).toEqual([0n, 0n, 0n, 0n, 0n, 0n, 2n, 4n]);
+    expect(NextTokensOf(c)).toBe(0);
+  });
+
+  it("re-tokens at once the next chunks whose chains hold a replica given up on", async () => {
+    const c = twoStripes();
+    c.node(1).onWrite = () => unavailable(); // the head of every even position
+    reTokenFrom(c, 101n, 2n);
+    await upload(c, bytes(20), c.env({ ...fast, uploadConcurrency: 1, retryWindowMs: 0 })); // 5 chunks
+    expect(c.files[0]!.positions).toEqual([101n, 1n, 103n, 3n, 105n]);
+    expect(writesAt(c, 1)).toEqual([0n, 0n, 0n]); // all chunk 0's
+  });
+
+  // The chain is written head to tail: a down middle or tail costs each chunk
+  // its retries as a down head does, so it cools the chain as well.
+  it.each([
+    ["middle", 2],
+    ["tail", 3],
+  ])("re-tokens at once the next chunks whose chains hold a %s replica given up on", async (_, down) => {
+    const c = twoStripes();
+    c.node(down).onWrite = () => unavailable(); // in every even position's chain
+    reTokenFrom(c, 101n, 2n);
+    await upload(c, bytes(20), c.env({ ...fast, uploadConcurrency: 1, retryWindowMs: 0 })); // 5 chunks
+    expect(c.files[0]!.positions).toEqual([101n, 1n, 103n, 3n, 105n]);
+    expect(writesAt(c, 1)).toEqual([0n]); // only chunk 0 reached the chain
+    expect(writesAt(c, down)).toEqual([0n, 0n, 0n]);
+  });
+
+  // The window: a chunk checks the cooldown before it writes, so a chunk
+  // already writing when another gives up on the replica spends its own
+  // retries; one that starts after skips at once. Chunks 1 and 2 are held
+  // until chunk 0 has given up, chunk 2 past its first write to node 1.
+  it("skips a replica given up on only in the chunks of the window that start after", async () => {
+    const c = twoStripes();
+    c.node(1).onWrite = () => unavailable();
+    let gaveUp!: () => void;
+    const given = new Promise<void>((r) => (gaveUp = r));
+    reTokenFrom(c, 101n, 2n);
+    const tokens = c.api.nextTokens;
+    c.api.nextTokens = async (req, opts) => {
+      gaveUp();
+      return tokens(req, opts);
+    };
+    const env = c.env({ ...fast, uploadConcurrency: 3, retryWindowMs: 0 });
+    const write = env.transport.write.bind(env.transport);
+    let held = false;
+    env.transport = {
+      ...env.transport,
+      write: async (ref, req, deadline, signal) => {
+        const chunk2 = ref.providerId === 1n && req.position === 2n && !held;
+        if (chunk2) held = true;
+        if (chunk2 || (ref.providerId === 4n && req.position === 1n)) await given;
+        return write(ref, req, deadline, signal);
+      },
+    };
+    await upload(c, bytes(20), env); // 5 chunks
+    // Re-tokens are taken in turn, not in chunk order: no position is pinned to a chunk.
+    expect([...c.files[0]!.positions].sort((a, b) => Number(a - b))).toEqual([1n, 3n, 101n, 103n, 105n]);
+    expect(writesAt(c, 1)).toEqual([0n, 0n, 0n, 2n, 2n, 2n]); // chunk 4 skipped node 1
+    expect(NextTokensOf(c)).toBe(3);
+  });
+
+  it("skips a cooling replica once a chunk, and still re-tokens at most reTokenAttempts - 1 times", async () => {
+    const c = twoStripes();
+    c.node(1).onWrite = () => unavailable();
+    reTokenFrom(c, 100n, 2n); // every re-token on the down head's stripe
+    await expect(upload(c, bytes(4), c.env({ ...fast, retryWindowMs: 0, reTokenAttempts: 3 }))).rejects.toThrow(/not committed after 3 attempts/);
+    expect(NextTokensOf(c)).toBe(2);
+    expect(writesAt(c, 1)).toEqual([0n, 0n, 0n, 102n, 102n, 102n]); // 100 skipped
+  });
+
+  // A pause is for a replica a retry may find back; a skip waits on none.
+  it("re-tokens past a cooling replica with no pause", async () => {
+    const c = twoStripes();
+    const env = c.env({ ...fast, retryBackoffMs: 60_000, retryMaxBackoffMs: 60_000 });
+    env.writeCooldown.gaveUp(c.node(1).ref);
+    await upload(c, bytes(4), env);
+    expect(c.files[0]!.positions).toEqual([1n]);
+    expect(writesAt(c, 1)).toEqual([]);
+  }, 2_000);
+
+  it("writes to a cooling replica on a chunk's last attempt rather than re-token", async () => {
+    const c = twoStripes();
+    const env = c.env({ ...fast, reTokenAttempts: 1 });
+    env.writeCooldown.gaveUp(c.node(1).ref);
+    await upload(c, bytes(4), env);
+    expect(c.files[0]!.positions).toEqual([0n]);
+    expect(NextTokensOf(c)).toBe(0);
+  });
+
+  it("lets a replica out once it answers a write: the chunks after it write to it again", async () => {
+    const c = twoStripes();
+    c.node(1).onWrite = () => unavailable();
+    c.onNextTokens = () => (c.node(1).onWrite = undefined); // back once chunk 0 gave up on it
+    reTokenFrom(c, 100n, 2n);
+    await upload(c, bytes(12), c.env({ ...fast, uploadConcurrency: 1, retryWindowMs: 0 })); // 3 chunks
+    expect(c.files[0]!.positions).toEqual([102n, 1n, 2n]); // chunk 0 past the skip, chunk 2 at its position
+    expect(NextTokensOf(c)).toBe(2);
+  });
+
+  // Only a node that never answered is down: one that answers with a
+  // transient error until the chunk gives up is up, and stays in use.
+  it("keeps a replica out of the write cooldown when a chunk gives up on it answering", async () => {
+    const c = twoStripes();
+    c.node(1).onWrite = (req) => (req.position < 100n ? new ConnectError("aborted", Code.Aborted) : undefined);
+    reTokenFrom(c, 101n, 2n);
+    await upload(c, bytes(12), c.env({ ...fast, uploadConcurrency: 1, retryWindowMs: 0 })); // 3 chunks
+    expect(c.files[0]!.positions).toEqual([101n, 1n, 103n]);
+    expect(writesAt(c, 1)).toEqual([0n, 0n, 0n, 2n, 2n, 2n]); // chunk 2 still tries node 1
+  });
+
+  // Any answer is an answer: a node that refuses a write is up.
+  it("lets a replica out once it refuses a write", async () => {
+    const c = twoStripes();
+    c.node(1).onWrite = (req) => (req.position === 100n ? nodeRefused(NodeReason.CAPACITY_EXHAUSTED, false, Code.ResourceExhausted) : undefined);
+    reTokenFrom(c, 100n, 1n);
+    const env = c.env({ ...fast, uploadConcurrency: 1 });
+    env.writeCooldown.gaveUp(c.node(1).ref);
+    await upload(c, bytes(12), env); // 3 chunks
+    expect(c.files[0]!.positions).toEqual([101n, 1n, 2n]); // chunk 0 skips 0, refused at 100; chunk 2 at its position
+    expect(writesAt(c, 1)).toEqual([100n, 2n]);
+  });
+
+  it("lets a replica out once it answers OVERWRITE for bytes it already holds", async () => {
+    const c = twoStripes();
+    let lost = true; // the first write at 100 lands, its answer is lost
+    c.node(1).onWrite = (req) => {
+      if (req.position !== 100n || !lost) return undefined;
+      lost = false;
+      c.node(1).entries.set(100n, { state: EntryState.DATA, payload: req.payload });
+      return new ConnectError("slow", Code.DeadlineExceeded);
+    };
+    reTokenFrom(c, 100n, 1n);
+    const env = c.env({ ...fast, uploadConcurrency: 1 });
+    env.writeCooldown.gaveUp(c.node(1).ref);
+    await upload(c, bytes(12), env); // 3 chunks
+    expect(c.files[0]!.positions).toEqual([100n, 1n, 2n]); // chunk 0 skips 0, commits 100 on the read-back; chunk 2 at its position
+    expect(writesAt(c, 1)).toEqual([100n, 100n, 2n]);
+  });
+
+  it("ends unreachableCooldownMs after the chunk gave up", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const c = twoStripes();
+    c.node(1).onWrite = () => unavailable();
+    reTokenFrom(c, 101n, 2n);
+    const env = c.env({ ...fast, retryWindowMs: 0, unreachableCooldownMs: 1_000 });
+    await upload(c, bytes(4, 1), env);
+    expect(c.files[0]!.positions).toEqual([101n]);
+    c.node(1).onWrite = undefined;
+    vi.advanceTimersByTime(1_000);
+    await upload(c, bytes(4, 2), env); // reserved at 102, on the head's stripe
+    expect(c.files[1]!.positions).toEqual([102n]);
+    expect(NextTokensOf(c)).toBe(1);
+  });
+
+  it("drops a cooling replica a refreshed layout no longer names", async () => {
+    const c = twoStripes();
+    c.node(1).onWrite = () => unavailable();
+    reTokenFrom(c, 101n, 2n);
+    const env = c.env({ ...fast, retryWindowMs: 0 });
+    await upload(c, bytes(4), env);
+    expect(env.writeCooldown.cooled([c.node(1).ref])).toEqual(c.node(1).ref);
+    const [s0, s1] = c.layout.segments[0]!.stripes;
+    c.layout = { ...c.layout, epoch: 2n, segments: [{ startPos: 0n, stripes: [[NODE_7, ...s0!.slice(1)], s1!] }] };
+    await env.placement.refresh();
+    expect(env.writeCooldown.cooled([c.node(1).ref])).toBeUndefined();
   });
 });

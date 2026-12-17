@@ -7,7 +7,10 @@ export interface Tuning {
   // minTransferRate bytes per second.
   rpcTimeoutMs: number;
   minTransferRate: number;
-  // How long a node a read could not reach is asked after the others.
+  // How long a node a chunk gave up on, unanswered after its retries and
+  // retry window, is in the write cooldown: a chunk whose position's chain
+  // holds it re-tokens at once, once, unless the node answers a write first.
+  // 0 turns it off.
   unreachableCooldownMs: number;
   // Extra tries of one replica on a transient failure, and the window a
   // chunk keeps retrying a replica in; backoff doubles from the first pause
@@ -30,9 +33,8 @@ export interface Tuning {
   // after a WRONG_EPOCH or a RECONFIG_PENDING.
   epochWaitTimeoutMs: number;
   epochWaitPollMs: number;
-  // Chunks a download reads at once, and chunks a direct upload writes at
-  // once (the Go client's UploadConcurrency), each down its own chain.
-  downloadConcurrency: number;
+  // Chunks a direct upload writes at once (the Go client's
+  // UploadConcurrency), each down its own chain.
   uploadConcurrency: number;
   // A node connection unused this long is closed.
   idleConnTimeoutMs: number;
@@ -60,6 +62,13 @@ export interface Tuning {
   // it fails.
   hotHeaderTimeoutMs: number;
   hotProviders: number;
+  // How long a hot download waits for a live hot node: a ticket ask that
+  // avoids no provider answered NO_HOT_NODE is asked again (a restarted
+  // layout has no live hot node until one reports), a node the relayer
+  // names again while it gives no answer is waited out uncounted, and a
+  // node's 429 is waited out on the same ticket, each until it ends
+  // (private-reads-design.md §12.1).
+  hotWaitMs: number;
 }
 
 export const DEFAULT_TUNING: Readonly<Tuning> = Object.freeze({
@@ -78,7 +87,6 @@ export const DEFAULT_TUNING: Readonly<Tuning> = Object.freeze({
   controlPlaneMaxBackoffMs: 2_000,
   epochWaitTimeoutMs: 10_000,
   epochWaitPollMs: 250,
-  downloadConcurrency: 4,
   uploadConcurrency: 4,
   idleConnTimeoutMs: 5 * 60_000,
   relayerTimeoutMs: 15 * 60_000,
@@ -89,9 +97,22 @@ export const DEFAULT_TUNING: Readonly<Tuning> = Object.freeze({
   relayerBeginAttempts: 3,
   hotHeaderTimeoutMs: 30_000,
   hotProviders: 3,
+  hotWaitMs: 180_000,
 });
 
 // rpcDeadlineMs is the time a node RPC carrying n payload bytes is given.
 export function rpcDeadlineMs(t: Tuning, n: number): number {
   return t.rpcTimeoutMs + Math.ceil((n * 1000) / t.minTransferRate);
 }
+
+// KV_TUNING is the KV client's timings and counts, as the Go KV SDK sets
+// them (kv-remote-access-design.md §10.1): while a call runs and nothing
+// was heard for pingIntervalMs, the instance is pinged, and the connection
+// dropped unless it answers within pingTimeoutMs; an idle connection is not
+// pinged. runTxnAttempts is how many times runTxn runs a transaction unless
+// told otherwise.
+export const KV_TUNING = Object.freeze({
+  pingIntervalMs: 30_000,
+  pingTimeoutMs: 10_000,
+  runTxnAttempts: 8,
+});

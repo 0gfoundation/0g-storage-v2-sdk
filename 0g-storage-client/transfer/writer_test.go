@@ -57,21 +57,26 @@ type fakeUnit struct {
 	clock *seqClock
 
 	mu         sync.Mutex
-	alwaysDown bool                    // every RPC returns Unavailable
-	alwaysFull bool                    // Write returns the structured CAPACITY_EXHAUSTED rejection (node at quota); Fill still accepts
-	outOfSpace bool                    // Write returns the structured OUT_OF_SPACE refusal (the node's disk is full)
-	writeCode  codes.Code              // if non-zero, every Write returns this bare status code (no Refusal)
-	readCode   codes.Code              // if non-zero, every Read returns this bare status code
-	busy       bool                    // every Read returns the structured NODE_BUSY refusal
-	silent     bool                    // every Read goes unanswered until its caller gives up
-	busyReads  int                     // leading Read calls that return it
-	failWrites int                     // leading Write calls that fail transiently
-	failReads  int                     // leading Read calls that fail transiently
-	minEpoch   uint64                  // Write/Read/Fill with Epoch < minEpoch -> WRONG_EPOCH
-	store      map[uint64][]byte       // committed DATA payloads by position
-	holes      map[uint64]bool         // junk-filled positions
-	caps       map[uint64]string       // the capability the last Write at each position carried
-	capRefusal storagev1.RefusalReason // if set, Write refuses its capability with this reason
+	alwaysDown bool                            // every RPC returns Unavailable
+	alwaysFull bool                            // Write returns the structured CAPACITY_EXHAUSTED rejection (node at quota); Fill still accepts
+	outOfSpace bool                            // Write returns the structured OUT_OF_SPACE refusal (the node's disk is full)
+	writeCode  codes.Code                      // if non-zero, every Write returns this bare status code (no Refusal)
+	readCode   codes.Code                      // if non-zero, every Read returns this bare status code
+	busy       bool                            // every Read returns the structured NODE_BUSY refusal
+	silent     bool                            // every Read goes unanswered until its caller gives up
+	busyReads  int                             // leading Read calls that return it
+	failWrites int                             // leading Write calls that fail transiently
+	failReads  int                             // leading Read calls that fail transiently
+	minEpoch   uint64                          // Write/Read/Fill with Epoch < minEpoch -> WRONG_EPOCH
+	store      map[uint64][]byte               // committed DATA payloads by position
+	holes      map[uint64]bool                 // junk-filled positions
+	caps       map[uint64]string               // the capability the last Write at each position carried
+	tickets    map[uint64][]byte               // the read ticket the last Read at each position carried
+	onRead     func(pos uint64, ticket []byte) // called after each Read, outside mu
+	// refuseTicket, if set, is a secure node's read gate: a Read whose ticket
+	// it answers a reason for is refused with that reason (UNSPECIFIED admits).
+	refuseTicket func(pos uint64, ticket []byte) storagev1.RefusalReason
+	capRefusal   storagev1.RefusalReason // if set, Write refuses its capability with this reason
 	// overwriteCode, if set, is the code a write-once violation is refused
 	// under, in place of AlreadyExists.
 	overwriteCode codes.Code
@@ -89,11 +94,19 @@ type fakeUnit struct {
 
 func newFakeUnit(clock *seqClock) *fakeUnit {
 	return &fakeUnit{
-		clock: clock,
-		store: make(map[uint64][]byte),
-		holes: make(map[uint64]bool),
-		caps:  make(map[uint64]string),
+		clock:   clock,
+		store:   make(map[uint64][]byte),
+		holes:   make(map[uint64]bool),
+		caps:    make(map[uint64]string),
+		tickets: make(map[uint64][]byte),
 	}
+}
+
+// ticketAt is the read ticket the last Read of pos carried, nil for none.
+func (f *fakeUnit) ticketAt(pos uint64) []byte {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.tickets[pos]
 }
 
 // record appends a call; the caller must hold mu.
@@ -119,6 +132,12 @@ func capacityExhaustedErr(used, quota uint64) error {
 // reason (see 0g-storage-node/node/server/src/errors.rs).
 func capabilityRefusalErr(reason storagev1.RefusalReason) error {
 	return rpcdetail.Status(codes.PermissionDenied, "write capability refused", &storagev1.Refusal{Reason: reason})
+}
+
+// readRefusalErr is a secure node's read gate refusing a Read's ticket or
+// capability for reason (see 0g-storage-node/node/server/src/errors.rs).
+func readRefusalErr(reason storagev1.RefusalReason) error {
+	return rpcdetail.Status(codes.PermissionDenied, "read refused", &storagev1.Refusal{Reason: reason})
 }
 
 // outOfSpaceErr is the node's refusal of a Write once its disk filled (see
@@ -192,8 +211,20 @@ func (f *fakeUnit) Write(_ context.Context, req *storagev1.WriteRequest) (*stora
 }
 
 func (f *fakeUnit) Read(ctx context.Context, req *storagev1.ReadRequest) (*storagev1.ReadResponse, error) {
+	resp, err := f.read(ctx, req)
+	f.mu.Lock()
+	on := f.onRead
+	f.mu.Unlock()
+	if on != nil {
+		on(req.Position, req.Ticket)
+	}
+	return resp, err
+}
+
+func (f *fakeUnit) read(ctx context.Context, req *storagev1.ReadRequest) (*storagev1.ReadResponse, error) {
 	f.mu.Lock()
 	f.record("Read", req.Position)
+	f.tickets[req.Position] = req.Ticket
 	if f.silent {
 		f.mu.Unlock()
 		<-ctx.Done()
@@ -209,6 +240,11 @@ func (f *fakeUnit) Read(ctx context.Context, req *storagev1.ReadRequest) (*stora
 	if f.failReads > 0 {
 		f.failReads--
 		return nil, status.Error(codes.Unavailable, "fake: transient read failure")
+	}
+	if f.refuseTicket != nil {
+		if reason := f.refuseTicket(req.Position, req.Ticket); reason != storagev1.RefusalReason_REFUSAL_REASON_UNSPECIFIED {
+			return nil, readRefusalErr(reason)
+		}
 	}
 	if f.busy {
 		return nil, nodeBusyErr()
@@ -652,6 +688,74 @@ func TestChainWrite_OverwriteSameBytes_Succeeds(t *testing.T) {
 		if got, _ := f.stored(pos); !bytes.Equal(got, payload) {
 			t.Errorf("%s stored=%q, want unchanged %q", name, got, payload)
 		}
+	}
+}
+
+// A lost Write reply: chunk 4 is already ours on every replica, and the
+// nodes admit a Read only with the position's write capability. The retried
+// Write is refused OVERWRITE; the read-back carries the capability, reads our
+// bytes, and the chunk counts as written.
+func TestALostWriteReplyIsResolvedByAReadBackWithTheCapability(t *testing.T) {
+	clk := &seqClock{}
+	payload := []byte("ours already")
+	const pos = uint64(4)
+	capA := []byte("capability for 4")
+	head, mid, tail := newFakeUnit(clk), newFakeUnit(clk), newFakeUnit(clk)
+	for _, f := range []*fakeUnit{head, mid, tail} {
+		f.store[pos] = append([]byte(nil), payload...)
+		f.refuseTicket = func(_ uint64, ticket []byte) storagev1.RefusalReason {
+			if !bytes.Equal(ticket, capA) {
+				return storagev1.RefusalReason_REFUSAL_REASON_READ_TICKET_MISSING
+			}
+			return storagev1.RefusalReason_REFUSAL_REASON_UNSPECIFIED
+		}
+	}
+	p := newPool(t)
+	p.grant(pos, 1, capA)
+	if err := chainWrite(context.Background(), p, chainOf(t, 1, head, mid, tail), pos, payload); err != nil {
+		t.Fatalf("chainWrite = %v, want nil: the read-back finds our bytes", err)
+	}
+	for name, f := range map[string]*fakeUnit{"head": head, "mid": mid, "tail": tail} {
+		if got := f.ticketAt(pos); !bytes.Equal(got, capA) {
+			t.Errorf("%s read back with ticket %q, want the position's capability %q", name, got, capA)
+		}
+	}
+}
+
+// A re-tokened position's read-back carries the newest capability covering it.
+func TestRetokenedReadBackSendsNewCapability(t *testing.T) {
+	clk := &seqClock{}
+	payload := []byte("ours")
+	const pos = uint64(4)
+	head := newFakeUnit(clk)
+	head.store[pos] = append([]byte(nil), payload...)
+	p := newPool(t)
+	p.grant(pos, 1, []byte("cap-old"))
+	p.grant(pos, 1, []byte("cap-new"))
+	if err := chainWrite(context.Background(), p, chainOf(t, 1, head), pos, payload); err != nil {
+		t.Fatalf("chainWrite: %v", err)
+	}
+	if got := head.ticketAt(pos); string(got) != "cap-new" {
+		t.Errorf("read back with %q, want cap-new", got)
+	}
+}
+
+// An insecure layout grants no capability: the read-back sends no ticket, and
+// an insecure node serves it.
+func TestReadBackOnAnInsecureLayoutSendsNoTicket(t *testing.T) {
+	clk := &seqClock{}
+	payload := []byte("ours")
+	const pos = uint64(4)
+	head := newFakeUnit(clk)
+	head.store[pos] = append([]byte(nil), payload...)
+	if err := chainWrite(context.Background(), newPool(t), chainOf(t, 1, head), pos, payload); err != nil {
+		t.Fatalf("chainWrite: %v", err)
+	}
+	if head.countAt("Read", pos) != 1 {
+		t.Fatalf("head read %d times at %d, want one read-back", head.countAt("Read", pos), pos)
+	}
+	if got := head.ticketAt(pos); len(got) != 0 {
+		t.Errorf("read back with %q, want no ticket", got)
 	}
 }
 

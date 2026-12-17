@@ -67,15 +67,16 @@ func TestUploadAnObjectThroughTheRelayer(t *testing.T) {
 	}
 }
 
-// download -object writes the object to -out, read through the relayer
-// piece by piece.
+// download -object writes the object to -out, its list and each piece read
+// hot through the relayer, on tickets the key signs for.
 func TestDownloadAnObjectThroughTheRelayer(t *testing.T) {
 	f := objectFake(t)
+	f.AddHotNode(t, 7)
 	_, _, key, _ := relayedFile(t, "")
 	id := uploadObject(t, f, objectContent, key)
 	out := filepath.Join(t.TempDir(), "out")
 	var stderr strings.Builder
-	if code := runDownload(append(relayerArgs(f), "-object", id, "-out", out), &stderr); code != 0 {
+	if code := runDownload(append(relayerArgs(f), "-object", id, "-user-key", key, "-out", out), &stderr); code != 0 {
 		t.Fatalf("download -object: exit %d, %s", code, stderr.String())
 	}
 	if b, err := os.ReadFile(out); err != nil || string(b) != objectContent {
@@ -83,29 +84,30 @@ func TestDownloadAnObjectThroughTheRelayer(t *testing.T) {
 	}
 }
 
-// An object is one of download's sources: it takes exactly one of -hash,
-// -manifest and -object, and an -object that is not a data hash is a usage
-// error.
+// An object is one of download's sources: it takes exactly one of -hash
+// and -object, and an -object that is not a data hash is a usage error.
 func TestDownloadObjectFlagsRefused(t *testing.T) {
+	f := relayfake.New(t)
+	_, _, key, _ := relayedFile(t, "")
 	hash := strings.Repeat("ab", 32)
 	out := filepath.Join(t.TempDir(), "out")
 	for name, args := range map[string][]string{
-		"-hash and -object":     {"-hash", hash, "-object", hash, "-out", out},
-		"-manifest and -object": {"-manifest", "m.json", "-object", hash, "-out", out},
-		"a bad -object":         {"-object", "0x12", "-out", out},
+		"-hash and -object": {"-hash", hash, "-object", hash, "-out", out},
+		"a bad -object":     {"-object", "0x12", "-out", out},
 	} {
 		var stderr strings.Builder
-		if code := runDownload(args, &stderr); code != 2 {
+		if code := runDownload(append(append(relayerArgs(f), "-user-key", key), args...), &stderr); code != 2 {
 			t.Errorf("download %s: exit %d, want the usage error 2", name, code)
 		}
 	}
 }
 
-// delete -object deletes every piece, then the list, and says so; run again
-// it reports the earlier delete; an object of none of the user's files is
-// exit 1.
+// delete -object reads the list hot, deletes every piece, then the list,
+// and says so; run again it reports the earlier delete; an object of none of
+// the user's files is exit 1.
 func TestDeleteAnObjectThroughTheRelayer(t *testing.T) {
 	f := objectFake(t)
+	f.AddHotNode(t, 7)
 	_, _, key, _ := relayedFile(t, "")
 	id := uploadObject(t, f, objectContent, key)
 	// The fake erases a file's chunks: the list's 156 bytes are 39, each

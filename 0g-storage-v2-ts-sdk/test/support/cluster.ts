@@ -1,11 +1,11 @@
 import { create } from "@bufbuild/protobuf";
 import { Code, ConnectError } from "@connectrpc/connect";
-import { Cooldown } from "../../src/cooldown.js";
+import { WriteCooldown } from "../../src/cooldown.js";
 import { equal, leaf, unpack } from "../../src/datahash.js";
 import type { Env } from "../../src/env.js";
 import {
-  CompleteUploadResponseSchema, DeleteFileResponseSchema, FileStatus, GetFileByHashResponseSchema, GetFileResponseSchema,
-  GetLayoutResponseSchema, ListFilesResponseSchema, NextTokensResponseSchema, SubmitUploadResponseSchema,
+  CompleteUploadResponseSchema, DeleteFileResponseSchema, EndReadGrantsResponseSchema, FileStatus, GetFileByHashResponseSchema, GetFileResponseSchema,
+  GetLayoutResponseSchema, ListFilesResponseSchema, NextTokensResponseSchema, SetFileVisibilityResponseSchema, SubmitUploadResponseSchema,
   type GetPricesResponse, type GetStandingResponse,
 } from "../../src/gen/layout/v1/layout_pb.js";
 import { EntryState, RefusalReason as NodeReason } from "../../src/gen/storage/v1/storage_pb.js";
@@ -13,6 +13,7 @@ import { Placement, nodesOf, project, type Layout, type LayoutApi, type NodeRef 
 import type { ChunkRead, NodeTransport, ReadRequest, WriteRequest } from "../../src/transport.js";
 import type { Tuning } from "../../src/tuning.js";
 import { fast, nodeRefused } from "./fakes.js";
+import { hex } from "./vectors.js";
 
 type Fault = Error | undefined;
 
@@ -36,8 +37,15 @@ interface FakeFile {
   startPos: bigint;
   positions: bigint[];
   status: FileStatus;
+  submittedAt: bigint;
   availableAt?: bigint;
   deletedAt?: bigint;
+  // Its visibility row: none is private, never changed, with no grant
+  // cutoff.
+  public?: boolean;
+  object?: boolean;
+  changedAt?: bigint;
+  grantsCutoff?: bigint;
 }
 
 // FakeCluster is a layout and its nodes in memory, behind the same
@@ -48,8 +56,6 @@ export class FakeCluster {
   readonly files: FakeFile[] = [];
   layout: Layout;
   nextPos = 0n;
-  inFlightReads = 0;
-  maxInFlightReads = 0;
   calls: string[] = [];
   // Hooks on the layout's calls: answer with an error, or undefined to go on.
   // SubmitUpload waits for its hook, so a test can change the file first.
@@ -57,12 +63,20 @@ export class FakeCluster {
   onNextTokens: (() => Fault) | undefined;
   onComplete: ((fileId: bigint) => Fault | ReturnType<typeof create<typeof CompleteUploadResponseSchema>>) | undefined;
   onGetLayout: (() => void) | undefined;
+  onDelete: (() => Fault) | undefined;
   // What GetStanding and GetPrices answer, or the error they throw instead;
   // unset, the layout keeps no accounts. standingUsers are the users
   // GetStanding was asked about.
   standing: GetStandingResponse | Error | undefined;
   prices: GetPricesResponse | Error | undefined;
   readonly standingUsers: string[] = [];
+  // Each SetFileVisibility asked for, and a hook that may answer one, or an
+  // EndReadGrants, with an error instead.
+  readonly visibilityCalls: { user: string; dataHash: string; public: boolean; object: boolean }[] = [];
+  onVisibility: (() => Fault) | undefined;
+  // capability is the write capability SubmitUpload and NextTokens grant a
+  // file for a range from start; empty, as an insecure layout grants.
+  capability: (fileId: bigint, start: bigint) => Uint8Array = (fileId) => cap(fileId);
 
   // stripes lists each stripe's provider ids, head to tail.
   constructor(stripes: number[][], chunkSize = 4n, epoch = 1n) {
@@ -98,17 +112,11 @@ export class FakeCluster {
     read: async (ref, req): Promise<ChunkRead> => {
       const n = this.nodes.get(ref.providerId)!;
       n.reads.push(req);
-      this.inFlightReads++;
-      this.maxInFlightReads = Math.max(this.maxInFlightReads, this.inFlightReads);
-      try {
-        await new Promise((r) => setTimeout(r, 1));
-        const fault = await n.onRead?.(req);
-        if (fault) throw fault;
-        if (req.epoch !== n.epoch) throw nodeRefused(NodeReason.WRONG_EPOCH, false, Code.FailedPrecondition, n.epoch);
-        return n.entries.get(req.position) ?? { state: EntryState.EMPTY, payload: new Uint8Array() };
-      } finally {
-        this.inFlightReads--;
-      }
+      await new Promise((r) => setTimeout(r, 1));
+      const fault = await n.onRead?.(req);
+      if (fault) throw fault;
+      if (req.epoch !== n.epoch) throw nodeRefused(NodeReason.WRONG_EPOCH, false, Code.FailedPrecondition, n.epoch);
+      return n.entries.get(req.position) ?? { state: EntryState.EMPTY, payload: new Uint8Array() };
     },
     prune: () => {},
     close: async () => {},
@@ -117,6 +125,13 @@ export class FakeCluster {
   private file(fileId: bigint): FakeFile {
     const f = this.files.find((x) => x.fileId === fileId && x.deletedAt === undefined);
     if (!f) throw new ConnectError(`no file ${fileId}`, Code.NotFound);
+    return f;
+  }
+
+  // live is user's available file with dataHash, NotFound otherwise.
+  private live(user: string, dataHash: Uint8Array): FakeFile {
+    const f = this.files.find((x) => x.user === user && equal(x.dataHash, dataHash) && x.status === FileStatus.AVAILABLE && x.deletedAt === undefined);
+    if (!f) throw new ConnectError("no such file", Code.NotFound);
     return f;
   }
 
@@ -143,21 +158,23 @@ export class FakeCluster {
       const dataHash = req.dataHash!;
       const mine = this.files.find((f) => f.user === req.user && equal(f.dataHash, dataHash) && f.deletedAt === undefined);
       if (mine?.status === FileStatus.AVAILABLE) return create(SubmitUploadResponseSchema, { fileId: mine.fileId, dedup: true, chunkSize: this.layout.chunkSize });
-      if (mine) return create(SubmitUploadResponseSchema, { fileId: mine.fileId, startPos: mine.startPos, chunkSize: this.layout.chunkSize, writeCapability: cap(mine.fileId) });
+      if (mine) return create(SubmitUploadResponseSchema, { fileId: mine.fileId, startPos: mine.startPos, chunkSize: this.layout.chunkSize, writeCapability: this.capability(mine.fileId, mine.startPos) });
       const leaves = unpack(req.chunkHashes!);
       const f: FakeFile = {
         fileId: BigInt(this.files.length + 1), user: req.user!, size: req.fileSize!, dataHash, leaves,
         startPos: this.allocate(leaves.length), positions: [], status: FileStatus.PENDING,
+        submittedAt: 1_699_999_000n + BigInt(this.files.length + 1),
       };
       this.files.push(f);
-      return create(SubmitUploadResponseSchema, { fileId: f.fileId, startPos: f.startPos, chunkSize: this.layout.chunkSize, writeCapability: cap(f.fileId) });
+      return create(SubmitUploadResponseSchema, { fileId: f.fileId, startPos: f.startPos, chunkSize: this.layout.chunkSize, writeCapability: this.capability(f.fileId, f.startPos) });
     },
     nextTokens: async (req) => {
       this.calls.push("NextTokens");
       const fault = this.onNextTokens?.();
       if (fault) throw fault;
       const f = this.file(req.fileId!);
-      return create(NextTokensResponseSchema, { startPos: this.allocate(req.count!), epoch: this.layout.epoch, writeCapability: cap(f.fileId) });
+      const startPos = this.allocate(req.count!);
+      return create(NextTokensResponseSchema, { startPos, epoch: this.layout.epoch, writeCapability: this.capability(f.fileId, startPos) });
     },
     completeUpload: async (req) => {
       this.calls.push("CompleteUpload");
@@ -183,10 +200,15 @@ export class FakeCluster {
       return create(CompleteUploadResponseSchema, { status: f.status, failures });
     },
     getFile: async (req) => {
+      this.calls.push("GetFile");
       const f = this.file(req.fileId!);
-      return create(GetFileResponseSchema, { user: f.user, fileSize: f.size, dataHash: f.dataHash, status: f.status, positions: f.positions, chunkHashes: packAll(f.leaves) });
+      return create(GetFileResponseSchema, {
+        user: f.user, fileSize: f.size, dataHash: f.dataHash, status: f.status, positions: f.positions, chunkHashes: packAll(f.leaves),
+        submittedAt: f.submittedAt, availableAt: f.availableAt ?? 0n,
+      });
     },
     getFileByHash: async (req) => {
+      this.calls.push("GetFileByHash");
       const copies = this.files.filter((f) => equal(f.dataHash, req.dataHash!) && f.status === FileStatus.AVAILABLE && f.deletedAt === undefined).slice(0, 4);
       if (copies.length === 0) throw new ConnectError("no AVAILABLE copy", Code.NotFound);
       const f = copies[0]!;
@@ -204,16 +226,42 @@ export class FakeCluster {
         .sort((a, b) => (a.fileId < b.fileId ? 1 : -1));
       const page = mine.slice(0, limit);
       return create(ListFilesResponseSchema, {
-        files: page.map((f) => ({ fileId: f.fileId, dataHash: f.dataHash, fileSize: f.size, availableAt: f.availableAt! })),
+        files: page.map((f) => ({ fileId: f.fileId, dataHash: f.dataHash, fileSize: f.size, availableAt: f.availableAt!, public: f.public ?? false, object: f.object ?? false })),
         nextBeforeFileId: mine.length > limit ? page[page.length - 1]!.fileId : 0n,
       });
     },
     deleteFile: async (req) => {
+      const fault = this.onDelete?.();
+      if (fault) throw fault;
       const f = this.files.find((x) => x.user === req.user && equal(x.dataHash, req.dataHash!));
       if (!f) throw new ConnectError("no such file", Code.NotFound);
       const now = f.deletedAt === undefined;
       f.deletedAt ??= 1_700_000_000n;
       return create(DeleteFileResponseSchema, { fileId: f.fileId, deletedAt: f.deletedAt, deletedNow: now, erasing: BigInt(f.positions.length) });
+    },
+    // A direct call applies at once (private-reads-design.md §5.3): the
+    // change is stamped max(now, changedAt + 1), and the answer names the
+    // file's user as its account, which the fake does not otherwise know.
+    setFileVisibility: async (req) => {
+      this.calls.push("SetFileVisibility");
+      const fault = this.onVisibility?.();
+      if (fault) throw fault;
+      if (req.object && !req.public) throw new ConnectError("object goes with public", Code.InvalidArgument);
+      const f = this.live(req.user!, req.dataHash!);
+      this.visibilityCalls.push({ user: req.user!, dataHash: hex(req.dataHash!), public: req.public!, object: req.object! });
+      if ((f.public ?? false) !== req.public || (f.object ?? false) !== req.object) {
+        Object.assign(f, { public: req.public, object: req.object, changedAt: max(nowSecs(), (f.changedAt ?? 0n) + 1n) });
+      }
+      return create(SetFileVisibilityResponseSchema, { fileId: f.fileId, public: f.public ?? false, object: f.object ?? false, accountId: f.user });
+    },
+    // The cutoff moves to now, never back (§6.4).
+    endReadGrants: async (req) => {
+      this.calls.push("EndReadGrants");
+      const fault = this.onVisibility?.();
+      if (fault) throw fault;
+      const f = this.live(req.user!, req.dataHash!);
+      f.grantsCutoff = max(f.grantsCutoff ?? 0n, nowSecs());
+      return create(EndReadGrantsResponseSchema, { fileId: f.fileId, grantsCutoff: f.grantsCutoff });
     },
     getStanding: async (req) => {
       this.calls.push("GetStanding");
@@ -227,12 +275,14 @@ export class FakeCluster {
   };
 
   env(tuning: Tuning = fast): Env {
-    const cooldown = new Cooldown(tuning.unreachableCooldownMs);
+    const writeCooldown = new WriteCooldown(tuning.unreachableCooldownMs);
     return {
       layout: this.api,
-      placement: new Placement(this.api, (l) => cooldown.prune(nodesOf(l))),
+      placement: new Placement(this.api, (l) => {
+        writeCooldown.prune(nodesOf(l));
+      }),
       transport: this.transport,
-      cooldown,
+      writeCooldown,
       tuning,
     };
   }
@@ -245,6 +295,9 @@ function answer<T>(set: T | Error | undefined, call: string): T {
   if (set === undefined) throw new ConnectError(`${call}: this layout keeps no accounts`, Code.Unimplemented);
   return set;
 }
+
+const nowSecs = () => BigInt(Math.floor(Date.now() / 1000));
+const max = (a: bigint, b: bigint) => (a > b ? a : b);
 
 const cap = (fileId: bigint) => new TextEncoder().encode(`cap-${fileId}`);
 

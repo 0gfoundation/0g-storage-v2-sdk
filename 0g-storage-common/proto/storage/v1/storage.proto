@@ -46,6 +46,18 @@ enum RefusalReason {
   // configured maximum of concurrent Reads; it is never queued. Only Reads
   // are refused so. ResourceExhausted, with retry set.
   REFUSAL_REASON_NODE_BUSY = 10;
+  // READ_TICKET_*: a Read on a secure node refused by its ticket
+  // (private-reads-design.md §10.4). PermissionDenied. MISSING: none was sent
+  // and the caller is not the layout. INVALID: malformed, not signed by the
+  // layout service, or neither kind of token. EXPIRED: past its expiry plus
+  // the clock skew. USER_MISMATCH: minted for another reader than the
+  // caller's certificate, or no certificate. OUT_OF_RANGE: the position is
+  // outside its range.
+  REFUSAL_REASON_READ_TICKET_MISSING = 11;
+  REFUSAL_REASON_READ_TICKET_INVALID = 12;
+  REFUSAL_REASON_READ_TICKET_EXPIRED = 13;
+  REFUSAL_REASON_READ_TICKET_USER_MISMATCH = 14;
+  REFUSAL_REASON_READ_TICKET_OUT_OF_RANGE = 15;
 }
 
 // Refusal is the one detail of every status a node refuses for a reason: a
@@ -79,6 +91,10 @@ message WriteResponse {}
 message ReadRequest {
   uint64 epoch = 1;
   uint64 position = 2;
+  // ticket is a read ticket the layout minted for the reader, or the
+  // caller's write capability for the position; empty for the layout's own
+  // reads (private-reads-design.md §10.4).
+  bytes ticket = 3;
 }
 
 // ReadResponse returns the state of the entry; payload is set only when state == DATA.
@@ -130,6 +146,11 @@ message GetMetadataResponse {
   // refuses new data past it, and the capacity watcher compares used_bytes
   // against it.
   uint64 quota_bytes = 4;
+  // read_protocol is 1 from the build that requires a ticket on Read,
+  // insecure nodes included; 0 on older builds (private-reads-design.md §10.5).
+  uint32 read_protocol = 5;
+  // now is the node's clock, unix seconds, which the layout compares with its own.
+  uint64 now = 6;
 }
 
 // GetEntryStatesRequest asks for the states of the given positions

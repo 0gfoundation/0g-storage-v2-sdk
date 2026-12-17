@@ -21,7 +21,7 @@ func TestChainRead_ATransientFailureFailsOverAtOnce(t *testing.T) {
 	head.failReads = 1
 	res := chainOf(t, 1, head, mid, tail)
 
-	got, err := chainRead(context.Background(), newPool(t), res, pos, 0, func(b []byte) bool { return bytes.Equal(b, good) })
+	got, err := chainRead(context.Background(), newPool(t), res, pos, 0, func(b []byte) bool { return bytes.Equal(b, good) }, nil)
 	if err != nil || !bytes.Equal(got, good) {
 		t.Fatalf("chainRead = %q, %v; want the chunk", got, err)
 	}
@@ -44,7 +44,7 @@ func TestChainRead_ATransientFailureIsRetriedAfterTheOthers(t *testing.T) {
 	head.store[pos], head.failReads = good, 1
 	res := chainOf(t, 1, head, mid, tail)
 
-	got, err := chainRead(context.Background(), newPool(t), res, pos, 0, func(b []byte) bool { return bytes.Equal(b, good) })
+	got, err := chainRead(context.Background(), newPool(t), res, pos, 0, func(b []byte) bool { return bytes.Equal(b, good) }, nil)
 	if err != nil || !bytes.Equal(got, good) {
 		t.Fatalf("chainRead = %q, %v; want the chunk", got, err)
 	}
@@ -81,7 +81,7 @@ func TestChainRead_AllDown_ErrorNamesEndpoints(t *testing.T) {
 	res := chainOf(t, 1, head, mid, tail)
 	p := newPool(t)
 
-	_, err := chainRead(context.Background(), p, res, pos, 0, equal([]byte("good")))
+	_, err := chainRead(context.Background(), p, res, pos, 0, equal([]byte("good")), nil)
 	if err == nil {
 		t.Fatal("want error, got nil")
 	}
@@ -103,7 +103,7 @@ func TestChainRead_TailHole_MissingChunk(t *testing.T) {
 	res := chainOf(t, 1, head, mid, tail)
 	p := newPool(t)
 
-	_, err := chainRead(context.Background(), p, res, pos, 0, equal([]byte("good")))
+	_, err := chainRead(context.Background(), p, res, pos, 0, equal([]byte("good")), nil)
 	var mc ErrMissingChunk
 	if !errors.As(err, &mc) {
 		t.Fatalf("want ErrMissingChunk, got %v", err)
@@ -126,7 +126,7 @@ func TestChainRead_WrongEpochRestart_Succeeds(t *testing.T) {
 	res.bumpTo = 2 // Refresh advances the resolver to epoch 2
 	p := newPool(t)
 
-	got, err := chainRead(context.Background(), p, res, pos, 0, equal(payload))
+	got, err := chainRead(context.Background(), p, res, pos, 0, equal(payload), nil)
 	if err != nil {
 		t.Fatalf("chainRead: unexpected error: %v", err)
 	}
@@ -154,7 +154,7 @@ func TestChainRead_RidesThroughDelayedSwap(t *testing.T) {
 	res.epochAfter = []uint64{1, 1, 2} // stale for two refreshes, then advance
 	p := newPoolOpts(t, Options{EpochWaitTimeout: 200 * time.Millisecond, EpochWaitPoll: 10 * time.Millisecond})
 
-	got, err := chainRead(context.Background(), p, res, pos, 0, equal(payload))
+	got, err := chainRead(context.Background(), p, res, pos, 0, equal(payload), nil)
 	if err != nil {
 		t.Fatalf("chainRead: unexpected error: %v", err)
 	}
@@ -185,7 +185,7 @@ func TestChainRead_EpochNeverAdvances_TimesOut(t *testing.T) {
 	}
 	done := make(chan readResult, 1)
 	go func() {
-		payload, err := chainRead(context.Background(), p, res, pos, 0, equal(payload))
+		payload, err := chainRead(context.Background(), p, res, pos, 0, equal(payload), nil)
 		done <- readResult{payload, err}
 	}()
 
@@ -223,7 +223,7 @@ func TestChainRead_FallbackWrongEpoch_Restarts(t *testing.T) {
 	res.bumpTo = 2
 	p := newPool(t)
 
-	got, err := chainRead(context.Background(), p, res, pos, 0, equal(payload))
+	got, err := chainRead(context.Background(), p, res, pos, 0, equal(payload), nil)
 	if err != nil {
 		t.Fatalf("chainRead: unexpected error: %v", err)
 	}
@@ -253,7 +253,7 @@ func TestChainRead_TailMismatch_FallsBackToMid(t *testing.T) {
 	res := chainOf(t, 1, head, mid, tail)
 	p := newPool(t)
 
-	got, err := chainRead(context.Background(), p, res, pos, 0, func(b []byte) bool { return bytes.Equal(b, good) })
+	got, err := chainRead(context.Background(), p, res, pos, 0, func(b []byte) bool { return bytes.Equal(b, good) }, nil)
 	if err != nil {
 		t.Fatalf("chainRead: %v", err)
 	}
@@ -280,7 +280,7 @@ func TestChainRead_AllMismatch_NamesEveryReplica(t *testing.T) {
 	res := chainOf(t, 1, head, mid, tail)
 	p := newPool(t)
 
-	_, err := chainRead(context.Background(), p, res, pos, 0, func([]byte) bool { return false })
+	_, err := chainRead(context.Background(), p, res, pos, 0, func([]byte) bool { return false }, nil)
 	if err == nil {
 		t.Fatal("chainRead accepted bytes that fail the check")
 	}
@@ -289,43 +289,5 @@ func TestChainRead_AllMismatch_NamesEveryReplica(t *testing.T) {
 		if !strings.Contains(err.Error(), ep+": bytes do not match the chunk's leaf hash") {
 			t.Errorf("error %q should name %s and the mismatch", err, ep)
 		}
-	}
-}
-
-// ReadReplica audits one copy: the read goes to that provider alone, whatever
-// position it is and whoever the tail is, and a copy that is missing or wrong
-// is that copy's failure — the other replicas are never asked.
-func TestChainRead_ReadReplica_ReadsThatCopyAlone(t *testing.T) {
-	clk := &seqClock{}
-	head, mid, tail := newFakeUnit(clk), newFakeUnit(clk), newFakeUnit(clk)
-	const pos = uint64(4)
-	good := []byte("the bytes that were written")
-	for _, u := range []*fakeUnit{head, mid, tail} {
-		u.store[pos] = append([]byte(nil), good...)
-	}
-	res := chainOf(t, 1, head, mid, tail)
-	check := func(b []byte) bool { return bytes.Equal(b, good) }
-
-	got, err := chainRead(context.Background(), newPoolOpts(t, Options{ReadReplica: 2}), res, pos, 0, check)
-	if err != nil || !bytes.Equal(got, good) {
-		t.Fatalf("chainRead from provider 2 = %q, %v; want the chunk", got, err)
-	}
-	if mid.count("Read") != 1 || len(head.methods()) != 0 || len(tail.methods()) != 0 {
-		t.Fatalf("reads: head %v, mid %v, tail %v; want provider 2 (mid) alone", head.methods(), mid.methods(), tail.methods())
-	}
-
-	mid.store[pos] = bytes.Repeat([]byte{0xFF}, len(good))
-	if _, err := chainRead(context.Background(), newPoolOpts(t, Options{ReadReplica: 2}), res, pos, 0, check); err == nil || !strings.Contains(err.Error(), "provider 2") {
-		t.Fatalf("a wrong copy at provider 2: err = %v, want its failure, not another replica's bytes", err)
-	}
-	delete(mid.store, pos)
-	if _, err := chainRead(context.Background(), newPoolOpts(t, Options{ReadReplica: 2}), res, pos, 0, check); err == nil || !strings.Contains(err.Error(), "EMPTY") {
-		t.Fatalf("a missing copy at provider 2: err = %v, want it named", err)
-	}
-	if len(head.methods()) != 0 || len(tail.methods()) != 0 {
-		t.Fatalf("a failed audit read fell back: head %v, tail %v", head.methods(), tail.methods())
-	}
-	if _, err := chainRead(context.Background(), newPoolOpts(t, Options{ReadReplica: 9}), res, pos, 0, check); err == nil || !strings.Contains(err.Error(), "holds no copy") {
-		t.Fatalf("a provider outside the chain: err = %v, want that it holds no copy", err)
 	}
 }

@@ -8,8 +8,10 @@ other command accepts. Downloads check each chunk against that hash, so a bad
 copy is skipped, never returned.
 
 Uploads are paid in USD by the account your key is registered in, at the
-0G account service. Downloads are free, or fast for a price per GiB, billed
-to the same account, with `download -hot`.
+0G account service. Downloads are read from hot nodes through a relayer,
+for a price per GiB billed to the file's account: a key reads its own
+account's files, and anyone reads the files an account publishes or shares
+([Share and publish](#share-and-publish)), billed to that account.
 
 ## Install
 
@@ -27,7 +29,7 @@ Download your platform's archive and `SHA256SUMS` from the
 `zg_kv`, the [KV instance](../0g-storage-kv/README.md).
 
 ```bash
-v=v0.3.1 p=linux-amd64
+v=v0.4.0 p=linux-amd64
 curl -fLO https://github.com/0gfoundation/0g-storage-v2-sdk/releases/download/$v/0g-storage-$v-$p.tar.gz
 curl -fLO https://github.com/0gfoundation/0g-storage-v2-sdk/releases/download/$v/SHA256SUMS
 grep "$p.tar.gz" SHA256SUMS | sha256sum -c      # macOS: | shasum -a 256 -c
@@ -40,7 +42,7 @@ quarantined: `xattr -d com.apple.quarantine client kvload` lets it run.
 Or build it from source, with Go 1.25 or newer:
 
 ```bash
-git clone --branch v0.3.1 https://github.com/0gfoundation/0g-storage-v2-sdk
+git clone --branch v0.4.0 https://github.com/0gfoundation/0g-storage-v2-sdk
 cd 0g-storage-v2-sdk/0g-storage-client
 go build -o client ./cmd/client
 ```
@@ -53,9 +55,9 @@ downloads, `relayclient` goes through the relayer, and `register` registers
 your storage key and writes its key file:
 
 ```bash
-go get github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-client/transfer@v0.3.1
-go get github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-client/relayclient@v0.3.1
-go get github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-client/register@v0.3.1
+go get github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-client/transfer@v0.4.0
+go get github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-client/relayclient@v0.4.0
+go get github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-client/register@v0.4.0
 ```
 
 ## Testnet
@@ -175,7 +177,8 @@ The account pays in USD. On the testnet, 0G funds the account: send your
 There is no self-serve top-up yet. It needs an email bound before it holds
 data (`email_required`), and a balance that covers the runway of what it
 would then hold (`runway`, [Costs](#costs)); with no funds left
-(`no_funds`), it takes nothing new. `balance` prints your key's standing,
+(`no_funds`), it takes nothing new and deletes nothing until it is topped
+up. `balance` prints your key's standing,
 signed with your key:
 
 ```bash
@@ -190,9 +193,9 @@ signed with your key:
   sponsor pays, and the key's, its principal's and the account's budgets,
   set at the account service. It is never the account's balance. With no cap or
   budget set, the line is `serving, not limited by a budget`.
-- **`stopped (<reason>)`**: it takes nothing new, for that reason, with
-  `, until <time>` (UTC) when the stop lifts by itself, as a budget's does
-  at its period's end. A stop for `no_funds` adds
+- **`stopped (<reason>)`**: it takes nothing new and deletes nothing, for
+  that reason, with `, until <time>` (UTC) when the stop lifts by itself, as
+  a budget's does at its period's end. A stop for `no_funds` adds
   `client: balance: top up at <console>`, `-console` or the testnet's, or,
   with `-layout` set and no `-console`,
   `client: balance: top up in the 0G account console`. The console is not
@@ -210,12 +213,12 @@ signed with your key:
 
 ```bash
 ./client upload -user-key user.key -file photo.jpg
-# client: upload: fileId=12 available: chunks=3 positions=[…] dataHash=<hash>
+# client: upload: fileId=12 available: chunks=3 dataHash=<hash>
 ```
 
 Keep the `dataHash`. The upload also writes `photo.jpg.manifest.json` (or the
-path in `-manifest`), which lists where each chunk was stored. You don't need
-it: `download -hash` finds the file by itself.
+path in `-manifest`), which holds the file's size, data hash and chunk
+hashes. You don't need it: `download -hash` finds the file by itself.
 
 Uploading content that is already stored in your key's account writes
 nothing and reports `dedup`. An interrupted upload resumes where it stopped when you
@@ -224,12 +227,14 @@ run the same command again.
 ## 4. Check a file
 
 ```bash
-./client file-status -hash <hash>
-./client file-status -file 12     # by fileId
+./client file-status -user-key user.key -hash <hash>
+./client file-status -user-key user.key -file 12     # by fileId
 ```
 
-By hash it lists the files holding an available copy. By id it also shows an
-upload that has not finished (`PENDING`).
+It answers your account's own files only: by hash, your file holding an
+available copy; by id, also an upload that has not finished (`PENDING`), and
+when the upload began and finished (`submittedAt`, `availableAt`, in UTC; `availableAt=-` while it is
+pending).
 
 `./client hash -file photo.jpg` prints a file's data hash without uploading
 it.
@@ -237,42 +242,57 @@ it.
 ## 5. Download
 
 ```bash
-./client download -hash <hash> -out photo.jpg
-./client download -manifest photo.jpg.manifest.json -out photo.jpg
+./client download -user-key user.key -hash <hash> -out photo.jpg
+./client download -user-key user.key -object <id> -out disk.img
+./client download -grant <grant> -hash <hash> -out photo.jpg            # a share link's grant
+./client download -owner <account id> -hash <hash> -out photo.jpg       # a public file
 ```
 
-`-out` appears only once the whole file is downloaded and checked.
+`-out` appears only once the whole file is downloaded and checked. A file
+is read by one of three readers:
 
-### Hot downloads
+- **a key** (`-user-key`): its own account's files, whichever of its keys
+  uploaded them;
+- **a grant** (`-grant`): the file or object it was shared for, until it
+  expires: the `grant=` that [`share`](#share-and-publish) prints, which a
+  share link carries as `?grant=`;
+- **neither**: a public file. `-owner`, the account a public link names as
+  `?owner=`, picks which account pays when several published the same
+  bytes.
 
-```bash
-./client download -hot -user-key user.key -hash <hash> -out photo.jpg
-./client download -hot -user-key user.key -object <id> -out disk.img
-```
+Without `-user-key` the download is anonymous: public files and grants
+only. Any other file is `not found, or not readable with this key or
+grant`.
 
-`-hot` reads from hot nodes, caches run by storage providers, through the
-relayer: fast, and billed to your key's account per GiB served, at the
-network's hot price ([Costs](#costs)). Your key signs a request for each
-file, an object's pieces included; the relayer answers a ticket for the
-hot node to read it from. If that node fails, the download moves to the
-next one and carries on from the byte it reached, trying at most three.
-The whole file is checked against its hash, as any download is.
+A download reads from hot nodes, caches run by storage providers, through
+the relayer: fast, and billed to the file's account per GiB served, at the
+network's hot price ([Costs](#costs)), whoever reads. Each file, an
+object's pieces included, takes a ticket the relayer answers for the hot
+node to read it from, asked with your key's signature or unsigned. If that
+node fails, the download moves to the next one and carries on from the
+byte it reached, trying at most three. The whole file is checked against
+its hash, as any download is. A first ticket answered `NO_HOT_NODE`, as
+from a restarted layout, is asked again: the download waits up to 3
+minutes for a live hot node. A node's `429`, a reader already running 8
+downloads on it, is waited out for its `Retry-After` on the same ticket,
+as long; `HOT_BUSY`, too many outside readers of the file's owner being
+admitted, or the owner not admissible just now, is retried.
 
 Each ticket reads at most its file's size times the layout's `[hot]
-ticket_reads` (2 on the testnet), over every stream on it; past that the
+ticket_reads` (2 on the testnet), over every download on it; past that the
 node refuses it `416 TICKET_EXHAUSTED`. The download then asks a new ticket
 for the same node when the spent one had brought bytes, which does not count
 among the three, and moves to the next node when not. A ticket counts toward
-your budgets and the paying account's balance at its cap from when it is
+the paying account's budgets and balance at its cap from when it is
 issued, so a budget that covers one read of the file but not two refuses
 it; the bill counts only the bytes served.
 
-A hot download is refused while your account takes nothing new
+A download is refused while your account takes nothing new
 (`402 ACCOUNT <reason>`, followed by a line saying what to do, as
-[below](#when-something-goes-wrong)), or when no hot node can serve it
-(`503 NO_HOT_NODE`). The download then stops and says so; it never
-falls back on its own. Run it again without `-hot` to read the file free
-through the relayer, at the free path's capped rate.
+[below](#when-something-goes-wrong)), when a file's owner cannot pay for a
+reader from outside its account (`402 OWNER_CANNOT_PAY`), or when no hot
+node can serve it (`503 NO_HOT_NODE`). The download then stops and says so: there is no other
+path to read the file by.
 
 ## 6. Delete a file
 
@@ -302,7 +322,7 @@ copies other people downloaded stay with them.
 ```bash
 ./client upload -user-key user.key -file disk.img
 # client: upload: object <id> stored: size=21474836480 pieces=5
-./client download -object <id> -out disk.img
+./client download -user-key user.key -object <id> -out disk.img
 ./client delete -user-key user.key -object <id>
 # client: delete: object 0x<id> deleted (5 pieces and its list); erasing 20486 chunks from the storage nodes
 ```
@@ -314,15 +334,18 @@ which names them. `-object` stores a smaller file the same way. Keep the
 and deleted; an object writes no manifest. An interrupted upload resumes when
 you run the same command again: the pieces already stored are not sent
 again. Each piece is billed as any file is, until the object is deleted.
-`delete -object` deletes every piece, then the list; one interrupted leaves
-the list, and running it again finishes it.
+`delete -object` reads the list from a hot node, billed as a download, so
+it needs what a download needs: a key with `read` off is refused
+`limit_read`, and nothing is deleted. Then it deletes every piece, then the
+list.
+One interrupted leaves the list, and running it again finishes it.
 
 ## 7. List files
 
 ```bash
 ./client list -user-key user.key -limit 2
-# client: list: fileId=14 dataHash=<hash> size=1024 availableAt=2026-11-07T08:00:00Z
-# client: list: fileId=12 dataHash=<hash> size=2048 availableAt=2026-11-06T09:30:00Z
+# client: list: fileId=14 dataHash=<hash> size=1024 availableAt=2026-11-07T08:00:00Z visibility=private
+# client: list: fileId=12 dataHash=<hash> size=2048 availableAt=2026-11-06T09:30:00Z visibility=public
 # client: list: more: -before 12
 ```
 
@@ -331,16 +354,77 @@ them, newest first, a page at a time (100 by default, `-limit` up to 1000);
 pass the `-before` it prints for the next page. The listing is private: the
 key proves itself, signing the relayer's request or binding the direct
 connection, and lists its own account's files only. Uploads still in
-progress and deleted files are not listed.
+progress and deleted files are not listed. Each line ends with the file's
+visibility: `visibility=private`, `visibility=public`, or
+`visibility=object`, public as an object, its pieces too.
+
+## Share and publish
+
+Your account's files are private. Two ways let others read one, both
+billed to your account for every download, whoever reads:
+
+```bash
+./client share -user-key user.key -hash <hash>                 # -expires 1h; 24h by default, at most 168h
+# grant=<grant>
+# link=https://galileo-storage-v2-relayer.0g.ai/v1/files/<hash>?grant=<grant>
+# expiresAt=2026-12-18T10:00:00Z
+./client end-links -user-key user.key -hash <hash>
+# client: end-links: 0x<hash>: links signed at or before 2026-12-17T10:05:00Z no longer open it (file 12)
+
+./client publish -user-key user.key -hash <hash>
+# client: publish: 0x<hash> is public (file 12, account <account id>)
+# link=https://galileo-storage-v2-relayer.0g.ai/v1/files/<hash>?owner=<account id>
+./client publish -user-key user.key -object -hash <id>
+./client unpublish -user-key user.key -hash <hash>
+# client: unpublish: 0x<hash> is private (file 12)
+./client upload -user-key user.key -file photo.jpg -public
+```
+
+- **`share`** signs a read grant with your key, on your machine, and prints
+  it and its link: whoever holds either downloads that one file
+  (`download -grant`, or the link in a browser) until it expires. With
+  `-object` it shares an object, its pieces too. Share an object only if
+  you built it: an app sharing what its users uploaded uses `share`, never
+  `share -object`, since a crafted piece list's last piece can name, and
+  bill your account for, any one of its files. A link is a bearer: keep it
+  as you would the file.
+- **`end-links`** ends every link of the file signed so far, by any key of
+  the account. Tickets already handed out serve until they expire, within
+  an hour. Through a relayer the cutoff is your clock's: if it is behind
+  the deployment's, `client: end-links: warning: …` says by how much, and
+  links signed in that gap still open the file.
+- **`publish`** makes the file downloadable by anyone, with any key or
+  none, by its hash (`download -owner`, or the link); through a relayer it
+  prints the link, which names your account as the one that pays. `-object`
+  publishes an object, its pieces too. `unpublish` makes it private again:
+  no new reader gets a ticket. `upload -public` publishes what it stored;
+  a publish that fails leaves the file stored and private (`… is stored and
+  private: publish: …`), and the same upload run again publishes it.
+- A link opened in a browser redirects to a hot node, and the bytes it
+  gets are unverified; `client download` checks every byte.
+
+Publishing, sharing and ending links need your key's `read` and `publish`
+flags (`storage.publish`): turning `publish` off is the only thing that
+keeps a key from spending the account's money on outside readers. The
+account pays for them with no cap, in no member's budget; they show in its
+usage as one line whose member is the account's own id. Only the account
+budget, its funds or making the file private stop scripted downloads, and
+reaching the budget stops the account's own downloads and uploads too: set
+an account budget, publish what outsiders may hammer from an account of its
+own, and keep private what they should not download. The budget and free
+balance must cover the caps of 2 hours of outside tickets, twice the file's
+size each, or readers are refused `OWNER_CANNOT_PAY` early: a 1 GiB file
+opened by 1,000 viewers an hour holds about 4 TiB of caps.
 
 ## Through a relayer
 
-On the testnet, `upload`, `download -hash`, `download -object`, `delete`,
-`list` and `balance` go through the testnet's relayer by default, over HTTPS:
-`https://galileo-storage-v2-relayer.0g.ai`. `-relayer <url>` names another;
-`-relayer ""` takes the direct path. With `-layout` given at all, even the
-testnet's, a verb goes direct unless `-relayer` names a relayer, and
-`download -manifest` always reads the manifest's positions directly.
+On the testnet, `upload`, `download`, `delete`, `list`, `balance`,
+`share`, `publish`, `unpublish` and `end-links` go through the testnet's
+relayer by default, over HTTPS: `https://galileo-storage-v2-relayer.0g.ai`.
+`-relayer <url>` names another; `-relayer ""` takes the direct path, which
+`download` and `delete -object` have not, as they read through a relayer,
+nor `share`, whose link names one. A direct `publish` prints no link. With `-layout` given at all, even the
+testnet's, any other verb goes direct unless `-relayer` names a relayer.
 
 ```bash
 ./client upload -user-key user.key -file photo.jpg                  # through the testnet's relayer
@@ -375,8 +459,12 @@ runway, 7 days on the testnet, of everything it would then hold.
 
 ## Good to know
 
-- **Files are public.** Anyone can download a file by its hash or id. Encrypt
-  before uploading if that matters.
+- **Files are private to their account.** Only its keys download them,
+  unless it publishes or shares them, and the storage nodes serve a read
+  only on a ticket the layout mints. Storage
+  providers and hot node operators hold the bytes in plaintext, and a hot
+  provider sees every file that is downloaded: encrypt before uploading what
+  they must not see.
 - **Largest file:** 10 GiB by default; `upload` stores anything bigger than
   4 GiB as an object ([above](#objects-bigger-than-one-file)), up to 40 TiB.
 - **Speed:** an upload sends every chunk to all R nodes from your machine, so
@@ -406,7 +494,7 @@ standing.
 | `account_budget`, `principal_budget`, `key_budget` | That budget is spent, until the time the line names if it resets. At the account service, an owner or billing manager raises `account_budget` or `principal_budget`; the key's own principal, an owner or admin raises `key_budget`. |
 | `sponsor_ending` | The sponsorship paying for the account is handing back, and funding the account lifts nothing until it ends: an owner or billing manager leaves it at the account service (`POST /v1/sponsorships/{id}/leave`). |
 | `sponsor_cap` | The sponsor's cap for the account is spent, until the time the line names. |
-| `limit_<name>` | The flag `<name>` (`upload`, `delete`, `hot` or `kv`) is off for the account, the principal or the key: an owner or admin turns it on at the account service. |
+| `limit_<name>` | The flag `<name>` (`upload`, `delete`, `hot`, `kv` or `read`) is off for the account, the principal or the key: an owner or admin turns it on at the account service. |
 | `closed` | The account is closed: it stores and serves nothing new. |
 | `pay_conflict` | Pay has not linked the paying account: its data is kept, and nothing new is admitted until Pay settles it. |
 | `key_unknown`, `key_not_storage` | The account service does not know this key as a storage key: register one with `client register`. |
@@ -425,9 +513,14 @@ Other messages:
 | `a user key is required` | Pass `-user-key <file>` or set `CLIENT_USER_KEY`. |
 | `has mode 0644 … chmod 600` | The key file is readable by others: `chmod 600 user.key`. |
 | `no file with this hash` (from `delete`) | The key's account has no file with that hash, or deleted it long enough ago that the record is gone. Check `-hash` and `-user-key`. |
-| `no hot download … 402 ACCOUNT …` (from `download -hot`) | Your account takes nothing new; the next line says why and what to do, [above](#when-something-goes-wrong). Or download without `-hot`, free. |
-| `no hot download … NO_HOT_NODE`, or `hot nodes tried: 3` | No hot node can serve the file now. Run it again later, or without `-hot`, free. |
-| `416 TICKET_EXHAUSTED` (from `download -hot`) | The hot download's ticket has read all the bytes it allows. The client renews it for the same node itself, so a download only fails on it when a node refuses a fresh ticket so, in `hot nodes tried: 3`: run it again. |
+| `not found, or not readable with this key or grant: pass -user-key with a key of the account that uploaded it, or -grant with a grant shared for it` (from `download`) | No file with that hash that your key's account holds, that the grant was shared for, or that is public. Check `-hash`, `-user-key` and `-grant`. |
+| `OWNER_CANNOT_PAY`, then `the file's owner cannot pay for downloads now (its funds, a budget, its storage.hot or its standing): only the owner can change that` (from `download`) | You read from outside the file's account, and its owner is stopped. Try later, or ask the owner. |
+| `READ_GRANT_INVALID` or `READ_GRANT_EXPIRED`, then `the -grant does not open this file: check it was shared for this -hash or -object and has not expired` (from `download`) | Ask for a new link. |
+| `HOT_BUSY` (from `download`) | Too many outside readers of the file's owner were being admitted, or the owner could not be admitted just then; the client retried it for a minute. Run it again. |
+| `no hot download … 402 ACCOUNT …` (from `download`) | Your account takes nothing new; the next line says why and what to do, [above](#when-something-goes-wrong). |
+| `no hot download … NO_HOT_NODE`, or `hot nodes tried: 3` | No hot node can serve the file now. Run it again later. |
+| `501 Unimplemented` (from `download`) | The deployment runs no hot storage, so it serves no downloads. |
+| `416 TICKET_EXHAUSTED` (from `download`) | The hot download's ticket has read all the bytes it allows. The client renews it for the same node itself, so a download only fails on it when a node refuses a fresh ticket so, in `hot nodes tried: 3`: run it again. |
 | `piece N of M … is not stored` (from `download -object`) | The object's upload has not finished, or its delete has begun. Run the upload again to finish it. |
 | `the relayer names another signing domain` | `-chain-id` or `-payouts` is not the chain or StoragePayouts of the deployment the relayer serves; the message names both. Nothing was signed: set them to that deployment's. |
 | `relayclient: 401 AUTHORIZATION_…` | The relayer or the layout refused your signature: your clock is more than 15 minutes off, or the relayer and the layout disagree on the signing domain, which its operator must fix. |
@@ -437,14 +530,17 @@ Other messages:
 
 | Flag | Commands | |
 |---|---|---|
-| `-layout <address>` | upload, download, hash, file-status, delete, list, balance | the layout service, for a deployment other than the testnet: `host`, `host:port`, `https://host` or `https://host:port`, the port 443 when absent |
-| `-service-address <0x…>` | upload, download, hash, file-status, delete, list, balance | the layout service's on-chain identity, `StoragePayouts.layoutServiceSigner()`, for a deployment other than the testnet |
-| `-insecure-transport` | upload, download, hash, file-status, delete, list, balance | plaintext, no identity check: local development only |
+| `-layout <address>` | upload, hash, file-status, delete, list, balance | the layout service, for a deployment other than the testnet: `host`, `host:port`, `https://host` or `https://host:port`, the port 443 when absent |
+| `-service-address <0x…>` | upload, hash, file-status, delete, list, balance | the layout service's on-chain identity, `StoragePayouts.layoutServiceSigner()`, for a deployment other than the testnet |
+| `-insecure-transport` | upload, hash, file-status, delete, list, balance | plaintext, no identity check: local development only |
 | `-object` | upload | store the file as an object, whatever its size ([above](#objects-bigger-than-one-file)) |
+| `-public` | upload | publish what it stored ([above](#share-and-publish)) |
+| `-grant <grant>`, `-owner <account id>` | download | read with a share link's grant, or a public file named by its account ([above](#5-download)) |
+| `-object` | share, publish | share or publish the object with id `-hash`, its pieces too |
+| `-expires <duration>` | share | how long the grant lasts: 24h by default, at most 168h |
 | `-object <id>` | download, delete | the object to download or delete, in place of `-hash` |
-| `-hot`, `-user-key <path>` | download | read from hot nodes, billed per GiB to the key's account ([above](#hot-downloads)) |
-| `-relayer <url>` | upload, download -hash, download -object, delete, list, balance | go through a relayer ([above](#through-a-relayer)): the testnet's by default while `-layout` is unset; empty is the direct path |
-| `-chain-id <id>`, `-payouts <0x…>` | upload, download, delete, list, balance | the chain id and StoragePayouts relayed requests are signed under, for a deployment other than the testnet |
+| `-relayer <url>` | upload, download, delete, list, balance, share, publish, unpublish, end-links | go through a relayer ([above](#through-a-relayer)): the testnet's by default; empty is the direct path, which `download`, `delete -object` and `share` have not |
+| `-chain-id <id>`, `-payouts <0x…>` | upload, download, delete, list, balance, share, publish, unpublish, end-links | the chain id and StoragePayouts relayed requests are signed under, for a deployment other than the testnet |
 | `-console <url>` | balance | the console a stop for `no_funds` names to top up at: the testnet's by default while `-layout` is unset |
 | `-email <address>`, `-wallet-key <path>`, `-mgmt-key <path>` | register | how to sign in, one of the three ([above](#1-register-a-key)); `CLIENT_MGMT_KEY` stands in for `-mgmt-key` |
 | `-account <id>`, `-principal <id>` | register | the account and principal the key is registered in: your personal account and own principal by default; both required with `-mgmt-key` |
@@ -455,9 +551,8 @@ Other messages:
 | `-account-service <url>` | register, bind-email, unbind-email | the 0G account service: `https://host[:port]`, or `http://` for a loopback host; the testnet's by default |
 | `-console <url>` | register, bind-email, unbind-email | the 0G account console, whose host a wallet sign-in names; the testnet's by default |
 | `-chain-id <id>` | register, bind-email, unbind-email | the chain id a wallet sign-in names; the testnet's by default |
-| `-rpc-timeout <duration>` | upload, download | deadline of each chunk transfer |
-| `-min-transfer-rate <B/s>` | upload, download | the slowest link a chunk is given time for |
-| `-unreachable-cooldown <duration>` | download | how long a node a chunk read could not reach is asked after the other copies (default 30s; negative: never) |
+| `-rpc-timeout <duration>` | upload | deadline of each chunk transfer |
+| `-min-transfer-rate <B/s>` | upload | the slowest link a chunk is given time for |
 
 `./client <command> -h` lists every flag of a command.
 
@@ -468,8 +563,8 @@ The CLI is built on three packages a Go app can use as well:
 [TS SDK](../0g-storage-v2-ts-sdk/README.md).
 
 - `register` makes and registers a storage key, as `client register` does.
-- `relayclient` goes through a relayer: upload, download free or hot, list,
-  standing and delete.
+- `relayclient` goes through a relayer: upload, hot download, list,
+  standing, delete, share and publish.
 - `transfer` takes the direct path, to the layout service and the storage
   nodes, and holds the types both answer.
 
@@ -585,7 +680,7 @@ The domain is the app's own. Before its first signed call the client reads the
 relayer's `/v1/info`, and refuses one naming another domain with
 `relayclient.ErrDomainMismatch`, before anything is signed. A zero
 `relayclient.Options` takes every default. A nil key makes a client of the
-open calls alone: `Download`, `Open`, `Info` and `Prices`.
+open calls alone: `Info` and `Prices`.
 
 ```go
 	rc, err := relayclient.New(must("ZG_RELAYER"), key, relayauth.Domain{
@@ -606,12 +701,6 @@ open calls alone: `Download`, `Open`, `Info` and `Prices`.
 		log.Fatal(err)
 	}
 	fmt.Printf("uploaded file %d, data hash %s\n", fileID, m.DataHash)
-
-	var got bytes.Buffer
-	if err := rc.Download(ctx, dataHash, &got); err != nil {
-		fatal("download", err)
-	}
-	fmt.Printf("downloaded %d bytes\n", got.Len())
 
 	for before := uint64(0); ; {
 		page, err := rc.ListFiles(ctx, 100, before)
@@ -640,32 +729,50 @@ open calls alone: `Download`, `Open`, `Info` and `Prices`.
 | Call | Signed with the key | What it does |
 |---|---|---|
 | `UploadFile(ctx, r, size)` | yes | Uploads; answers the file id and a `transfer.Manifest` whose `DataHash` is hex. Content the account holds already is a dedup. Run again, it resumes. |
-| `Download(ctx, dataHash, w)` | no | The free download: rate-capped, resumed when cut, checked against the data hash. |
-| `Open(ctx, dataHash)` | no | A `transfer.File`, for its size and byte ranges. |
-| `Hot()` | yes | A `transfer.FileReader` over hot nodes, billed per GiB ([below](#hot-downloads-from-go)). |
+| `Hot()` | with a key | A `transfer.FileReader` over hot nodes, billed per GiB ([below](#hot-downloads-from-go)); a client without a key reads anonymously. |
+| `HotWith(relayclient.Access{Grant, Owner})` | with a key | `Hot()` with a read grant or an owner sent on every ticket ask. |
 | `ListFiles(ctx, limit, before)` | yes | The account's available files, newest first; pass `Next` back until it is 0. |
 | `Standing(ctx)` | yes | `serve` or `stop` with a `Reason` and `ResetsAt`, and `AllowanceMicros`, what the budgets and a sponsor's cap leave (nil when none is set), never the balance; `Payer`, the paying account's live balance, daily cost and runway, for an owner of an account that pays for itself alone (nil for anyone else). |
 | `Delete(ctx, dataHash)` | yes | Deletes the account's file; a missing one wraps `transfer.ErrNoSuchFile`. |
+| `SetPublic(ctx, dataHash, public)` | yes | Publishes the account's file, or makes it private; answers a `Published`, its visibility and, while public, its `Link`, `?owner=` the account. |
+| `PublishObject(ctx, objectID)` | yes | Publishes an object, its pieces too; answers as `SetPublic`. |
+| `EndLinks(ctx, dataHash)` | yes | Ends every link of the file signed so far; answers the cutoff. A clock behind the deployment's is warned of through `Options.Warn`. |
+| `Share(ctx, dataHash, expiresIn)` | yes, locally | Signs a read grant and answers a `Link`: `Grant`, `URL` (`?grant=`), `ExpiresAt`. `expiresIn` 0 is `Options.ShareExpiry` (24 hours by default); past 7 days it is `relayclient.ErrShareExpiry`, nothing signed. |
+| `ShareObject(ctx, objectID, expiresIn)` | yes, locally | `Share` for an object, its pieces too: only for objects you built. |
 | `Prices(ctx)` | no | The prices in effect, a `transfer.Prices`: storage per TiB-hour per copy, the copies, and hot downloads per GiB ([Costs](#costs)). |
 
-`*relayclient.Client` is a `transfer.Files`, so `transfer.UploadObject`,
-`DownloadObject` and `DeleteObject` store objects bigger than one file
-through it. Calls wait out a busy relayer, a `429` or a `503`, for
-`Options.Wait`, a minute by default.
+`*relayclient.Client` is a `transfer.Files`, so `transfer.UploadObject` and
+`DeleteObject` store and delete objects bigger than one file through it, and
+`Hot()` is the `transfer.FileReader` that `DownloadObject` reads an object's
+list and pieces through, and `DeleteObject` its list. Calls wait out a busy
+relayer, a `429` or a `503`, for `Options.Wait`, a minute by default.
 
 ### Hot downloads from Go
 
 `Hot().Open` asks the relayer for a ticket, signed with the key, and reads
-from the hot node it names, billed per GiB to the key's account. A node that
-fails is left for the next, at most `Options.HotProviders` (3). A ticket
+from the hot node it names, billed per GiB to the key's account, or to the
+owner of another account's public file. A client made without a key asks
+anonymously, for public files and links only. `HotWith` sends a read grant
+or an owner (`?owner=` of a public link) with each ask, and an object's
+pieces are asked for with its list. A node that fails is left for the next,
+at most `Options.HotProviders` (3) failures. A node that gives no answer and
+is named again, as the layout does for a reader from outside the file's
+account, is waited out uncounted, and a node's `429` is waited out on the
+same ticket, each for `Options.HotWait` (3 minutes); so is a first ticket
+answered `NO_HOT_NODE`, as from a restarted layout. A ticket
 reads at most its file's size times the layout's `[hot] ticket_reads`, over
-every stream on it, re-reads of the opened file included: a ticket spent
+every download on it, re-reads of the opened file included: a ticket spent
 (`416 TICKET_EXHAUSTED`) after it brought bytes is renewed for the same node,
 not counted as failing, and a fresh one refused so leaves the node. A ticket
-counts toward the budgets at its cap from when it is issued. A hot read never
-falls back on the free path: a refused ticket (the account's standing, or
-no hot node) or every node failing is `relayclient.ErrHotUnavailable`, and
-`Download` still serves the file free.
+counts toward the budgets at its cap from when it is issued. A hot read is
+the only download: a refused ticket (the account's standing, or no hot node)
+or every node failing is `relayclient.ErrHotUnavailable`, which a later run
+may get past, and a deployment that runs no hot storage, which serves no
+downloads, is `relayclient.ErrNoDownloads`. An owner who cannot pay for
+a reader from outside its account is `relayclient.ErrOwnerCannotPay`, and a
+file the key, grant or owner may not read is `transfer.ErrNoSuchFile`. A `ReadRange` of the whole
+file is checked against its data hash; one of part of it trusts the hot
+node, which checked each chunk when it filled its cache.
 
 ```go
 	f, err := rc.Hot().Open(ctx, dataHash)
@@ -677,7 +784,7 @@ no hot node) or every node failing is `relayclient.ErrHotUnavailable`, and
 		}
 	}
 	if errors.Is(err, relayclient.ErrHotUnavailable) {
-		report("hot download", err) // Download still serves it free
+		report("hot download", err) // a later run may read it
 	} else if err != nil {
 		fatal("hot download", err)
 	}
@@ -794,4 +901,5 @@ func direct(ctx context.Context, key *ecdsa.PrivateKey, f *os.File, size int64) 
 ```
 
 `transfer.ListFiles`, `GetStanding` and `DeleteFile` take the same
-connection and user; `transfer.DownloadByHash` needs no key.
+connection and user. There is no direct download: every read, and an
+object delete's read of its list, goes through a relayer's `Hot()`.

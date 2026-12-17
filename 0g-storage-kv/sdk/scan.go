@@ -56,8 +56,8 @@ type Iterator struct {
 func (c *Client) Scan(ctx context.Context, stream [16]byte, o ScanOptions) *Iterator {
 	it := &Iterator{ctx: ctx, c: c, stream: stream, o: o, at: o.At}
 	if o.Fresh {
-		r, err := c.c.Begin(ctx, &kvinstancev1.BeginRequest{Fresh: true})
-		if err != nil {
+		r := new(kvinstancev1.BeginResponse)
+		if err := c.unary(ctx, kvinstancev1.Instance_Begin_FullMethodName, &kvinstancev1.BeginRequest{Fresh: true}, r); err != nil {
 			it.err, it.done = err, true
 			return it
 		}
@@ -107,9 +107,10 @@ func (it *Iterator) fetch() error {
 	if limit <= 0 || limit > kvlimits.MaxScanLimit {
 		limit = kvlimits.MaxScanLimit
 	}
-	resp, err := it.c.c.Scan(it.ctx, &kvinstancev1.ScanRequest{Stream: it.stream[:], From: it.o.From, To: it.o.To,
-		Prefix: it.o.Prefix, Limit: uint32(limit), Reverse: it.o.Reverse, At: it.at, Cursor: it.cursor})
-	if err != nil {
+	resp := new(kvinstancev1.ScanResponse)
+	req := &kvinstancev1.ScanRequest{Stream: it.stream[:], From: it.o.From, To: it.o.To,
+		Prefix: it.o.Prefix, Limit: uint32(limit), Reverse: it.o.Reverse, At: it.at, Cursor: it.cursor}
+	if err := it.c.unary(it.ctx, kvinstancev1.Instance_Scan_FullMethodName, req, resp); err != nil {
 		return err
 	}
 	it.at, it.cursor, it.done = resp.At, resp.Cursor, len(resp.Cursor) == 0

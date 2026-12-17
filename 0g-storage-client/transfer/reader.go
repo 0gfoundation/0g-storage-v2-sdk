@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"math/rand/v2"
-	"slices"
 	"strings"
 	"time"
 
@@ -28,6 +27,19 @@ type ErrMissingChunk struct {
 
 func (e ErrMissingChunk) Error() string {
 	return fmt.Sprintf("transfer: chunk at pos %d missing: commit point (tail %s) holds no data (%s)", e.Pos, e.Tail, e.State)
+}
+
+// ErrReadRefused is a fill's Read of the chunk at Pos refused by the replica
+// at Endpoint for Reason, a defect no re-ticket, replica or copy answers
+// (readDefect): the read fails at once.
+type ErrReadRefused struct {
+	Pos      uint64
+	Endpoint string
+	Reason   storagev1.RefusalReason
+}
+
+func (e ErrReadRefused) Error() string {
+	return fmt.Sprintf("transfer: chunk at pos %d on %s: read refused (%s): a defect, not a copy's failure", e.Pos, e.Endpoint, e.Reason)
 }
 
 // leafMismatch is the outcome recorded for a replica whose DATA failed the
@@ -99,8 +111,7 @@ var errReadWrongEpochRestart = errors.New("transfer: wrong epoch, restart read")
 // (head→tail) replica set. Any replica's bytes passing verify are as good as
 // the tail's, so the read starts at placement.FirstReplica(pos), which spreads
 // a file's reads over the chain, then asks the others in random order (see
-// readVerified); with p.opts.ReadReplica set it reads that provider's copy
-// alone (see readPinned). A stale epoch from a replica makes the client wait
+// readVerified). A stale epoch from a replica makes the client wait
 // for the control plane to publish the new layout — polling the resolver up
 // to p.opts.EpochWaitTimeout (see awaitEpochChange) — and restart the whole
 // read against the advanced epoch, mirroring chainWrite's handling of a stale
@@ -116,7 +127,7 @@ var errReadWrongEpochRestart = errors.New("transfer: wrong epoch, restart read")
 // writeReplica waits out a replica: a briefly saturated chain does not fail a
 // download. Each Read is given time for n bytes, the chunk's length (see
 // rpcTimeout).
-func chainRead(ctx context.Context, p *fileOp, res Resolver, pos uint64, n int64, verify func([]byte) bool) ([]byte, error) {
+func chainRead(ctx context.Context, p *fileOp, res Resolver, pos uint64, n int64, verify func([]byte) bool, tk *copyTickets) ([]byte, error) {
 	until := retryUntil(p.opts)
 	pause := p.opts.RetryBackoff
 	for retries := 0; ; {
@@ -128,7 +139,7 @@ func chainRead(ctx context.Context, p *fileOp, res Resolver, pos uint64, n int64
 			return nil, fmt.Errorf("transfer: resolve pos %d: no replicas", pos)
 		}
 
-		payload, err := readChainOnce(ctx, p, epoch, replicas, pos, n, verify)
+		payload, err := readVerified(ctx, p, epoch, replicas, pos, n, verify, tk)
 		switch {
 		case err == nil:
 			return payload, nil
@@ -154,16 +165,6 @@ func chainRead(ctx context.Context, p *fileOp, res Resolver, pos uint64, n int64
 	}
 }
 
-// readChainOnce performs a single read attempt (no epoch-refresh retry)
-// against an already-resolved chain. It returns errReadWrongEpochRestart
-// (wrapped) when a replica's stale epoch restarts the read.
-func readChainOnce(ctx context.Context, p *fileOp, epoch uint64, replicas []layout.NodeRef, pos uint64, n int64, verify func([]byte) bool) ([]byte, error) {
-	if id := p.opts.ReadReplica; id != 0 {
-		return readPinned(ctx, p, epoch, replicas, pos, n, verify, id)
-	}
-	return readVerified(ctx, p, epoch, replicas, pos, n, verify)
-}
-
 // turn is a replica's turn in a read: its index in the chain, and which of
 // its tries it is.
 type turn struct{ replica, try int }
@@ -178,7 +179,8 @@ func firstTurns(order []int) []turn {
 }
 
 // readVerified reads pos from the first replica that serves bytes passing
-// verify: placement.FirstReplica(pos), then the others in random order, so the reads a
+// verify, each Read carrying the ticket of tk covering pos (none when tk is
+// nil): placement.FirstReplica(pos), then the others in random order, so the reads a
 // busy or failed replica turns away spread over the chain rather than all
 // landing on the tail; a node the Client's reads could not reach lately is
 // asked last (reachableFirst). verify checks a payload against what the chunk
@@ -196,7 +198,15 @@ func firstTurns(order []int) []turn {
 // only when no other replica serves it. With none serving it, the error is
 // ErrMissingChunk if the tail holds no data, else one naming each replica
 // tried.
-func readVerified(ctx context.Context, p *fileOp, epoch uint64, replicas []layout.NodeRef, pos uint64, n int64, verify func([]byte) bool) ([]byte, error) {
+//
+// A replica refusing the ticket READ_TICKET_EXPIRED or READ_TICKET_INVALID
+// re-tickets the copy (tk.ticketFor with the refused token) and is asked
+// again with the fresh token, once per read; a refusal of a token such a
+// re-ticket answered is that replica's failure, and the read walks on (spec
+// §9.2), so a node with a wrong view of the layout's signer costs a copy one
+// GetReadTickets, not one per chunk. Any other ticket refusal is a defect,
+// ErrReadRefused, and fails the read at once.
+func readVerified(ctx context.Context, p *fileOp, epoch uint64, replicas []layout.NodeRef, pos uint64, n int64, verify func([]byte) bool, tk *copyTickets) ([]byte, error) {
 	last := len(replicas) - 1
 	start := placement.FirstReplica(pos, len(replicas))
 	order := []int{start}
@@ -209,16 +219,30 @@ func readVerified(ctx context.Context, p *fileOp, epoch uint64, replicas []layou
 	order = p.reachableFirst(replicas, order)
 	// The replica asked first, the only one whose stale epoch waits.
 	first := order[0]
+	ticket, err := tk.ticketFor(ctx, pos, tk.now(), nil)
+	if err != nil {
+		return nil, err
+	}
 
 	var tried []replicaAttempt
 	var lost error
-	ahead := false
+	ahead, reticketed := false, false
 	for turns := firstTurns(order); len(turns) > 0; {
 		t := turns[0]
 		turns = turns[1:]
 		node := replicas[t.replica]
-		payload, state, err := readAttempt(ctx, p, epoch, node, pos, n)
+		payload, state, err := readAttempt(ctx, p, epoch, node, pos, n, ticket)
 		switch {
+		case tk != nil && readDefect(err) != storagev1.RefusalReason_REFUSAL_REASON_UNSPECIFIED:
+			return nil, ErrReadRefused{Pos: pos, Endpoint: node.Endpoint, Reason: readDefect(err)}
+		case tk != nil && isStaleReadTicket(err) && !reticketed && !tk.renewedOnRefusal(ticket):
+			// Re-ticket the copy once and ask the same replica again.
+			fresh, terr := tk.ticketFor(ctx, pos, tk.now(), ticket)
+			if terr != nil {
+				return nil, terr
+			}
+			ticket, reticketed = fresh, true
+			turns = append([]turn{t}, turns...)
 		case errors.Is(err, errReadWrongEpochRestart) && t.replica != first:
 			return nil, err
 		case errors.Is(err, errReadWrongEpochRestart):
@@ -247,42 +271,20 @@ func readVerified(ctx context.Context, p *fileOp, epoch uint64, replicas []layou
 	return nil, &replicasExhausted{pos: pos, tried: tried}
 }
 
-// readPinned reads pos from provider id's copy alone (Options.ReadReplica).
-// Anything but DATA passing verify is that copy's failure; no other replica
-// is asked. A stale epoch still restarts the read, as chainRead's other paths
-// do, and a busy copy is waited for as chainRead waits for busy replicas.
-func readPinned(ctx context.Context, p *fileOp, epoch uint64, replicas []layout.NodeRef, pos uint64, n int64, verify func([]byte) bool, id uint64) ([]byte, error) {
-	i := slices.IndexFunc(replicas, func(node layout.NodeRef) bool { return node.ProviderID == id })
-	if i < 0 {
-		return nil, fmt.Errorf("transfer: pos %d: provider %d holds no copy", pos, id)
-	}
-	payload, state, err := readOneReplica(ctx, p, epoch, replicas[i], pos, n)
-	switch {
-	case err != nil:
-		return nil, err
-	case state != storagev1.EntryState_ENTRY_STATE_DATA:
-		return nil, fmt.Errorf("transfer: pos %d on provider %d (%s): %s", pos, id, replicas[i].Endpoint, state)
-	case !verify(payload):
-		return nil, fmt.Errorf("transfer: pos %d on provider %d (%s): %s", pos, id, replicas[i].Endpoint, leafMismatch)
-	}
-	return payload, nil
-}
-
 // readOneReplica reads pos from a single replica, retrying a Read that failed
 // transiently (failedTransiently) up to p.opts.RetriesPerReplica times (same
 // budget and shape as writeReplica in writer.go): a read of that copy alone,
-// a pinned one's or an upload's probe of its reservation. Its results are
-// readAttempt's.
-func readOneReplica(ctx context.Context, p *fileOp, epoch uint64, node layout.NodeRef, pos uint64, n int64) ([]byte, storagev1.EntryState, error) {
-	payload, state, err := readAttempt(ctx, p, epoch, node, pos, n)
+// as an upload's probe of its reservation is. Its results are readAttempt's.
+func readOneReplica(ctx context.Context, p *fileOp, epoch uint64, node layout.NodeRef, pos uint64, n int64, ticket []byte) ([]byte, storagev1.EntryState, error) {
+	payload, state, err := readAttempt(ctx, p, epoch, node, pos, n, ticket)
 	for retries := 0; err != nil && failedTransiently(err) && retries < p.opts.RetriesPerReplica; retries++ {
-		payload, state, err = readAttempt(ctx, p, epoch, node, pos, n)
+		payload, state, err = readAttempt(ctx, p, epoch, node, pos, n, ticket)
 	}
 	return payload, state, err
 }
 
 // readAttempt is one Read of pos from a single replica, given time for n
-// bytes.
+// bytes, carrying ticket, the copy's read ticket covering pos (nil for none).
 //
 // Return contract:
 //   - state == ENTRY_STATE_DATA: payload is valid, err is nil.
@@ -294,14 +296,14 @@ func readOneReplica(ctx context.Context, p *fileOp, epoch uint64, node layout.No
 //   - any other non-nil err: the replica could not serve the read (no
 //     answer, a refusal or an error, failedTransiently or not), or the
 //     caller's context is done.
-func readAttempt(ctx context.Context, p *fileOp, epoch uint64, node layout.NodeRef, pos uint64, n int64) ([]byte, storagev1.EntryState, error) {
+func readAttempt(ctx context.Context, p *fileOp, epoch uint64, node layout.NodeRef, pos uint64, n int64, ticket []byte) ([]byte, storagev1.EntryState, error) {
 	cli, err := p.client(node)
 	if err != nil {
 		return nil, storagev1.EntryState_ENTRY_STATE_UNSPECIFIED, err
 	}
 	callCtx, cancel := context.WithTimeout(ctx, p.rpcTimeout(n))
 	defer cancel()
-	resp, err := cli.Read(callCtx, &storagev1.ReadRequest{Epoch: epoch, Position: pos})
+	resp, err := cli.Read(callCtx, &storagev1.ReadRequest{Epoch: epoch, Position: pos, Ticket: ticket})
 	if ctx.Err() == nil {
 		p.noteRead(node, err)
 	}

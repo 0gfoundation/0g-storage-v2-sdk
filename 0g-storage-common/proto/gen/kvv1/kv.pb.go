@@ -22,6 +22,80 @@ const (
 	_ = protoimpl.EnforceVersion(protoimpl.MaxVersion - 20)
 )
 
+// KeyLevel is a key's level at a guarded KV instance, by its flags and its
+// principal's role (kv-remote-access-design.md §5.1): READ < WRITE < MANAGE
+// < OWN, each including those below it; UNKNOWN and NONE are no level.
+type KeyLevel int32
+
+const (
+	KeyLevel_KEY_LEVEL_UNSPECIFIED KeyLevel = 0
+	// KEY_LEVEL_UNKNOWN: unknown, revoked, expired, not a storage key, of an
+	// inactive account or principal, or of another account.
+	KeyLevel_KEY_LEVEL_UNKNOWN KeyLevel = 1
+	// KEY_LEVEL_NONE: a live key of the account with storage.read or
+	// storage.kv off.
+	KeyLevel_KEY_LEVEL_NONE KeyLevel = 2
+	// KEY_LEVEL_READ: storage.read and storage.kv on. No key is answered READ
+	// while WRITE takes the same flags; it stays for the gate's table.
+	KeyLevel_KEY_LEVEL_READ KeyLevel = 3
+	// KEY_LEVEL_WRITE: storage.read and storage.kv on.
+	KeyLevel_KEY_LEVEL_WRITE KeyLevel = 4
+	// KEY_LEVEL_MANAGE: WRITE, and the principal is an admin or an owner of
+	// the account.
+	KeyLevel_KEY_LEVEL_MANAGE KeyLevel = 5
+	// KEY_LEVEL_OWN: WRITE, and the principal is an owner of the account.
+	KeyLevel_KEY_LEVEL_OWN KeyLevel = 6
+)
+
+// Enum value maps for KeyLevel.
+var (
+	KeyLevel_name = map[int32]string{
+		0: "KEY_LEVEL_UNSPECIFIED",
+		1: "KEY_LEVEL_UNKNOWN",
+		2: "KEY_LEVEL_NONE",
+		3: "KEY_LEVEL_READ",
+		4: "KEY_LEVEL_WRITE",
+		5: "KEY_LEVEL_MANAGE",
+		6: "KEY_LEVEL_OWN",
+	}
+	KeyLevel_value = map[string]int32{
+		"KEY_LEVEL_UNSPECIFIED": 0,
+		"KEY_LEVEL_UNKNOWN":     1,
+		"KEY_LEVEL_NONE":        2,
+		"KEY_LEVEL_READ":        3,
+		"KEY_LEVEL_WRITE":       4,
+		"KEY_LEVEL_MANAGE":      5,
+		"KEY_LEVEL_OWN":         6,
+	}
+)
+
+func (x KeyLevel) Enum() *KeyLevel {
+	p := new(KeyLevel)
+	*p = x
+	return p
+}
+
+func (x KeyLevel) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (KeyLevel) Descriptor() protoreflect.EnumDescriptor {
+	return file_kv_v1_kv_proto_enumTypes[0].Descriptor()
+}
+
+func (KeyLevel) Type() protoreflect.EnumType {
+	return &file_kv_v1_kv_proto_enumTypes[0]
+}
+
+func (x KeyLevel) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use KeyLevel.Descriptor instead.
+func (KeyLevel) EnumDescriptor() ([]byte, []int) {
+	return file_kv_v1_kv_proto_rawDescGZIP(), []int{0}
+}
+
 // StreamState is a stream's lifecycle: active until a holder of the owner
 // powers drops it, which first marks it dropping.
 type StreamState int32
@@ -62,11 +136,11 @@ func (x StreamState) String() string {
 }
 
 func (StreamState) Descriptor() protoreflect.EnumDescriptor {
-	return file_kv_v1_kv_proto_enumTypes[0].Descriptor()
+	return file_kv_v1_kv_proto_enumTypes[1].Descriptor()
 }
 
 func (StreamState) Type() protoreflect.EnumType {
-	return &file_kv_v1_kv_proto_enumTypes[0]
+	return &file_kv_v1_kv_proto_enumTypes[1]
 }
 
 func (x StreamState) Number() protoreflect.EnumNumber {
@@ -75,7 +149,7 @@ func (x StreamState) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use StreamState.Descriptor instead.
 func (StreamState) EnumDescriptor() ([]byte, []int) {
-	return file_kv_v1_kv_proto_rawDescGZIP(), []int{0}
+	return file_kv_v1_kv_proto_rawDescGZIP(), []int{1}
 }
 
 // Role is a stream member's role.
@@ -112,11 +186,11 @@ func (x Role) String() string {
 }
 
 func (Role) Descriptor() protoreflect.EnumDescriptor {
-	return file_kv_v1_kv_proto_enumTypes[1].Descriptor()
+	return file_kv_v1_kv_proto_enumTypes[2].Descriptor()
 }
 
 func (Role) Type() protoreflect.EnumType {
-	return &file_kv_v1_kv_proto_enumTypes[1]
+	return &file_kv_v1_kv_proto_enumTypes[2]
 }
 
 func (x Role) Number() protoreflect.EnumNumber {
@@ -125,7 +199,7 @@ func (x Role) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use Role.Descriptor instead.
 func (Role) EnumDescriptor() ([]byte, []int) {
-	return file_kv_v1_kv_proto_rawDescGZIP(), []int{1}
+	return file_kv_v1_kv_proto_rawDescGZIP(), []int{2}
 }
 
 // Outcome is how a Commit was decided.
@@ -180,11 +254,11 @@ func (x Outcome) String() string {
 }
 
 func (Outcome) Descriptor() protoreflect.EnumDescriptor {
-	return file_kv_v1_kv_proto_enumTypes[2].Descriptor()
+	return file_kv_v1_kv_proto_enumTypes[3].Descriptor()
 }
 
 func (Outcome) Type() protoreflect.EnumType {
-	return &file_kv_v1_kv_proto_enumTypes[2]
+	return &file_kv_v1_kv_proto_enumTypes[3]
 }
 
 func (x Outcome) Number() protoreflect.EnumNumber {
@@ -193,7 +267,7 @@ func (x Outcome) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use Outcome.Descriptor instead.
 func (Outcome) EnumDescriptor() ([]byte, []int) {
-	return file_kv_v1_kv_proto_rawDescGZIP(), []int{2}
+	return file_kv_v1_kv_proto_rawDescGZIP(), []int{3}
 }
 
 // EntryKind is what a commit-log entry decided.
@@ -232,11 +306,11 @@ func (x EntryKind) String() string {
 }
 
 func (EntryKind) Descriptor() protoreflect.EnumDescriptor {
-	return file_kv_v1_kv_proto_enumTypes[3].Descriptor()
+	return file_kv_v1_kv_proto_enumTypes[4].Descriptor()
 }
 
 func (EntryKind) Type() protoreflect.EnumType {
-	return &file_kv_v1_kv_proto_enumTypes[3]
+	return &file_kv_v1_kv_proto_enumTypes[4]
 }
 
 func (x EntryKind) Number() protoreflect.EnumNumber {
@@ -245,7 +319,137 @@ func (x EntryKind) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use EntryKind.Descriptor instead.
 func (EntryKind) EnumDescriptor() ([]byte, []int) {
-	return file_kv_v1_kv_proto_rawDescGZIP(), []int{3}
+	return file_kv_v1_kv_proto_rawDescGZIP(), []int{4}
+}
+
+// LookupKeyRequest asks about key in the account of caller.
+type LookupKeyRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Caller        string                 `protobuf:"bytes,1,opt,name=caller,proto3" json:"caller,omitempty"` // the asking key's address: a KV instance's
+	Key           string                 `protobuf:"bytes,2,opt,name=key,proto3" json:"key,omitempty"`       // the address asked about
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *LookupKeyRequest) Reset() {
+	*x = LookupKeyRequest{}
+	mi := &file_kv_v1_kv_proto_msgTypes[0]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *LookupKeyRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*LookupKeyRequest) ProtoMessage() {}
+
+func (x *LookupKeyRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_kv_v1_kv_proto_msgTypes[0]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use LookupKeyRequest.ProtoReflect.Descriptor instead.
+func (*LookupKeyRequest) Descriptor() ([]byte, []int) {
+	return file_kv_v1_kv_proto_rawDescGZIP(), []int{0}
+}
+
+func (x *LookupKeyRequest) GetCaller() string {
+	if x != nil {
+		return x.Caller
+	}
+	return ""
+}
+
+func (x *LookupKeyRequest) GetKey() string {
+	if x != nil {
+		return x.Key
+	}
+	return ""
+}
+
+// LookupKeyResponse is the layout's answer about a key.
+type LookupKeyResponse struct {
+	state          protoimpl.MessageState `protogen:"open.v1"`
+	Level          KeyLevel               `protobuf:"varint,1,opt,name=level,proto3,enum=kv.v1.KeyLevel" json:"level,omitempty"`
+	PrincipalId    string                 `protobuf:"bytes,2,opt,name=principal_id,json=principalId,proto3" json:"principal_id,omitempty"`          // set for NONE and above
+	ExpiresAt      int64                  `protobuf:"varint,3,opt,name=expires_at,json=expiresAt,proto3" json:"expires_at,omitempty"`               // the key's expiry, Unix seconds; 0 for none
+	ChainId        uint64                 `protobuf:"varint,4,opt,name=chain_id,json=chainId,proto3" json:"chain_id,omitempty"`                     // the signing domain (relayer-design.md §8.2),
+	StoragePayouts string                 `protobuf:"bytes,5,opt,name=storage_payouts,json=storagePayouts,proto3" json:"storage_payouts,omitempty"` // on every answer, UNKNOWN included
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
+}
+
+func (x *LookupKeyResponse) Reset() {
+	*x = LookupKeyResponse{}
+	mi := &file_kv_v1_kv_proto_msgTypes[1]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *LookupKeyResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*LookupKeyResponse) ProtoMessage() {}
+
+func (x *LookupKeyResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_kv_v1_kv_proto_msgTypes[1]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use LookupKeyResponse.ProtoReflect.Descriptor instead.
+func (*LookupKeyResponse) Descriptor() ([]byte, []int) {
+	return file_kv_v1_kv_proto_rawDescGZIP(), []int{1}
+}
+
+func (x *LookupKeyResponse) GetLevel() KeyLevel {
+	if x != nil {
+		return x.Level
+	}
+	return KeyLevel_KEY_LEVEL_UNSPECIFIED
+}
+
+func (x *LookupKeyResponse) GetPrincipalId() string {
+	if x != nil {
+		return x.PrincipalId
+	}
+	return ""
+}
+
+func (x *LookupKeyResponse) GetExpiresAt() int64 {
+	if x != nil {
+		return x.ExpiresAt
+	}
+	return 0
+}
+
+func (x *LookupKeyResponse) GetChainId() uint64 {
+	if x != nil {
+		return x.ChainId
+	}
+	return 0
+}
+
+func (x *LookupKeyResponse) GetStoragePayouts() string {
+	if x != nil {
+		return x.StoragePayouts
+	}
+	return ""
 }
 
 // CreateStreamRequest names a new stream of the caller's: its id is
@@ -261,7 +465,7 @@ type CreateStreamRequest struct {
 
 func (x *CreateStreamRequest) Reset() {
 	*x = CreateStreamRequest{}
-	mi := &file_kv_v1_kv_proto_msgTypes[0]
+	mi := &file_kv_v1_kv_proto_msgTypes[2]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -273,7 +477,7 @@ func (x *CreateStreamRequest) String() string {
 func (*CreateStreamRequest) ProtoMessage() {}
 
 func (x *CreateStreamRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_kv_v1_kv_proto_msgTypes[0]
+	mi := &file_kv_v1_kv_proto_msgTypes[2]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -286,7 +490,7 @@ func (x *CreateStreamRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CreateStreamRequest.ProtoReflect.Descriptor instead.
 func (*CreateStreamRequest) Descriptor() ([]byte, []int) {
-	return file_kv_v1_kv_proto_rawDescGZIP(), []int{0}
+	return file_kv_v1_kv_proto_rawDescGZIP(), []int{2}
 }
 
 func (x *CreateStreamRequest) GetCaller() string {
@@ -313,7 +517,7 @@ type GetStreamRequest struct {
 
 func (x *GetStreamRequest) Reset() {
 	*x = GetStreamRequest{}
-	mi := &file_kv_v1_kv_proto_msgTypes[1]
+	mi := &file_kv_v1_kv_proto_msgTypes[3]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -325,7 +529,7 @@ func (x *GetStreamRequest) String() string {
 func (*GetStreamRequest) ProtoMessage() {}
 
 func (x *GetStreamRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_kv_v1_kv_proto_msgTypes[1]
+	mi := &file_kv_v1_kv_proto_msgTypes[3]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -338,7 +542,7 @@ func (x *GetStreamRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetStreamRequest.ProtoReflect.Descriptor instead.
 func (*GetStreamRequest) Descriptor() ([]byte, []int) {
-	return file_kv_v1_kv_proto_rawDescGZIP(), []int{1}
+	return file_kv_v1_kv_proto_rawDescGZIP(), []int{3}
 }
 
 func (x *GetStreamRequest) GetStream() []byte {
@@ -361,7 +565,7 @@ type MemberRequest struct {
 
 func (x *MemberRequest) Reset() {
 	*x = MemberRequest{}
-	mi := &file_kv_v1_kv_proto_msgTypes[2]
+	mi := &file_kv_v1_kv_proto_msgTypes[4]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -373,7 +577,7 @@ func (x *MemberRequest) String() string {
 func (*MemberRequest) ProtoMessage() {}
 
 func (x *MemberRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_kv_v1_kv_proto_msgTypes[2]
+	mi := &file_kv_v1_kv_proto_msgTypes[4]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -386,7 +590,7 @@ func (x *MemberRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MemberRequest.ProtoReflect.Descriptor instead.
 func (*MemberRequest) Descriptor() ([]byte, []int) {
-	return file_kv_v1_kv_proto_rawDescGZIP(), []int{2}
+	return file_kv_v1_kv_proto_rawDescGZIP(), []int{4}
 }
 
 func (x *MemberRequest) GetCaller() string {
@@ -425,7 +629,7 @@ type WriterCapRequest struct {
 
 func (x *WriterCapRequest) Reset() {
 	*x = WriterCapRequest{}
-	mi := &file_kv_v1_kv_proto_msgTypes[3]
+	mi := &file_kv_v1_kv_proto_msgTypes[5]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -437,7 +641,7 @@ func (x *WriterCapRequest) String() string {
 func (*WriterCapRequest) ProtoMessage() {}
 
 func (x *WriterCapRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_kv_v1_kv_proto_msgTypes[3]
+	mi := &file_kv_v1_kv_proto_msgTypes[5]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -450,7 +654,7 @@ func (x *WriterCapRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WriterCapRequest.ProtoReflect.Descriptor instead.
 func (*WriterCapRequest) Descriptor() ([]byte, []int) {
-	return file_kv_v1_kv_proto_rawDescGZIP(), []int{3}
+	return file_kv_v1_kv_proto_rawDescGZIP(), []int{5}
 }
 
 func (x *WriterCapRequest) GetCaller() string {
@@ -502,7 +706,7 @@ type WriterCap struct {
 
 func (x *WriterCap) Reset() {
 	*x = WriterCap{}
-	mi := &file_kv_v1_kv_proto_msgTypes[4]
+	mi := &file_kv_v1_kv_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -514,7 +718,7 @@ func (x *WriterCap) String() string {
 func (*WriterCap) ProtoMessage() {}
 
 func (x *WriterCap) ProtoReflect() protoreflect.Message {
-	mi := &file_kv_v1_kv_proto_msgTypes[4]
+	mi := &file_kv_v1_kv_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -527,7 +731,7 @@ func (x *WriterCap) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WriterCap.ProtoReflect.Descriptor instead.
 func (*WriterCap) Descriptor() ([]byte, []int) {
-	return file_kv_v1_kv_proto_rawDescGZIP(), []int{4}
+	return file_kv_v1_kv_proto_rawDescGZIP(), []int{6}
 }
 
 func (x *WriterCap) GetPrincipalId() string {
@@ -557,7 +761,7 @@ type OfferOwnershipRequest struct {
 
 func (x *OfferOwnershipRequest) Reset() {
 	*x = OfferOwnershipRequest{}
-	mi := &file_kv_v1_kv_proto_msgTypes[5]
+	mi := &file_kv_v1_kv_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -569,7 +773,7 @@ func (x *OfferOwnershipRequest) String() string {
 func (*OfferOwnershipRequest) ProtoMessage() {}
 
 func (x *OfferOwnershipRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_kv_v1_kv_proto_msgTypes[5]
+	mi := &file_kv_v1_kv_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -582,7 +786,7 @@ func (x *OfferOwnershipRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use OfferOwnershipRequest.ProtoReflect.Descriptor instead.
 func (*OfferOwnershipRequest) Descriptor() ([]byte, []int) {
-	return file_kv_v1_kv_proto_rawDescGZIP(), []int{5}
+	return file_kv_v1_kv_proto_rawDescGZIP(), []int{7}
 }
 
 func (x *OfferOwnershipRequest) GetCaller() string {
@@ -617,7 +821,7 @@ type StreamRequest struct {
 
 func (x *StreamRequest) Reset() {
 	*x = StreamRequest{}
-	mi := &file_kv_v1_kv_proto_msgTypes[6]
+	mi := &file_kv_v1_kv_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -629,7 +833,7 @@ func (x *StreamRequest) String() string {
 func (*StreamRequest) ProtoMessage() {}
 
 func (x *StreamRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_kv_v1_kv_proto_msgTypes[6]
+	mi := &file_kv_v1_kv_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -642,7 +846,7 @@ func (x *StreamRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StreamRequest.ProtoReflect.Descriptor instead.
 func (*StreamRequest) Descriptor() ([]byte, []int) {
-	return file_kv_v1_kv_proto_rawDescGZIP(), []int{6}
+	return file_kv_v1_kv_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *StreamRequest) GetCaller() string {
@@ -691,7 +895,7 @@ type StreamInfo struct {
 
 func (x *StreamInfo) Reset() {
 	*x = StreamInfo{}
-	mi := &file_kv_v1_kv_proto_msgTypes[7]
+	mi := &file_kv_v1_kv_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -703,7 +907,7 @@ func (x *StreamInfo) String() string {
 func (*StreamInfo) ProtoMessage() {}
 
 func (x *StreamInfo) ProtoReflect() protoreflect.Message {
-	mi := &file_kv_v1_kv_proto_msgTypes[7]
+	mi := &file_kv_v1_kv_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -716,7 +920,7 @@ func (x *StreamInfo) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StreamInfo.ProtoReflect.Descriptor instead.
 func (*StreamInfo) Descriptor() ([]byte, []int) {
-	return file_kv_v1_kv_proto_rawDescGZIP(), []int{7}
+	return file_kv_v1_kv_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *StreamInfo) GetStream() []byte {
@@ -818,7 +1022,7 @@ type StreamKeys struct {
 
 func (x *StreamKeys) Reset() {
 	*x = StreamKeys{}
-	mi := &file_kv_v1_kv_proto_msgTypes[8]
+	mi := &file_kv_v1_kv_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -830,7 +1034,7 @@ func (x *StreamKeys) String() string {
 func (*StreamKeys) ProtoMessage() {}
 
 func (x *StreamKeys) ProtoReflect() protoreflect.Message {
-	mi := &file_kv_v1_kv_proto_msgTypes[8]
+	mi := &file_kv_v1_kv_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -843,7 +1047,7 @@ func (x *StreamKeys) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StreamKeys.ProtoReflect.Descriptor instead.
 func (*StreamKeys) Descriptor() ([]byte, []int) {
-	return file_kv_v1_kv_proto_rawDescGZIP(), []int{8}
+	return file_kv_v1_kv_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *StreamKeys) GetStream() []byte {
@@ -878,7 +1082,7 @@ type StreamBytes struct {
 
 func (x *StreamBytes) Reset() {
 	*x = StreamBytes{}
-	mi := &file_kv_v1_kv_proto_msgTypes[9]
+	mi := &file_kv_v1_kv_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -890,7 +1094,7 @@ func (x *StreamBytes) String() string {
 func (*StreamBytes) ProtoMessage() {}
 
 func (x *StreamBytes) ProtoReflect() protoreflect.Message {
-	mi := &file_kv_v1_kv_proto_msgTypes[9]
+	mi := &file_kv_v1_kv_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -903,7 +1107,7 @@ func (x *StreamBytes) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StreamBytes.ProtoReflect.Descriptor instead.
 func (*StreamBytes) Descriptor() ([]byte, []int) {
-	return file_kv_v1_kv_proto_rawDescGZIP(), []int{9}
+	return file_kv_v1_kv_proto_rawDescGZIP(), []int{11}
 }
 
 func (x *StreamBytes) GetStream() []byte {
@@ -939,7 +1143,7 @@ type CommitRequest struct {
 
 func (x *CommitRequest) Reset() {
 	*x = CommitRequest{}
-	mi := &file_kv_v1_kv_proto_msgTypes[10]
+	mi := &file_kv_v1_kv_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -951,7 +1155,7 @@ func (x *CommitRequest) String() string {
 func (*CommitRequest) ProtoMessage() {}
 
 func (x *CommitRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_kv_v1_kv_proto_msgTypes[10]
+	mi := &file_kv_v1_kv_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -964,7 +1168,7 @@ func (x *CommitRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CommitRequest.ProtoReflect.Descriptor instead.
 func (*CommitRequest) Descriptor() ([]byte, []int) {
-	return file_kv_v1_kv_proto_rawDescGZIP(), []int{10}
+	return file_kv_v1_kv_proto_rawDescGZIP(), []int{12}
 }
 
 func (x *CommitRequest) GetRecord() uint64 {
@@ -1039,7 +1243,7 @@ type CommitResponse struct {
 
 func (x *CommitResponse) Reset() {
 	*x = CommitResponse{}
-	mi := &file_kv_v1_kv_proto_msgTypes[11]
+	mi := &file_kv_v1_kv_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1051,7 +1255,7 @@ func (x *CommitResponse) String() string {
 func (*CommitResponse) ProtoMessage() {}
 
 func (x *CommitResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_kv_v1_kv_proto_msgTypes[11]
+	mi := &file_kv_v1_kv_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1064,7 +1268,7 @@ func (x *CommitResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CommitResponse.ProtoReflect.Descriptor instead.
 func (*CommitResponse) Descriptor() ([]byte, []int) {
-	return file_kv_v1_kv_proto_rawDescGZIP(), []int{11}
+	return file_kv_v1_kv_proto_rawDescGZIP(), []int{13}
 }
 
 func (x *CommitResponse) GetOutcome() Outcome {
@@ -1140,7 +1344,7 @@ type ListUncommittedRequest struct {
 
 func (x *ListUncommittedRequest) Reset() {
 	*x = ListUncommittedRequest{}
-	mi := &file_kv_v1_kv_proto_msgTypes[12]
+	mi := &file_kv_v1_kv_proto_msgTypes[14]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1152,7 +1356,7 @@ func (x *ListUncommittedRequest) String() string {
 func (*ListUncommittedRequest) ProtoMessage() {}
 
 func (x *ListUncommittedRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_kv_v1_kv_proto_msgTypes[12]
+	mi := &file_kv_v1_kv_proto_msgTypes[14]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1165,7 +1369,7 @@ func (x *ListUncommittedRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListUncommittedRequest.ProtoReflect.Descriptor instead.
 func (*ListUncommittedRequest) Descriptor() ([]byte, []int) {
-	return file_kv_v1_kv_proto_rawDescGZIP(), []int{12}
+	return file_kv_v1_kv_proto_rawDescGZIP(), []int{14}
 }
 
 func (x *ListUncommittedRequest) GetCaller() string {
@@ -1185,7 +1389,7 @@ type ListUncommittedResponse struct {
 
 func (x *ListUncommittedResponse) Reset() {
 	*x = ListUncommittedResponse{}
-	mi := &file_kv_v1_kv_proto_msgTypes[13]
+	mi := &file_kv_v1_kv_proto_msgTypes[15]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1197,7 +1401,7 @@ func (x *ListUncommittedResponse) String() string {
 func (*ListUncommittedResponse) ProtoMessage() {}
 
 func (x *ListUncommittedResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_kv_v1_kv_proto_msgTypes[13]
+	mi := &file_kv_v1_kv_proto_msgTypes[15]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1210,7 +1414,7 @@ func (x *ListUncommittedResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListUncommittedResponse.ProtoReflect.Descriptor instead.
 func (*ListUncommittedResponse) Descriptor() ([]byte, []int) {
-	return file_kv_v1_kv_proto_rawDescGZIP(), []int{13}
+	return file_kv_v1_kv_proto_rawDescGZIP(), []int{15}
 }
 
 func (x *ListUncommittedResponse) GetRecords() []uint64 {
@@ -1237,7 +1441,7 @@ type ReleaseRecordRequest struct {
 
 func (x *ReleaseRecordRequest) Reset() {
 	*x = ReleaseRecordRequest{}
-	mi := &file_kv_v1_kv_proto_msgTypes[14]
+	mi := &file_kv_v1_kv_proto_msgTypes[16]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1249,7 +1453,7 @@ func (x *ReleaseRecordRequest) String() string {
 func (*ReleaseRecordRequest) ProtoMessage() {}
 
 func (x *ReleaseRecordRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_kv_v1_kv_proto_msgTypes[14]
+	mi := &file_kv_v1_kv_proto_msgTypes[16]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1262,7 +1466,7 @@ func (x *ReleaseRecordRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReleaseRecordRequest.ProtoReflect.Descriptor instead.
 func (*ReleaseRecordRequest) Descriptor() ([]byte, []int) {
-	return file_kv_v1_kv_proto_rawDescGZIP(), []int{14}
+	return file_kv_v1_kv_proto_rawDescGZIP(), []int{16}
 }
 
 func (x *ReleaseRecordRequest) GetRecord() uint64 {
@@ -1288,7 +1492,7 @@ type ReleaseRecordResponse struct {
 
 func (x *ReleaseRecordResponse) Reset() {
 	*x = ReleaseRecordResponse{}
-	mi := &file_kv_v1_kv_proto_msgTypes[15]
+	mi := &file_kv_v1_kv_proto_msgTypes[17]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1300,7 +1504,7 @@ func (x *ReleaseRecordResponse) String() string {
 func (*ReleaseRecordResponse) ProtoMessage() {}
 
 func (x *ReleaseRecordResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_kv_v1_kv_proto_msgTypes[15]
+	mi := &file_kv_v1_kv_proto_msgTypes[17]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1313,7 +1517,7 @@ func (x *ReleaseRecordResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReleaseRecordResponse.ProtoReflect.Descriptor instead.
 func (*ReleaseRecordResponse) Descriptor() ([]byte, []int) {
-	return file_kv_v1_kv_proto_rawDescGZIP(), []int{15}
+	return file_kv_v1_kv_proto_rawDescGZIP(), []int{17}
 }
 
 // KVSyncRequest asks for the log after commit from, at most limit entries
@@ -1328,7 +1532,7 @@ type KVSyncRequest struct {
 
 func (x *KVSyncRequest) Reset() {
 	*x = KVSyncRequest{}
-	mi := &file_kv_v1_kv_proto_msgTypes[16]
+	mi := &file_kv_v1_kv_proto_msgTypes[18]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1340,7 +1544,7 @@ func (x *KVSyncRequest) String() string {
 func (*KVSyncRequest) ProtoMessage() {}
 
 func (x *KVSyncRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_kv_v1_kv_proto_msgTypes[16]
+	mi := &file_kv_v1_kv_proto_msgTypes[18]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1353,7 +1557,7 @@ func (x *KVSyncRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use KVSyncRequest.ProtoReflect.Descriptor instead.
 func (*KVSyncRequest) Descriptor() ([]byte, []int) {
-	return file_kv_v1_kv_proto_rawDescGZIP(), []int{16}
+	return file_kv_v1_kv_proto_rawDescGZIP(), []int{18}
 }
 
 func (x *KVSyncRequest) GetFrom() uint64 {
@@ -1385,7 +1589,7 @@ type KVSyncResponse struct {
 
 func (x *KVSyncResponse) Reset() {
 	*x = KVSyncResponse{}
-	mi := &file_kv_v1_kv_proto_msgTypes[17]
+	mi := &file_kv_v1_kv_proto_msgTypes[19]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1397,7 +1601,7 @@ func (x *KVSyncResponse) String() string {
 func (*KVSyncResponse) ProtoMessage() {}
 
 func (x *KVSyncResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_kv_v1_kv_proto_msgTypes[17]
+	mi := &file_kv_v1_kv_proto_msgTypes[19]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1410,7 +1614,7 @@ func (x *KVSyncResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use KVSyncResponse.ProtoReflect.Descriptor instead.
 func (*KVSyncResponse) Descriptor() ([]byte, []int) {
-	return file_kv_v1_kv_proto_rawDescGZIP(), []int{17}
+	return file_kv_v1_kv_proto_rawDescGZIP(), []int{19}
 }
 
 func (x *KVSyncResponse) GetEntries() []*LogEntry {
@@ -1464,14 +1668,19 @@ type LogEntry struct {
 	// decided again under its number, after the database was restored from a
 	// backup, has another. An instance checks the entry it applied last
 	// against it on every page and reply.
-	Tag           []byte `protobuf:"bytes,14,opt,name=tag,proto3" json:"tag,omitempty"`
+	Tag []byte `protobuf:"bytes,14,opt,name=tag,proto3" json:"tag,omitempty"`
+	// tickets are read tickets for the record's ranges, naming the caller: at
+	// most MaxTicketsPerCopy (32). None on a drop, withheld or reclaimed
+	// entry, which has no record to read, nor on a Commit reply's entries when
+	// the caller's storage.kv flag is off (private-reads-design.md §11.2).
+	Tickets       []*layoutv1.ReadTicket `protobuf:"bytes,15,rep,name=tickets,proto3" json:"tickets,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *LogEntry) Reset() {
 	*x = LogEntry{}
-	mi := &file_kv_v1_kv_proto_msgTypes[18]
+	mi := &file_kv_v1_kv_proto_msgTypes[20]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1483,7 +1692,7 @@ func (x *LogEntry) String() string {
 func (*LogEntry) ProtoMessage() {}
 
 func (x *LogEntry) ProtoReflect() protoreflect.Message {
-	mi := &file_kv_v1_kv_proto_msgTypes[18]
+	mi := &file_kv_v1_kv_proto_msgTypes[20]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1496,7 +1705,7 @@ func (x *LogEntry) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use LogEntry.ProtoReflect.Descriptor instead.
 func (*LogEntry) Descriptor() ([]byte, []int) {
-	return file_kv_v1_kv_proto_rawDescGZIP(), []int{18}
+	return file_kv_v1_kv_proto_rawDescGZIP(), []int{20}
 }
 
 func (x *LogEntry) GetCommit() uint64 {
@@ -1597,9 +1806,16 @@ func (x *LogEntry) GetTag() []byte {
 	return nil
 }
 
+func (x *LogEntry) GetTickets() []*layoutv1.ReadTicket {
+	if x != nil {
+		return x.Tickets
+	}
+	return nil
+}
+
 var File_kv_v1_kv_proto protoreflect.FileDescriptor
 
-const file_kv_v1_kv_proto_rawDesc = "\x0a\x0ekv/v1/kv.proto\x12\x05kv.v1\x1a\x16layout/v1/layout.proto\"A\x0a\x13CreateStreamRequest\x12\x16\x0a\x06caller\x18\x01 \x01(\x09R\x06caller\x12\x12\x0a\x04name\x18\x02 \x01(\x09R\x04name\"*\x0a\x10GetStreamRequest\x12\x16\x0a\x06stream\x18\x01 \x01(\x0cR\x06stream\"b\x0a\x0dMemberRequest\x12\x16\x0a\x06caller\x18\x01 \x01(\x09R\x06caller\x12\x16\x0a\x06stream\x18\x02 \x01(\x0cR\x06stream\x12!\x0a\x0cprincipal_id\x18\x03 \x01(\x09R\x0bprincipalId\"\xb5\x01\x0a\x10WriterCapRequest\x12\x16\x0a\x06caller\x18\x01 \x01(\x09R\x06caller\x12\x16\x0a\x06stream\x18\x02 \x01(\x0cR\x06stream\x12!\x0a\x0cprincipal_id\x18\x03 \x01(\x09R\x0bprincipalId\x12\x16\x0a\x06capped\x18\x04 \x01(\x08R\x06capped\x126\x0a\x18max_record_bytes_per_day\x18\x05 \x01(\x04R\x14maxRecordBytesPerDay\"f\x0a\x09WriterCap\x12!\x0a\x0cprincipal_id\x18\x01 \x01(\x09R\x0bprincipalId\x126\x0a\x18max_record_bytes_per_day\x18\x02 \x01(\x04R\x14maxRecordBytesPerDay\"f\x0a\x15OfferOwnershipRequest\x12\x16\x0a\x06caller\x18\x01 \x01(\x09R\x06caller\x12\x16\x0a\x06stream\x18\x02 \x01(\x0cR\x06stream\x12\x1d\x0a\x0ato_account\x18\x03 \x01(\x09R\x09toAccount\"?\x0a\x0dStreamRequest\x12\x16\x0a\x06caller\x18\x01 \x01(\x09R\x06caller\x12\x16\x0a\x06stream\x18\x02 \x01(\x0cR\x06stream\"\x92\x03\x0a\x0aStreamInfo\x12\x16\x0a\x06stream\x18\x01 \x01(\x0cR\x06stream\x12\x12\x0a\x04name\x18\x02 \x01(\x09R\x04name\x12+\x0a\x11creator_principal\x18\x03 \x01(\x09R\x10creatorPrincipal\x12(\x0a\x05state\x18\x05 \x01(\x0e2\x12.kv.v1.StreamStateR\x05state\x12\x16\x0a\x06admins\x18\x06 \x03(\x09R\x06admins\x12\x18\x0a\x07writers\x18\x07 \x03(\x09R\x07writers\x12\x12\x0a\x04tail\x18\x08 \x01(\x04R\x04tail\x12\x1b\x0a\x09drop_mark\x18\x09 \x01(\x04R\x08dropMark\x12#\x0a\x0downer_account\x18\x0b \x01(\x09R\x0cownerAccount\x12'\x0a\x0fpending_account\x18\x0c \x01(\x09R\x0ependingAccount\x12\x1d\x0a\x0adropped_at\x18\x0f \x01(\x03R\x09droppedAt\x121\x0a\x0bwriter_caps\x18\x10 \x03(\x0b2\x10.kv.v1.WriterCapR\x0awriterCaps\"[\x0a\x0aStreamKeys\x12\x16\x0a\x06stream\x18\x01 \x01(\x0cR\x06stream\x12\x12\x0a\x04keys\x18\x02 \x03(\x0cR\x04keys\x12!\x0a\x0cwhole_stream\x18\x03 \x01(\x08R\x0bwholeStream\";\x0a\x0bStreamBytes\x12\x16\x0a\x06stream\x18\x01 \x01(\x0cR\x06stream\x12\x14\x0a\x05bytes\x18\x02 \x01(\x04R\x05bytes\"\xea\x01\x0a\x0dCommitRequest\x12\x16\x0a\x06record\x18\x01 \x01(\x04R\x06record\x12%\x0a\x0eformat_version\x18\x02 \x01(\x0dR\x0dformatVersion\x12\x1a\x0a\x08snapshot\x18\x03 \x01(\x04R\x08snapshot\x12'\x0a\x05reads\x18\x04 \x03(\x0b2\x11.kv.v1.StreamKeysR\x05reads\x12)\x0a\x06writes\x18\x05 \x03(\x0b2\x11.kv.v1.StreamKeysR\x06writes\x12*\x0a\x06counts\x18\x06 \x03(\x0b2\x12.kv.v1.StreamBytesR\x06counts\"\xdb\x02\x0a\x0eCommitResponse\x12(\x0a\x07outcome\x18\x01 \x01(\x0e2\x0e.kv.v1.OutcomeR\x07outcome\x12\x16\x0a\x06commit\x18\x02 \x01(\x04R\x06commit\x12'\x0a\x0fconflict_commit\x18\x03 \x01(\x04R\x0econflictCommit\x12'\x0a\x0fconflict_stream\x18\x04 \x01(\x0cR\x0econflictStream\x12!\x0a\x0cconflict_key\x18\x05 \x01(\x0cR\x0bconflictKey\x12\x16\x0a\x06detail\x18\x06 \x01(\x09R\x06detail\x12)\x0a\x07entries\x18\x07 \x03(\x0b2\x0f.kv.v1.LogEntryR\x07entries\x12!\x0a\x0csnapshot_tag\x18\x08 \x01(\x0cR\x0bsnapshotTag\x12,\x0a\x07refusal\x18\x09 \x01(\x0b2\x12.layout.v1.RefusalR\x07refusal\"0\x0a\x16ListUncommittedRequest\x12\x16\x0a\x06caller\x18\x01 \x01(\x09R\x06caller\"3\x0a\x17ListUncommittedResponse\x12\x18\x0a\x07records\x18\x01 \x03(\x04R\x07records\"\\\x0a\x14ReleaseRecordRequest\x12\x16\x0a\x06record\x18\x01 \x01(\x04R\x06record\x12,\x0a\x07refusal\x18\x02 \x01(\x0b2\x12.layout.v1.RefusalR\x07refusal\"\x17\x0a\x15ReleaseRecordResponse\"9\x0a\x0dKVSyncRequest\x12\x12\x0a\x04from\x18\x01 \x01(\x04R\x04from\x12\x14\x0a\x05limit\x18\x02 \x01(\x0dR\x05limit\"j\x0a\x0eKVSyncResponse\x12)\x0a\x07entries\x18\x01 \x03(\x0b2\x0f.kv.v1.LogEntryR\x07entries\x12\x12\x0a\x04last\x18\x02 \x01(\x04R\x04last\x12\x19\x0a\x08from_tag\x18\x03 \x01(\x0cR\x07fromTag\"\xcf\x03\x0a\x08LogEntry\x12\x16\x0a\x06commit\x18\x01 \x01(\x04R\x06commit\x12$\x0a\x04kind\x18\x02 \x01(\x0e2\x10.kv.v1.EntryKindR\x04kind\x12\x16\x0a\x06record\x18\x03 \x01(\x04R\x06record\x12\x1b\x0a\x09data_hash\x18\x04 \x01(\x0cR\x08dataHash\x12\x12\x0a\x04size\x18\x05 \x01(\x03R\x04size\x12\x1c\x0a\x09positions\x18\x06 \x03(\x04R\x09positions\x12!\x0a\x0cchunk_hashes\x18\x07 \x01(\x0cR\x0bchunkHashes\x12/\x0a\x13committer_principal\x18\x08 \x01(\x09R\x12committerPrincipal\x12%\x0a\x0eformat_version\x18\x09 \x01(\x0dR\x0dformatVersion\x12*\x0a\x06counts\x18\x0a \x03(\x0b2\x12.kv.v1.StreamBytesR\x06counts\x12&\x0a\x0fwrite_keys_hash\x18\x0b \x01(\x0cR\x0dwriteKeysHash\x12\x1f\x0a\x0bdrop_stream\x18\x0c \x01(\x0cR\x0adropStream\x12\x1c\x0a\x09reclaimed\x18\x0d \x01(\x08R\x09reclaimed\x12\x10\x0a\x03tag\x18\x0e \x01(\x0cR\x03tag*y\x0a\x0bStreamState\x12\x1c\x0a\x18STREAM_STATE_UNSPECIFIED\x10\x00\x12\x17\x0a\x13STREAM_STATE_ACTIVE\x10\x01\x12\x18\x0a\x14STREAM_STATE_DROPPED\x10\x03\x12\x19\x0a\x15STREAM_STATE_DROPPING\x10\x04*=\x0a\x04Role\x12\x14\x0a\x10ROLE_UNSPECIFIED\x10\x00\x12\x0e\x0a\x0aROLE_ADMIN\x10\x01\x12\x0f\x0a\x0bROLE_WRITER\x10\x02*\x9d\x01\x0a\x07Outcome\x12\x17\x0a\x13OUTCOME_UNSPECIFIED\x10\x00\x12\x15\x0a\x11OUTCOME_COMMITTED\x10\x01\x12\x14\x0a\x10OUTCOME_CONFLICT\x10\x02\x12\x1c\x0a\x18OUTCOME_SNAPSHOT_TOO_OLD\x10\x03\x12\x19\x0a\x15OUTCOME_NEW_SEQUENCER\x10\x04\x12\x13\x0a\x0fOUTCOME_REFUSED\x10\x05*S\x0a\x09EntryKind\x12\x1a\x0a\x16ENTRY_KIND_UNSPECIFIED\x10\x00\x12\x15\x0a\x11ENTRY_KIND_COMMIT\x10\x01\x12\x13\x0a\x0fENTRY_KIND_DROP\x10\x022\xd5\x07\x0a\x09KVService\x12=\x0a\x0cCreateStream\x12\x1a.kv.v1.CreateStreamRequest\x1a\x11.kv.v1.StreamInfo\x127\x0a\x09GetStream\x12\x17.kv.v1.GetStreamRequest\x1a\x11.kv.v1.StreamInfo\x125\x0a\x0aGrantAdmin\x12\x14.kv.v1.MemberRequest\x1a\x11.kv.v1.StreamInfo\x128\x0a\x0dRenounceAdmin\x12\x14.kv.v1.MemberRequest\x1a\x11.kv.v1.StreamInfo\x126\x0a\x0bRevokeAdmin\x12\x14.kv.v1.MemberRequest\x1a\x11.kv.v1.StreamInfo\x126\x0a\x0bGrantWriter\x12\x14.kv.v1.MemberRequest\x1a\x11.kv.v1.StreamInfo\x127\x0a\x0cRevokeWriter\x12\x14.kv.v1.MemberRequest\x1a\x11.kv.v1.StreamInfo\x12:\x0a\x0cSetWriterCap\x12\x17.kv.v1.WriterCapRequest\x1a\x11.kv.v1.StreamInfo\x12A\x0a\x0eOfferOwnership\x12\x1c.kv.v1.OfferOwnershipRequest\x1a\x11.kv.v1.StreamInfo\x128\x0a\x0dWithdrawOffer\x12\x14.kv.v1.StreamRequest\x1a\x11.kv.v1.StreamInfo\x12:\x0a\x0fAcceptOwnership\x12\x14.kv.v1.StreamRequest\x1a\x11.kv.v1.StreamInfo\x125\x0a\x0aDropStream\x12\x14.kv.v1.StreamRequest\x1a\x11.kv.v1.StreamInfo\x125\x0a\x06Commit\x12\x14.kv.v1.CommitRequest\x1a\x15.kv.v1.CommitResponse\x12P\x0a\x0fListUncommitted\x12\x1d.kv.v1.ListUncommittedRequest\x1a\x1e.kv.v1.ListUncommittedResponse\x12J\x0a\x0dReleaseRecord\x12\x1b.kv.v1.ReleaseRecordRequest\x1a\x1c.kv.v1.ReleaseRecordResponse\x125\x0a\x06KVSync\x12\x14.kv.v1.KVSyncRequest\x1a\x15.kv.v1.KVSyncResponseBQZOgithub.com/0gfoundation/0g-storage-v2-sdk/0g-storage-common/proto/gen/kvv1;kvv1b\x06proto3"
+const file_kv_v1_kv_proto_rawDesc = "\x0a\x0ekv/v1/kv.proto\x12\x05kv.v1\x1a\x16layout/v1/layout.proto\"<\x0a\x10LookupKeyRequest\x12\x16\x0a\x06caller\x18\x01 \x01(\x09R\x06caller\x12\x10\x0a\x03key\x18\x02 \x01(\x09R\x03key\"\xc0\x01\x0a\x11LookupKeyResponse\x12%\x0a\x05level\x18\x01 \x01(\x0e2\x0f.kv.v1.KeyLevelR\x05level\x12!\x0a\x0cprincipal_id\x18\x02 \x01(\x09R\x0bprincipalId\x12\x1d\x0a\x0aexpires_at\x18\x03 \x01(\x03R\x09expiresAt\x12\x19\x0a\x08chain_id\x18\x04 \x01(\x04R\x07chainId\x12'\x0a\x0fstorage_payouts\x18\x05 \x01(\x09R\x0estoragePayouts\"A\x0a\x13CreateStreamRequest\x12\x16\x0a\x06caller\x18\x01 \x01(\x09R\x06caller\x12\x12\x0a\x04name\x18\x02 \x01(\x09R\x04name\"*\x0a\x10GetStreamRequest\x12\x16\x0a\x06stream\x18\x01 \x01(\x0cR\x06stream\"b\x0a\x0dMemberRequest\x12\x16\x0a\x06caller\x18\x01 \x01(\x09R\x06caller\x12\x16\x0a\x06stream\x18\x02 \x01(\x0cR\x06stream\x12!\x0a\x0cprincipal_id\x18\x03 \x01(\x09R\x0bprincipalId\"\xb5\x01\x0a\x10WriterCapRequest\x12\x16\x0a\x06caller\x18\x01 \x01(\x09R\x06caller\x12\x16\x0a\x06stream\x18\x02 \x01(\x0cR\x06stream\x12!\x0a\x0cprincipal_id\x18\x03 \x01(\x09R\x0bprincipalId\x12\x16\x0a\x06capped\x18\x04 \x01(\x08R\x06capped\x126\x0a\x18max_record_bytes_per_day\x18\x05 \x01(\x04R\x14maxRecordBytesPerDay\"f\x0a\x09WriterCap\x12!\x0a\x0cprincipal_id\x18\x01 \x01(\x09R\x0bprincipalId\x126\x0a\x18max_record_bytes_per_day\x18\x02 \x01(\x04R\x14maxRecordBytesPerDay\"f\x0a\x15OfferOwnershipRequest\x12\x16\x0a\x06caller\x18\x01 \x01(\x09R\x06caller\x12\x16\x0a\x06stream\x18\x02 \x01(\x0cR\x06stream\x12\x1d\x0a\x0ato_account\x18\x03 \x01(\x09R\x09toAccount\"?\x0a\x0dStreamRequest\x12\x16\x0a\x06caller\x18\x01 \x01(\x09R\x06caller\x12\x16\x0a\x06stream\x18\x02 \x01(\x0cR\x06stream\"\x92\x03\x0a\x0aStreamInfo\x12\x16\x0a\x06stream\x18\x01 \x01(\x0cR\x06stream\x12\x12\x0a\x04name\x18\x02 \x01(\x09R\x04name\x12+\x0a\x11creator_principal\x18\x03 \x01(\x09R\x10creatorPrincipal\x12(\x0a\x05state\x18\x05 \x01(\x0e2\x12.kv.v1.StreamStateR\x05state\x12\x16\x0a\x06admins\x18\x06 \x03(\x09R\x06admins\x12\x18\x0a\x07writers\x18\x07 \x03(\x09R\x07writers\x12\x12\x0a\x04tail\x18\x08 \x01(\x04R\x04tail\x12\x1b\x0a\x09drop_mark\x18\x09 \x01(\x04R\x08dropMark\x12#\x0a\x0downer_account\x18\x0b \x01(\x09R\x0cownerAccount\x12'\x0a\x0fpending_account\x18\x0c \x01(\x09R\x0ependingAccount\x12\x1d\x0a\x0adropped_at\x18\x0f \x01(\x03R\x09droppedAt\x121\x0a\x0bwriter_caps\x18\x10 \x03(\x0b2\x10.kv.v1.WriterCapR\x0awriterCaps\"[\x0a\x0aStreamKeys\x12\x16\x0a\x06stream\x18\x01 \x01(\x0cR\x06stream\x12\x12\x0a\x04keys\x18\x02 \x03(\x0cR\x04keys\x12!\x0a\x0cwhole_stream\x18\x03 \x01(\x08R\x0bwholeStream\";\x0a\x0bStreamBytes\x12\x16\x0a\x06stream\x18\x01 \x01(\x0cR\x06stream\x12\x14\x0a\x05bytes\x18\x02 \x01(\x04R\x05bytes\"\xea\x01\x0a\x0dCommitRequest\x12\x16\x0a\x06record\x18\x01 \x01(\x04R\x06record\x12%\x0a\x0eformat_version\x18\x02 \x01(\x0dR\x0dformatVersion\x12\x1a\x0a\x08snapshot\x18\x03 \x01(\x04R\x08snapshot\x12'\x0a\x05reads\x18\x04 \x03(\x0b2\x11.kv.v1.StreamKeysR\x05reads\x12)\x0a\x06writes\x18\x05 \x03(\x0b2\x11.kv.v1.StreamKeysR\x06writes\x12*\x0a\x06counts\x18\x06 \x03(\x0b2\x12.kv.v1.StreamBytesR\x06counts\"\xdb\x02\x0a\x0eCommitResponse\x12(\x0a\x07outcome\x18\x01 \x01(\x0e2\x0e.kv.v1.OutcomeR\x07outcome\x12\x16\x0a\x06commit\x18\x02 \x01(\x04R\x06commit\x12'\x0a\x0fconflict_commit\x18\x03 \x01(\x04R\x0econflictCommit\x12'\x0a\x0fconflict_stream\x18\x04 \x01(\x0cR\x0econflictStream\x12!\x0a\x0cconflict_key\x18\x05 \x01(\x0cR\x0bconflictKey\x12\x16\x0a\x06detail\x18\x06 \x01(\x09R\x06detail\x12)\x0a\x07entries\x18\x07 \x03(\x0b2\x0f.kv.v1.LogEntryR\x07entries\x12!\x0a\x0csnapshot_tag\x18\x08 \x01(\x0cR\x0bsnapshotTag\x12,\x0a\x07refusal\x18\x09 \x01(\x0b2\x12.layout.v1.RefusalR\x07refusal\"0\x0a\x16ListUncommittedRequest\x12\x16\x0a\x06caller\x18\x01 \x01(\x09R\x06caller\"3\x0a\x17ListUncommittedResponse\x12\x18\x0a\x07records\x18\x01 \x03(\x04R\x07records\"\\\x0a\x14ReleaseRecordRequest\x12\x16\x0a\x06record\x18\x01 \x01(\x04R\x06record\x12,\x0a\x07refusal\x18\x02 \x01(\x0b2\x12.layout.v1.RefusalR\x07refusal\"\x17\x0a\x15ReleaseRecordResponse\"9\x0a\x0dKVSyncRequest\x12\x12\x0a\x04from\x18\x01 \x01(\x04R\x04from\x12\x14\x0a\x05limit\x18\x02 \x01(\x0dR\x05limit\"j\x0a\x0eKVSyncResponse\x12)\x0a\x07entries\x18\x01 \x03(\x0b2\x0f.kv.v1.LogEntryR\x07entries\x12\x12\x0a\x04last\x18\x02 \x01(\x04R\x04last\x12\x19\x0a\x08from_tag\x18\x03 \x01(\x0cR\x07fromTag\"\x80\x04\x0a\x08LogEntry\x12\x16\x0a\x06commit\x18\x01 \x01(\x04R\x06commit\x12$\x0a\x04kind\x18\x02 \x01(\x0e2\x10.kv.v1.EntryKindR\x04kind\x12\x16\x0a\x06record\x18\x03 \x01(\x04R\x06record\x12\x1b\x0a\x09data_hash\x18\x04 \x01(\x0cR\x08dataHash\x12\x12\x0a\x04size\x18\x05 \x01(\x03R\x04size\x12\x1c\x0a\x09positions\x18\x06 \x03(\x04R\x09positions\x12!\x0a\x0cchunk_hashes\x18\x07 \x01(\x0cR\x0bchunkHashes\x12/\x0a\x13committer_principal\x18\x08 \x01(\x09R\x12committerPrincipal\x12%\x0a\x0eformat_version\x18\x09 \x01(\x0dR\x0dformatVersion\x12*\x0a\x06counts\x18\x0a \x03(\x0b2\x12.kv.v1.StreamBytesR\x06counts\x12&\x0a\x0fwrite_keys_hash\x18\x0b \x01(\x0cR\x0dwriteKeysHash\x12\x1f\x0a\x0bdrop_stream\x18\x0c \x01(\x0cR\x0adropStream\x12\x1c\x0a\x09reclaimed\x18\x0d \x01(\x08R\x09reclaimed\x12\x10\x0a\x03tag\x18\x0e \x01(\x0cR\x03tag\x12/\x0a\x07tickets\x18\x0f \x03(\x0b2\x15.layout.v1.ReadTicketR\x07tickets*\xa2\x01\x0a\x08KeyLevel\x12\x19\x0a\x15KEY_LEVEL_UNSPECIFIED\x10\x00\x12\x15\x0a\x11KEY_LEVEL_UNKNOWN\x10\x01\x12\x12\x0a\x0eKEY_LEVEL_NONE\x10\x02\x12\x12\x0a\x0eKEY_LEVEL_READ\x10\x03\x12\x13\x0a\x0fKEY_LEVEL_WRITE\x10\x04\x12\x14\x0a\x10KEY_LEVEL_MANAGE\x10\x05\x12\x11\x0a\x0dKEY_LEVEL_OWN\x10\x06*y\x0a\x0bStreamState\x12\x1c\x0a\x18STREAM_STATE_UNSPECIFIED\x10\x00\x12\x17\x0a\x13STREAM_STATE_ACTIVE\x10\x01\x12\x18\x0a\x14STREAM_STATE_DROPPED\x10\x03\x12\x19\x0a\x15STREAM_STATE_DROPPING\x10\x04*=\x0a\x04Role\x12\x14\x0a\x10ROLE_UNSPECIFIED\x10\x00\x12\x0e\x0a\x0aROLE_ADMIN\x10\x01\x12\x0f\x0a\x0bROLE_WRITER\x10\x02*\x9d\x01\x0a\x07Outcome\x12\x17\x0a\x13OUTCOME_UNSPECIFIED\x10\x00\x12\x15\x0a\x11OUTCOME_COMMITTED\x10\x01\x12\x14\x0a\x10OUTCOME_CONFLICT\x10\x02\x12\x1c\x0a\x18OUTCOME_SNAPSHOT_TOO_OLD\x10\x03\x12\x19\x0a\x15OUTCOME_NEW_SEQUENCER\x10\x04\x12\x13\x0a\x0fOUTCOME_REFUSED\x10\x05*S\x0a\x09EntryKind\x12\x1a\x0a\x16ENTRY_KIND_UNSPECIFIED\x10\x00\x12\x15\x0a\x11ENTRY_KIND_COMMIT\x10\x01\x12\x13\x0a\x0fENTRY_KIND_DROP\x10\x022\x95\x08\x0a\x09KVService\x12=\x0a\x0cCreateStream\x12\x1a.kv.v1.CreateStreamRequest\x1a\x11.kv.v1.StreamInfo\x127\x0a\x09GetStream\x12\x17.kv.v1.GetStreamRequest\x1a\x11.kv.v1.StreamInfo\x125\x0a\x0aGrantAdmin\x12\x14.kv.v1.MemberRequest\x1a\x11.kv.v1.StreamInfo\x128\x0a\x0dRenounceAdmin\x12\x14.kv.v1.MemberRequest\x1a\x11.kv.v1.StreamInfo\x126\x0a\x0bRevokeAdmin\x12\x14.kv.v1.MemberRequest\x1a\x11.kv.v1.StreamInfo\x126\x0a\x0bGrantWriter\x12\x14.kv.v1.MemberRequest\x1a\x11.kv.v1.StreamInfo\x127\x0a\x0cRevokeWriter\x12\x14.kv.v1.MemberRequest\x1a\x11.kv.v1.StreamInfo\x12:\x0a\x0cSetWriterCap\x12\x17.kv.v1.WriterCapRequest\x1a\x11.kv.v1.StreamInfo\x12A\x0a\x0eOfferOwnership\x12\x1c.kv.v1.OfferOwnershipRequest\x1a\x11.kv.v1.StreamInfo\x128\x0a\x0dWithdrawOffer\x12\x14.kv.v1.StreamRequest\x1a\x11.kv.v1.StreamInfo\x12:\x0a\x0fAcceptOwnership\x12\x14.kv.v1.StreamRequest\x1a\x11.kv.v1.StreamInfo\x125\x0a\x0aDropStream\x12\x14.kv.v1.StreamRequest\x1a\x11.kv.v1.StreamInfo\x125\x0a\x06Commit\x12\x14.kv.v1.CommitRequest\x1a\x15.kv.v1.CommitResponse\x12P\x0a\x0fListUncommitted\x12\x1d.kv.v1.ListUncommittedRequest\x1a\x1e.kv.v1.ListUncommittedResponse\x12J\x0a\x0dReleaseRecord\x12\x1b.kv.v1.ReleaseRecordRequest\x1a\x1c.kv.v1.ReleaseRecordResponse\x125\x0a\x06KVSync\x12\x14.kv.v1.KVSyncRequest\x1a\x15.kv.v1.KVSyncResponse\x12>\x0a\x09LookupKey\x12\x17.kv.v1.LookupKeyRequest\x1a\x18.kv.v1.LookupKeyResponseBQZOgithub.com/0gfoundation/0g-storage-v2-sdk/0g-storage-common/proto/gen/kvv1;kvv1b\x06proto3"
 
 var (
 	file_kv_v1_kv_proto_rawDescOnce sync.Once
@@ -1613,84 +1829,92 @@ func file_kv_v1_kv_proto_rawDescGZIP() []byte {
 	return file_kv_v1_kv_proto_rawDescData
 }
 
-var file_kv_v1_kv_proto_enumTypes = make([]protoimpl.EnumInfo, 4)
-var file_kv_v1_kv_proto_msgTypes = make([]protoimpl.MessageInfo, 19)
+var file_kv_v1_kv_proto_enumTypes = make([]protoimpl.EnumInfo, 5)
+var file_kv_v1_kv_proto_msgTypes = make([]protoimpl.MessageInfo, 21)
 var file_kv_v1_kv_proto_goTypes = []any{
-	(StreamState)(0),                // 0: kv.v1.StreamState
-	(Role)(0),                       // 1: kv.v1.Role
-	(Outcome)(0),                    // 2: kv.v1.Outcome
-	(EntryKind)(0),                  // 3: kv.v1.EntryKind
-	(*CreateStreamRequest)(nil),     // 4: kv.v1.CreateStreamRequest
-	(*GetStreamRequest)(nil),        // 5: kv.v1.GetStreamRequest
-	(*MemberRequest)(nil),           // 6: kv.v1.MemberRequest
-	(*WriterCapRequest)(nil),        // 7: kv.v1.WriterCapRequest
-	(*WriterCap)(nil),               // 8: kv.v1.WriterCap
-	(*OfferOwnershipRequest)(nil),   // 9: kv.v1.OfferOwnershipRequest
-	(*StreamRequest)(nil),           // 10: kv.v1.StreamRequest
-	(*StreamInfo)(nil),              // 11: kv.v1.StreamInfo
-	(*StreamKeys)(nil),              // 12: kv.v1.StreamKeys
-	(*StreamBytes)(nil),             // 13: kv.v1.StreamBytes
-	(*CommitRequest)(nil),           // 14: kv.v1.CommitRequest
-	(*CommitResponse)(nil),          // 15: kv.v1.CommitResponse
-	(*ListUncommittedRequest)(nil),  // 16: kv.v1.ListUncommittedRequest
-	(*ListUncommittedResponse)(nil), // 17: kv.v1.ListUncommittedResponse
-	(*ReleaseRecordRequest)(nil),    // 18: kv.v1.ReleaseRecordRequest
-	(*ReleaseRecordResponse)(nil),   // 19: kv.v1.ReleaseRecordResponse
-	(*KVSyncRequest)(nil),           // 20: kv.v1.KVSyncRequest
-	(*KVSyncResponse)(nil),          // 21: kv.v1.KVSyncResponse
-	(*LogEntry)(nil),                // 22: kv.v1.LogEntry
-	(*layoutv1.Refusal)(nil),        // 23: layout.v1.Refusal
+	(KeyLevel)(0),                   // 0: kv.v1.KeyLevel
+	(StreamState)(0),                // 1: kv.v1.StreamState
+	(Role)(0),                       // 2: kv.v1.Role
+	(Outcome)(0),                    // 3: kv.v1.Outcome
+	(EntryKind)(0),                  // 4: kv.v1.EntryKind
+	(*LookupKeyRequest)(nil),        // 5: kv.v1.LookupKeyRequest
+	(*LookupKeyResponse)(nil),       // 6: kv.v1.LookupKeyResponse
+	(*CreateStreamRequest)(nil),     // 7: kv.v1.CreateStreamRequest
+	(*GetStreamRequest)(nil),        // 8: kv.v1.GetStreamRequest
+	(*MemberRequest)(nil),           // 9: kv.v1.MemberRequest
+	(*WriterCapRequest)(nil),        // 10: kv.v1.WriterCapRequest
+	(*WriterCap)(nil),               // 11: kv.v1.WriterCap
+	(*OfferOwnershipRequest)(nil),   // 12: kv.v1.OfferOwnershipRequest
+	(*StreamRequest)(nil),           // 13: kv.v1.StreamRequest
+	(*StreamInfo)(nil),              // 14: kv.v1.StreamInfo
+	(*StreamKeys)(nil),              // 15: kv.v1.StreamKeys
+	(*StreamBytes)(nil),             // 16: kv.v1.StreamBytes
+	(*CommitRequest)(nil),           // 17: kv.v1.CommitRequest
+	(*CommitResponse)(nil),          // 18: kv.v1.CommitResponse
+	(*ListUncommittedRequest)(nil),  // 19: kv.v1.ListUncommittedRequest
+	(*ListUncommittedResponse)(nil), // 20: kv.v1.ListUncommittedResponse
+	(*ReleaseRecordRequest)(nil),    // 21: kv.v1.ReleaseRecordRequest
+	(*ReleaseRecordResponse)(nil),   // 22: kv.v1.ReleaseRecordResponse
+	(*KVSyncRequest)(nil),           // 23: kv.v1.KVSyncRequest
+	(*KVSyncResponse)(nil),          // 24: kv.v1.KVSyncResponse
+	(*LogEntry)(nil),                // 25: kv.v1.LogEntry
+	(*layoutv1.Refusal)(nil),        // 26: layout.v1.Refusal
+	(*layoutv1.ReadTicket)(nil),     // 27: layout.v1.ReadTicket
 }
 var file_kv_v1_kv_proto_depIdxs = []int32{
-	0,  // 0: kv.v1.StreamInfo.state:type_name -> kv.v1.StreamState
-	8,  // 1: kv.v1.StreamInfo.writer_caps:type_name -> kv.v1.WriterCap
-	12, // 2: kv.v1.CommitRequest.reads:type_name -> kv.v1.StreamKeys
-	12, // 3: kv.v1.CommitRequest.writes:type_name -> kv.v1.StreamKeys
-	13, // 4: kv.v1.CommitRequest.counts:type_name -> kv.v1.StreamBytes
-	2,  // 5: kv.v1.CommitResponse.outcome:type_name -> kv.v1.Outcome
-	22, // 6: kv.v1.CommitResponse.entries:type_name -> kv.v1.LogEntry
-	23, // 7: kv.v1.CommitResponse.refusal:type_name -> layout.v1.Refusal
-	23, // 8: kv.v1.ReleaseRecordRequest.refusal:type_name -> layout.v1.Refusal
-	22, // 9: kv.v1.KVSyncResponse.entries:type_name -> kv.v1.LogEntry
-	3,  // 10: kv.v1.LogEntry.kind:type_name -> kv.v1.EntryKind
-	13, // 11: kv.v1.LogEntry.counts:type_name -> kv.v1.StreamBytes
-	4,  // 12: kv.v1.KVService.CreateStream:input_type -> kv.v1.CreateStreamRequest
-	5,  // 13: kv.v1.KVService.GetStream:input_type -> kv.v1.GetStreamRequest
-	6,  // 14: kv.v1.KVService.GrantAdmin:input_type -> kv.v1.MemberRequest
-	6,  // 15: kv.v1.KVService.RenounceAdmin:input_type -> kv.v1.MemberRequest
-	6,  // 16: kv.v1.KVService.RevokeAdmin:input_type -> kv.v1.MemberRequest
-	6,  // 17: kv.v1.KVService.GrantWriter:input_type -> kv.v1.MemberRequest
-	6,  // 18: kv.v1.KVService.RevokeWriter:input_type -> kv.v1.MemberRequest
-	7,  // 19: kv.v1.KVService.SetWriterCap:input_type -> kv.v1.WriterCapRequest
-	9,  // 20: kv.v1.KVService.OfferOwnership:input_type -> kv.v1.OfferOwnershipRequest
-	10, // 21: kv.v1.KVService.WithdrawOffer:input_type -> kv.v1.StreamRequest
-	10, // 22: kv.v1.KVService.AcceptOwnership:input_type -> kv.v1.StreamRequest
-	10, // 23: kv.v1.KVService.DropStream:input_type -> kv.v1.StreamRequest
-	14, // 24: kv.v1.KVService.Commit:input_type -> kv.v1.CommitRequest
-	16, // 25: kv.v1.KVService.ListUncommitted:input_type -> kv.v1.ListUncommittedRequest
-	18, // 26: kv.v1.KVService.ReleaseRecord:input_type -> kv.v1.ReleaseRecordRequest
-	20, // 27: kv.v1.KVService.KVSync:input_type -> kv.v1.KVSyncRequest
-	11, // 28: kv.v1.KVService.CreateStream:output_type -> kv.v1.StreamInfo
-	11, // 29: kv.v1.KVService.GetStream:output_type -> kv.v1.StreamInfo
-	11, // 30: kv.v1.KVService.GrantAdmin:output_type -> kv.v1.StreamInfo
-	11, // 31: kv.v1.KVService.RenounceAdmin:output_type -> kv.v1.StreamInfo
-	11, // 32: kv.v1.KVService.RevokeAdmin:output_type -> kv.v1.StreamInfo
-	11, // 33: kv.v1.KVService.GrantWriter:output_type -> kv.v1.StreamInfo
-	11, // 34: kv.v1.KVService.RevokeWriter:output_type -> kv.v1.StreamInfo
-	11, // 35: kv.v1.KVService.SetWriterCap:output_type -> kv.v1.StreamInfo
-	11, // 36: kv.v1.KVService.OfferOwnership:output_type -> kv.v1.StreamInfo
-	11, // 37: kv.v1.KVService.WithdrawOffer:output_type -> kv.v1.StreamInfo
-	11, // 38: kv.v1.KVService.AcceptOwnership:output_type -> kv.v1.StreamInfo
-	11, // 39: kv.v1.KVService.DropStream:output_type -> kv.v1.StreamInfo
-	15, // 40: kv.v1.KVService.Commit:output_type -> kv.v1.CommitResponse
-	17, // 41: kv.v1.KVService.ListUncommitted:output_type -> kv.v1.ListUncommittedResponse
-	19, // 42: kv.v1.KVService.ReleaseRecord:output_type -> kv.v1.ReleaseRecordResponse
-	21, // 43: kv.v1.KVService.KVSync:output_type -> kv.v1.KVSyncResponse
-	28, // [28:44] is the sub-list for method output_type
-	12, // [12:28] is the sub-list for method input_type
-	12, // [12:12] is the sub-list for extension type_name
-	12, // [12:12] is the sub-list for extension extendee
-	0,  // [0:12] is the sub-list for field type_name
+	0,  // 0: kv.v1.LookupKeyResponse.level:type_name -> kv.v1.KeyLevel
+	1,  // 1: kv.v1.StreamInfo.state:type_name -> kv.v1.StreamState
+	11, // 2: kv.v1.StreamInfo.writer_caps:type_name -> kv.v1.WriterCap
+	15, // 3: kv.v1.CommitRequest.reads:type_name -> kv.v1.StreamKeys
+	15, // 4: kv.v1.CommitRequest.writes:type_name -> kv.v1.StreamKeys
+	16, // 5: kv.v1.CommitRequest.counts:type_name -> kv.v1.StreamBytes
+	3,  // 6: kv.v1.CommitResponse.outcome:type_name -> kv.v1.Outcome
+	25, // 7: kv.v1.CommitResponse.entries:type_name -> kv.v1.LogEntry
+	26, // 8: kv.v1.CommitResponse.refusal:type_name -> layout.v1.Refusal
+	26, // 9: kv.v1.ReleaseRecordRequest.refusal:type_name -> layout.v1.Refusal
+	25, // 10: kv.v1.KVSyncResponse.entries:type_name -> kv.v1.LogEntry
+	4,  // 11: kv.v1.LogEntry.kind:type_name -> kv.v1.EntryKind
+	16, // 12: kv.v1.LogEntry.counts:type_name -> kv.v1.StreamBytes
+	27, // 13: kv.v1.LogEntry.tickets:type_name -> layout.v1.ReadTicket
+	7,  // 14: kv.v1.KVService.CreateStream:input_type -> kv.v1.CreateStreamRequest
+	8,  // 15: kv.v1.KVService.GetStream:input_type -> kv.v1.GetStreamRequest
+	9,  // 16: kv.v1.KVService.GrantAdmin:input_type -> kv.v1.MemberRequest
+	9,  // 17: kv.v1.KVService.RenounceAdmin:input_type -> kv.v1.MemberRequest
+	9,  // 18: kv.v1.KVService.RevokeAdmin:input_type -> kv.v1.MemberRequest
+	9,  // 19: kv.v1.KVService.GrantWriter:input_type -> kv.v1.MemberRequest
+	9,  // 20: kv.v1.KVService.RevokeWriter:input_type -> kv.v1.MemberRequest
+	10, // 21: kv.v1.KVService.SetWriterCap:input_type -> kv.v1.WriterCapRequest
+	12, // 22: kv.v1.KVService.OfferOwnership:input_type -> kv.v1.OfferOwnershipRequest
+	13, // 23: kv.v1.KVService.WithdrawOffer:input_type -> kv.v1.StreamRequest
+	13, // 24: kv.v1.KVService.AcceptOwnership:input_type -> kv.v1.StreamRequest
+	13, // 25: kv.v1.KVService.DropStream:input_type -> kv.v1.StreamRequest
+	17, // 26: kv.v1.KVService.Commit:input_type -> kv.v1.CommitRequest
+	19, // 27: kv.v1.KVService.ListUncommitted:input_type -> kv.v1.ListUncommittedRequest
+	21, // 28: kv.v1.KVService.ReleaseRecord:input_type -> kv.v1.ReleaseRecordRequest
+	23, // 29: kv.v1.KVService.KVSync:input_type -> kv.v1.KVSyncRequest
+	5,  // 30: kv.v1.KVService.LookupKey:input_type -> kv.v1.LookupKeyRequest
+	14, // 31: kv.v1.KVService.CreateStream:output_type -> kv.v1.StreamInfo
+	14, // 32: kv.v1.KVService.GetStream:output_type -> kv.v1.StreamInfo
+	14, // 33: kv.v1.KVService.GrantAdmin:output_type -> kv.v1.StreamInfo
+	14, // 34: kv.v1.KVService.RenounceAdmin:output_type -> kv.v1.StreamInfo
+	14, // 35: kv.v1.KVService.RevokeAdmin:output_type -> kv.v1.StreamInfo
+	14, // 36: kv.v1.KVService.GrantWriter:output_type -> kv.v1.StreamInfo
+	14, // 37: kv.v1.KVService.RevokeWriter:output_type -> kv.v1.StreamInfo
+	14, // 38: kv.v1.KVService.SetWriterCap:output_type -> kv.v1.StreamInfo
+	14, // 39: kv.v1.KVService.OfferOwnership:output_type -> kv.v1.StreamInfo
+	14, // 40: kv.v1.KVService.WithdrawOffer:output_type -> kv.v1.StreamInfo
+	14, // 41: kv.v1.KVService.AcceptOwnership:output_type -> kv.v1.StreamInfo
+	14, // 42: kv.v1.KVService.DropStream:output_type -> kv.v1.StreamInfo
+	18, // 43: kv.v1.KVService.Commit:output_type -> kv.v1.CommitResponse
+	20, // 44: kv.v1.KVService.ListUncommitted:output_type -> kv.v1.ListUncommittedResponse
+	22, // 45: kv.v1.KVService.ReleaseRecord:output_type -> kv.v1.ReleaseRecordResponse
+	24, // 46: kv.v1.KVService.KVSync:output_type -> kv.v1.KVSyncResponse
+	6,  // 47: kv.v1.KVService.LookupKey:output_type -> kv.v1.LookupKeyResponse
+	31, // [31:48] is the sub-list for method output_type
+	14, // [14:31] is the sub-list for method input_type
+	14, // [14:14] is the sub-list for extension type_name
+	14, // [14:14] is the sub-list for extension extendee
+	0,  // [0:14] is the sub-list for field type_name
 }
 
 func init() { file_kv_v1_kv_proto_init() }
@@ -1703,8 +1927,8 @@ func file_kv_v1_kv_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_kv_v1_kv_proto_rawDesc), len(file_kv_v1_kv_proto_rawDesc)),
-			NumEnums:      4,
-			NumMessages:   19,
+			NumEnums:      5,
+			NumMessages:   21,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

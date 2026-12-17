@@ -33,6 +33,34 @@ func (l List) Encode() []byte {
 	return append(b, datahash.Pack(l.Pieces)...)
 }
 
+// ID is the object id of an encoded piece list: its data hash as a file of
+// chunkSize-byte chunks, the leaves taken over list in place. It hashes any
+// bytes, a list or not.
+func ID(list []byte, chunkSize int64) datahash.Hash {
+	return datahash.Of(chunkSize, int64(len(list)), datahash.Root(leaves(list, chunkSize)))
+}
+
+// PieceIndex is the index of the first piece whose stored data hash is h,
+// and false when l names no such piece.
+func (l List) PieceIndex(h datahash.Hash) (int, bool) {
+	for i, p := range l.Pieces {
+		if p == h {
+			return i, true
+		}
+	}
+	return 0, false
+}
+
+// TrailerLeaf is the stored last leaf of piece i, an aligned piece of
+// chunkSize-byte chunks: a piece whose raw size is a chunk multiple ends with
+// Trailer(l.ContentID, i, len(l.Pieces)) starting a chunk, so its last chunk
+// is the trailer's last, the whole trailer at chunks of 48 bytes or more
+// (private-reads-design.md §6.3, step 4).
+func (l List) TrailerLeaf(i int, chunkSize int64) datahash.Hash {
+	tr := Trailer(l.ContentID, i, len(l.Pieces))
+	return datahash.Leaf(tr[(TrailerSize-1)/chunkSize*chunkSize:])
+}
+
 // CheckListSize refuses a file too large to be a piece list, before it is
 // read.
 func CheckListSize(fileSize int64) error {

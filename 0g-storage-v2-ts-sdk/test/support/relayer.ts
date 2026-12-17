@@ -34,6 +34,48 @@ export interface Refusal {
   accountReason?: string;
   resetsAt?: number;
   consoleUrl?: string;
+  changedAt?: number;
+}
+
+// TicketAsk is what a hot ticket request carried: its signer, none when
+// anonymous (sent with neither signature header); the providers it avoided;
+// its body's grant, owner and object list; and when the fake received it,
+// on its own clock.
+export interface TicketAsk {
+  user?: string;
+  anonymous: boolean;
+  avoid: bigint[];
+  grant?: string;
+  owner?: string;
+  objectList?: Uint8Array;
+  at: number;
+}
+
+// FakeVisibility is one file's visibility row as the fake keeps it: whether
+// it is public, and as an object; when it last changed and its grant
+// cutoff, unix seconds, 0 for never and none.
+export interface FakeVisibility {
+  public: boolean;
+  object: boolean;
+  changedAt: number;
+  grantsCutoff: number;
+}
+
+// VisibilityKind is the statement a visibility request is signed with.
+export type VisibilityKind = "Publish" | "PublishObject" | "Unpublish" | "EndReadGrants";
+
+// VisibilityPlan answers a visibility request: with applied the change is
+// made as the fake makes it, then refuse answered, as a reply lost after the
+// layout applied it; without, refuse is answered with nothing changed.
+export interface VisibilityPlan {
+  refuse?: Refusal;
+  applied?: boolean;
+}
+
+// accountId is the account id the fake gives user's account, which it does
+// not otherwise know: a UUID ending in the address's last 12 hex digits.
+export function accountId(user: string): string {
+  return "00000000-0000-4000-8000-" + user.slice(-12).toLowerCase();
 }
 
 // PartPlan is how the fake answers a part: it stores the part's first store
@@ -49,13 +91,12 @@ export interface PartPlan {
   hangUp?: boolean;
 }
 
-// DownloadPlan is how the fake answers a download's request: with body in
+// DownloadPlan is how a hot node answers a download's request: with body in
 // place of the file's bytes from the byte asked for; declaring length bytes,
 // or no length at all with -1; answering etag as its ETag, or none with
 // noEtag, If-Match checked against it unless ignoreIfMatch; written in
 // pieces of split's sizes, each flushed apart; the stream cut after cutAt
-// bytes, or left silent after stallAt until the client hangs up; or a 404,
-// gone, as for a file deleted since its info was asked. A hot node's may
+// bytes, or left silent after stallAt until the client hangs up. It may
 // also refuse, hang up with no answer, as a dead node does, or stay mute,
 // headers neither, until the client hangs up.
 export interface DownloadPlan {
@@ -68,15 +109,14 @@ export interface DownloadPlan {
   noEtag?: boolean;
   ignoreIfMatch?: boolean;
   split?: number[];
-  gone?: boolean;
   cutAt?: number;
   stallAt?: number;
 }
 
 // FakeHotNode is a hot node the fake hands tickets for: its provider id,
 // and its own server, which serves a stored file to a GET carrying one of
-// its tickets for that file as the relayer's download serves it; any other
-// ticket is refused 401 TICKET_INVALID.
+// its tickets for that file; any other ticket is refused 401
+// TICKET_INVALID.
 export interface FakeHotNode {
   providerId: bigint;
   url: string;
@@ -97,7 +137,7 @@ export class FakeRelayer {
   skewMs = 0;
   readonly uploads: FakeUpload[] = [];
   // Each call, as "begin", "part <from>", "complete", "delete", "list",
-  // "info" or "download".
+  // "ticket", "standing" or "prices".
   readonly calls: string[] = [];
   readonly begins: { resume: boolean; moved: [number, string][] }[] = [];
   readonly completes: [number, string][][] = [];
@@ -113,20 +153,28 @@ export class FakeRelayer {
   onWritten: ((w: { stored: number[][]; moved: [number, string][] }) => void) | undefined;
   onPart: ((u: FakeUpload, from: number, n: number) => PartPlan | undefined) | undefined;
   onComplete: ((u: FakeUpload) => Refusal | undefined) | undefined;
-  // Each download request's Range and If-Match, and how the n-th (0 first)
-  // is answered.
-  readonly downloads: { range?: string; ifMatch?: string }[] = [];
-  onDownload: ((n: number) => DownloadPlan | undefined) | undefined;
+  onDelete: (() => Refusal | undefined) | undefined;
   readonly hotNodes: FakeHotNode[] = [];
-  // Each ticket request: who signed it, and the providers it avoided.
-  readonly ticketAsks: { user: string; avoid: bigint[] }[] = [];
+  // Each ticket request, as it came.
+  readonly ticketAsks: TicketAsk[] = [];
   // What each listing asked for: the signer of its List statement, and its
   // query, as sent.
   readonly listAsks: { user: string; query: string }[] = [];
-  // onTicket may refuse a ticket request; onTicketed may change a ticket's
-  // answer before it is sent.
-  onTicket: ((avoid: bigint[]) => Refusal | undefined) | undefined;
+  // onTicket may refuse a ticket request; onPick may name the provider a
+  // ticket is for, even one the ask avoids, as a layout ignoring avoid for
+  // an outside reader does; onTicketed may change a ticket's answer before
+  // it is sent.
+  onTicket: ((ask: TicketAsk) => Refusal | undefined) | undefined;
+  onPick: ((ask: TicketAsk, now: number) => bigint | undefined) | undefined;
   onTicketed: ((t: Record<string, unknown>) => void) | undefined;
+  // Each file's visibility row, by file id: none is private.
+  readonly visibility = new Map<bigint, FakeVisibility>();
+  // Each signed visibility request: its kind, signer, signedAt and hash.
+  readonly visibilityAsks: { kind: VisibilityKind; user: string; signedAt: bigint; dataHash: string }[] = [];
+  // onVisibility may plan the answer to a visibility request of kind for u.
+  onVisibility: ((kind: VisibilityKind, u: FakeUpload) => VisibilityPlan | undefined) | undefined;
+  // accountOf names user's account in a visibility answer.
+  accountOf: (user: string) => string = accountId;
   // Each hot GET's provider, Range and If-Match, and how the n-th (0 first)
   // is answered.
   readonly hotGets: { provider: bigint; range?: string; ifMatch?: string }[] = [];
@@ -208,10 +256,16 @@ export class FakeRelayer {
     };
     const refuse = (r: Refusal, extra: Record<string, unknown> = {}) =>
       answer(r.status, { code: r.code, reason: r.reason, message: `refused: ${r.reason || r.code}`, retry: r.retry ?? false, ...(r.missing && { missing: r.missing }),
-        ...(r.accountReason && { accountReason: r.accountReason }), ...(r.resetsAt && { resetsAt: r.resetsAt }), ...(r.consoleUrl && { consoleUrl: r.consoleUrl }), ...extra },
+        ...(r.accountReason && { accountReason: r.accountReason }), ...(r.resetsAt && { resetsAt: r.resetsAt }), ...(r.consoleUrl && { consoleUrl: r.consoleUrl }),
+        ...(r.changedAt && { changedAt: r.changedAt }), ...extra },
         r.retryAfter !== undefined ? { "retry-after": String(r.retryAfter) } : {});
-    // signer recovers who signed the request's statement s, or refuses it.
+    // signer recovers who signed the request's statement s, or refuses it:
+    // one with no signature as AUTHORIZATION_MISSING.
     const signer = (s: (signedAt: bigint) => Statement): string | undefined => {
+      if (req.headers["x-0g-signature"] === undefined) {
+        refuse({ status: 401, code: "PermissionDenied", reason: "AUTHORIZATION_MISSING" });
+        return undefined;
+      }
       const signedAt = BigInt(req.headers["x-0g-signed-at"] as string);
       if (Math.abs(Number(signedAt) * 1000 - this.now()) > 900_000) {
         refuse({ status: 401, code: "PermissionDenied", reason: "AUTHORIZATION_EXPIRED" });
@@ -332,11 +386,49 @@ export class FakeRelayer {
       const dataHash = unhex(m[1]!);
       const user = signer((signedAt) => ({ kind: "Delete", dataHash, signedAt }));
       if (!user) return;
+      const hooked = this.onDelete?.();
+      if (hooked) return refuse(hooked);
       const u = this.uploads.find((x) => x.user === user && equal(x.dataHash, dataHash));
       if (!u) return refuse({ status: 404, code: "NotFound", reason: "" });
       const now = !u.deleted;
       u.deleted = true;
       return answer(200, { fileId: String(u.fileId), deletedAt: 1_790_000_000, deletedNow: now, erasing: now ? u.leaves.length : 0 });
+    }
+    if ((m = route.match(/^(PUT|DELETE) \/v1\/files\/([0-9a-f]{64})\/(public|grants)$/)) && !(m[1] === "PUT" && m[3] === "grants")) {
+      // Ordered as the relayer orders them (private-reads-design.md §5.3): a
+      // call asking for the current state succeeds and writes nothing; a
+      // change applies only when signed after the row's changedAt, and is
+      // AUTHORIZATION_MISMATCH carrying it otherwise. Ending grants moves the
+      // cutoff to the statement's signedAt capped at the fake's clock, never
+      // back (§6.4).
+      const object = url.searchParams.get("object");
+      if (object !== null && !(m[1] === "PUT" && (object === "true" || object === "false"))) return refuse({ status: 400, code: "InvalidArgument", reason: "" });
+      const kind: VisibilityKind = m[3] === "grants" ? "EndReadGrants" : m[1] === "DELETE" ? "Unpublish" : object === "true" ? "PublishObject" : "Publish";
+      this.calls.push(kind === "EndReadGrants" ? "end grants" : kind === "Unpublish" ? "unpublish" : "publish");
+      const dataHash = unhex(m[2]!);
+      let at = 0n;
+      const user = signer((signedAt) => { at = signedAt; return { kind, dataHash, signedAt }; });
+      if (!user) return;
+      this.visibilityAsks.push({ kind, user, signedAt: at, dataHash: m[2]! });
+      const u = this.uploads.find((x) => x.user === user && equal(x.dataHash, dataHash) && !x.deleted);
+      if (!u) return refuse({ status: 404, code: "NotFound", reason: "" });
+      const plan = this.onVisibility?.(kind, u) ?? {};
+      if (plan.refuse && !plan.applied) return refuse(plan.refuse);
+      let v = this.visibility.get(u.fileId);
+      if (!v) this.visibility.set(u.fileId, (v = { public: false, object: false, changedAt: 0, grantsCutoff: 0 }));
+      if (kind === "EndReadGrants") {
+        v.grantsCutoff = Math.max(v.grantsCutoff, Math.min(Number(at), Math.floor(this.now() / 1000)));
+        if (plan.refuse) return refuse(plan.refuse);
+        return answer(200, { fileId: String(u.fileId), grantsCutoff: v.grantsCutoff });
+      }
+      const pub = kind !== "Unpublish";
+      const obj = kind === "PublishObject";
+      if (v.public !== pub || v.object !== obj) {
+        if (Number(at) <= v.changedAt) return refuse({ status: 401, code: "PermissionDenied", reason: "AUTHORIZATION_MISMATCH", changedAt: v.changedAt });
+        Object.assign(v, { public: pub, object: obj, changedAt: Number(at) });
+      }
+      if (plan.refuse) return refuse(plan.refuse);
+      return answer(200, { fileId: String(u.fileId), public: v.public, object: v.object, accountId: this.accountOf(u.user) });
     }
     if (route === "GET /v1/files") {
       this.calls.push("list");
@@ -348,22 +440,36 @@ export class FakeRelayer {
       const mine = this.uploads.filter((u) => u.user.toLowerCase() === user.toLowerCase() && u.status === "AVAILABLE" && !u.deleted && (before === 0n || u.fileId < before)).reverse();
       const page = mine.slice(0, limit);
       return answer(200, {
-        files: page.map((u) => ({ fileId: String(u.fileId), dataHash: hex(u.dataHash), fileSize: Number(u.size), availableAt: 1_790_000_000 + Number(u.fileId) })),
+        files: page.map((u) => ({
+          fileId: String(u.fileId), dataHash: hex(u.dataHash), fileSize: Number(u.size), availableAt: 1_790_000_000 + Number(u.fileId),
+          public: this.visibility.get(u.fileId)?.public ?? false, object: this.visibility.get(u.fileId)?.object ?? false,
+        })),
         ...(mine.length > limit && { next: String(page[page.length - 1]!.fileId) }),
       });
     }
     if ((m = route.match(/^POST \/v1\/hot\/([0-9a-f]{64})$/))) {
       this.calls.push("ticket");
       const dataHash = unhex(m[1]!);
-      const user = signer((signedAt) => ({ kind: "HotDownload", dataHash, signedAt }));
-      if (!user) return;
-      const avoid = ((JSON.parse(body.toString()) as { avoid?: string[] }).avoid ?? []).map(BigInt);
-      this.ticketAsks.push({ user, avoid });
+      const b = JSON.parse(body.toString()) as { avoid?: string[]; grant?: string; owner?: string; objectList?: string };
+      const ask: TicketAsk = {
+        anonymous: true, avoid: (b.avoid ?? []).map(BigInt), ...(b.grant !== undefined && { grant: b.grant }), ...(b.owner !== undefined && { owner: b.owner }),
+        ...(b.objectList !== undefined && { objectList: new Uint8Array(Buffer.from(b.objectList, "base64")) }), at: this.now(),
+      };
+      // An ask is anonymous only with neither signature header.
+      if (req.headers["x-0g-signature"] !== undefined || req.headers["x-0g-signed-at"] !== undefined) {
+        const user = signer((signedAt) => ({ kind: "HotDownload", dataHash, signedAt }));
+        if (!user) return;
+        ask.user = user;
+        ask.anonymous = false;
+      }
+      this.ticketAsks.push(ask);
+      const avoid = ask.avoid;
       const u = this.uploads.find((x) => hex(x.dataHash) === m![1] && x.status === "AVAILABLE" && !x.deleted);
       if (!u) return refuse({ status: 404, code: "NotFound", reason: "" });
-      const hooked = this.onTicket?.(avoid);
+      const hooked = this.onTicket?.(ask);
       if (hooked) return refuse(hooked);
-      const node = this.hotNodes.find((n) => !avoid.includes(n.providerId));
+      const picked = this.onPick?.(ask, ask.at);
+      const node = picked !== undefined ? this.hotNodes.find((n) => n.providerId === picked) : this.hotNodes.find((n) => !avoid.includes(n.providerId));
       if (!node) return refuse({ status: 503, code: "Unavailable", reason: "NO_HOT_NODE", retry: true, retryAfter: 1 });
       const ticket = `ticket-${this.tickets.size + 1}`;
       this.tickets.set(ticket, { provider: node.providerId, dataHash: m[1]! });
@@ -388,18 +494,12 @@ export class FakeRelayer {
       if (refusal) return refuse(refusal);
       return answer(200, this.prices);
     }
-    if ((m = route.match(/^GET \/v1\/files\/([0-9a-f]{64})(\/info)?$/))) {
-      const u = this.uploads.find((x) => hex(x.dataHash) === m![1] && x.status === "AVAILABLE" && !x.deleted);
-      this.calls.push(m[2] ? "info" : "download");
-      if (!u) return refuse({ status: 404, code: "NotFound", reason: "" });
-      if (m[2]) return answer(200, { fileSize: Number(u.size), chunkSize: Number(this.chunkSize), chunks: u.leaves.length, fileIds: [String(u.fileId)] });
-      return this.download(u, req, res, refuse);
-    }
     return refuse({ status: 404, code: "NotFound", reason: "" });
   }
 
   // hotGet serves provider's node's GET of a stored file on one of its
-  // tickets for that file, as the relayer's download serves it.
+  // tickets for that file: the whole file, or from a Range's first byte,
+  // against If-Match.
   private async hotGet(provider: bigint, req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
     req.resume(); // a GET has no body to read
     const range = req.headers.range;
@@ -419,16 +519,6 @@ export class FakeRelayer {
     return this.serveBytes(u, req, res, refuse, plan);
   }
 
-  // download streams u's bytes as the relayer does (relayer-design.md §6.3):
-  // the whole file, or from a Range's first byte, against If-Match.
-  private async download(u: FakeUpload, req: http.IncomingMessage, res: http.ServerResponse, refuse: (r: Refusal) => void): Promise<void> {
-    const range = req.headers.range;
-    const ifMatch = req.headers["if-match"] as string | undefined;
-    const plan = this.onDownload?.(this.downloads.length) ?? {};
-    this.downloads.push({ ...(range !== undefined && { range }), ...(ifMatch !== undefined && { ifMatch }) });
-    return this.serveBytes(u, req, res, refuse, plan);
-  }
-
   // serveBytes answers a download of u as plan says.
   private async serveBytes(u: FakeUpload, req: http.IncomingMessage, res: http.ServerResponse, refuse: (r: Refusal) => void, plan: DownloadPlan): Promise<void> {
     const range = req.headers.range;
@@ -436,7 +526,6 @@ export class FakeRelayer {
     if (plan.hangUp) return void req.socket.destroy();
     if (plan.refuse) return refuse(plan.refuse);
     if (plan.mute) return void (await new Promise((r) => req.socket.once("close", r)));
-    if (plan.gone) return refuse({ status: 404, code: "NotFound", reason: "" });
     const etag = plan.etag ?? `"${hex(u.dataHash)}"`;
     if (ifMatch !== undefined && ifMatch !== etag && !plan.ignoreIfMatch) return refuse({ status: 412, code: "FailedPrecondition", reason: "" });
     const from = range === undefined ? 0 : Number(/^bytes=(\d+)-$/.exec(range)![1]);

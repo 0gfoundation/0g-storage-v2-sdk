@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"time"
 
 	"google.golang.org/grpc"
 
@@ -11,8 +12,8 @@ import (
 	layoutv1 "github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-common/proto/gen/layoutv1"
 )
 
-// Client uploads and downloads files over node connections it keeps from one
-// file to the next. A file sent alone dials every node it touches — a TCP and
+// Client uploads files over node connections it keeps from one file to the
+// next. A file sent alone dials every node it touches — a TCP and
 // a verified TLS handshake each, in chain order — and mints the user's TLS
 // identity, all of which costs a small file more than its bytes do. A Client
 // mints the identity once and dials a node once, on first use; its later files
@@ -28,13 +29,19 @@ import (
 // does, and uploads for the user each call names: a user's own Client for that
 // user, a relayer's for every user, each of whose calls carries that user's
 // signed statement. Make one per process, with NewClient, and Close it at the
-// end. The package-level UploadFile, Download and DownloadByHash are each a
-// Client made for one file.
+// end. The package-level UploadFile is a Client made for one file.
+//
+// FileByHash and ReadRange are a hot node's reads, not a user's: they need a
+// hot node key, which reads under rule 5 (the content it holds a live hot
+// ticket for), and each Read carries the copy's node read ticket, renewed
+// through GetReadTickets a minute before it expires. Users download through
+// the relayer's hot reader (relayclient).
 type Client struct {
-	svc  layoutv1.LayoutServiceClient // nil in a Client made for Download alone
+	svc  layoutv1.LayoutServiceClient
 	pc   *placement.Client
 	pool *unitPool
 	opts Options
+	now  func() time.Time // the clock read tickets are timed by; tests set it
 }
 
 // NewClient returns a Client over conn, the layout service's connection (see
@@ -50,11 +57,11 @@ func NewClient(conn grpc.ClientConnInterface, opts Options) (*Client, error) {
 
 // newClient is NewClient over already-resolved opts.
 func newClient(svc layoutv1.LayoutServiceClient, pc *placement.Client, opts Options) *Client {
-	return &Client{svc: svc, pc: pc, pool: newUnitPool(opts), opts: opts}
+	return &Client{svc: svc, pc: pc, pool: newUnitPool(opts), opts: opts, now: time.Now}
 }
 
 // Close closes the Client's node connections, and the Client with them: a
-// later UploadFile, Download or DownloadByHash fails at once, before any RPC.
+// later UploadFile, FileByHash or ReadRange fails at once, before any RPC.
 // An operation still running fails at its next node RPC, or at the one in
 // flight; an upload re-tokens nothing, as no position can be written.
 func (c *Client) Close() error {
@@ -66,8 +73,8 @@ func (c *Client) Close() error {
 // connections of the nodes it no longer names. A long-running server calls it
 // periodically: the Client's other methods place positions from the layout it
 // holds, read when it holds none and again when a node reports a newer epoch,
-// so they make no GetLayout call of their own. Only UploadFile, UploadRecord
-// and DownloadByHash read it first, as a process sending one file needs.
+// so they make no GetLayout call of their own. Only UploadFile and
+// UploadRecord read it first, as a process sending one file needs.
 func (c *Client) Refresh(ctx context.Context) error {
 	if err := c.pool.checkOpen(); err != nil {
 		return err
@@ -120,28 +127,4 @@ func UploadFile(ctx context.Context, conn grpc.ClientConnInterface, user string,
 	c := newClient(layoutv1.NewLayoutServiceClient(conn), placement.New(conn), opts)
 	defer c.Close()
 	return c.UploadFile(ctx, user, r, size)
-}
-
-// Download is Client.Download from pc's layout cache, over connections made
-// for this one file and closed after it. option is as in UploadFile.
-func Download(ctx context.Context, pc *placement.Client, m Manifest, w io.Writer, option ...Options) error {
-	opts, err := resolveOptions(option)
-	if err != nil {
-		return err
-	}
-	c := newClient(nil, pc, opts)
-	defer c.Close()
-	return c.Download(ctx, m, w)
-}
-
-// DownloadByHash is Client.DownloadByHash through a Client made for this one
-// file and closed after it. option is as in UploadFile.
-func DownloadByHash(ctx context.Context, conn grpc.ClientConnInterface, dataHash []byte, w io.Writer, option ...Options) error {
-	opts, err := resolveOptions(option)
-	if err != nil {
-		return err
-	}
-	c := newClient(layoutv1.NewLayoutServiceClient(conn), placement.New(conn), opts)
-	defer c.Close()
-	return c.DownloadByHash(ctx, dataHash, w)
 }

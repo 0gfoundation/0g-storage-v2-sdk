@@ -26,7 +26,11 @@ func newRig(t *testing.T) *rig {
 	t.Helper()
 	g := &rig{i: kvexample.Start(t)}
 	g.rec = sdktest.Recording(g.i.Conn())
-	g.c = sdk.New(g.rec)
+	c, err := sdk.New(g.rec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.c = c
 	raw := kvinstancev1.NewInstanceClient(g.i.Conn())
 	ctx := context.Background()
 	info, err := raw.CreateStream(ctx, &kvinstancev1.CreateStreamRequest{Name: "s"})

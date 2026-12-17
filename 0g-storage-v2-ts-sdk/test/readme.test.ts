@@ -38,43 +38,100 @@ describe("the README", () => {
     expect(guide).not.toContain("mgmtKey: process.env");
   });
 
-  // The raw-HTTP <video> example asks again for the same node once its
-  // ticket brought bytes: a replayed or looping video spends a ticket
-  // (twice the file), which is no node's failure, so even with one hot node
-  // playback goes on; a node that sends nothing is avoided. Three tickets
-  // in a row on which playback never moves on end it, bytes or not, so an
-  // error that recurs after the first frame stops after three.
-  it("renews a spent ticket in its <video> example, avoiding only nodes that sent nothing, three tickets without playback at most", async () => {
+  // Files are private to their account until published or shared, every
+  // download reads hot nodes, an object delete reads its list as a billed
+  // download, and the operators still hold the bytes in plaintext. Nothing
+  // teaches files public by default, a free download or the relayer's
+  // removed routes.
+  it("teaches private reads", async () => {
+    const guide = (await readFile(fileURLToPath(new URL("../README.md", import.meta.url)), "utf8")).split(/\s+/).join(" ");
+    for (const want of ["Files are private to their account", "not found, or not readable with this key", "hold the bytes in plaintext", "sees every file that is downloaded", "billed as a download", "NO_HOT_NODE"]) {
+      expect(guide).toContain(want);
+    }
+    expect(guide).not.toMatch(/Files are public|served free|Anyone reads a file|downloads are open|hot: true|\/v1\/objects/);
+  });
+
+  // A download reads with a key, a grant or neither (a public file, owner
+  // naming who pays); a listed file says whether it is public; an outside
+  // reader's refusals and the hot wait are named.
+  it("teaches downloads with a key, a grant or neither", async () => {
+    const guide = (await readFile(fileURLToPath(new URL("../README.md", import.meta.url)), "utf8")).split(/\s+/).join(" ");
+    for (const want of ["download(dataHash, \"photo.jpg\", { grant })", "download(dataHash, \"photo.jpg\", { owner })", "downloadObject(objectId, \"disk.img\", { grant })", "without a `userKey`", "public, object", "OwnerCannotPayError", "OWNER_CANNOT_PAY", "HOT_BUSY", "up to 3 minutes", "Retry-After", "gives no answer and is named again", "not found, or not readable with this key or grant"]) {
+      expect(guide).toContain(want);
+    }
+  });
+
+  // Sharing and publishing: each call, its answer and its bounds, the
+  // exports that go with them, what outside readers cost the account, and
+  // that an app sharing its users' uploads never shares them as objects.
+  it("teaches sharing and publishing", async () => {
+    const guide = (await readFile(fileURLToPath(new URL("../README.md", import.meta.url)), "utf8")).split(/\s+/).join(" ");
+    for (const want of ["## Sharing and publishing", "client.share(dataHash", "client.shareObject(objectId", "client.endLinks(dataHash)", "client.setPublic(dataHash, true)", "client.publishObject(objectId)", "{ public: true }", "expiresInSecs", "604800", "shareExpiresInSecs", "DEFAULT_SHARE_EXPIRES_IN_SECS", "MAX_GRANT_LIFE_SECS", "decodeGrant", "`Grant`", "`Link`", "`Published`", "`LinksEnded`", "stored and private", "clock is behind", "never `shareObject`", "storage.publish", "whose member is the account's own id", "set an account budget", "unverified"]) {
+      expect(guide).toContain(want);
+    }
+  });
+
+  // A page plays a file by setting an element's src to a link, a share
+  // link or a public file's: it signs nothing and renews nothing, since the
+  // relayer answers each GET with a 307 to a fresh ticket.
+  it("plays a file in a <video> from a link, signing and renewing nothing", async () => {
     const guide = await readFile(fileURLToPath(new URL("../README.md", import.meta.url)), "utf8");
-    const start = guide.indexOf('const video = document.querySelector("video");');
+    const start = guide.indexOf("function linkOf(");
     expect(start).toBeGreaterThan(0);
     const snippet = guide.slice(start, guide.indexOf("```", start));
-    const play = async (events: string[]) => {
-      const handlers: Record<string, (() => unknown)[]> = {};
-      const video = {
-        src: "", currentTime: 0,
-        addEventListener: (type: string, h: () => unknown) => { (handlers[type] ??= []).push(h); },
-        play: async () => {},
-      };
-      const asked: unknown[][] = [];
-      const hotTicket = async (_signer: unknown, _hash: string, avoid: unknown[] = []) => {
-        asked.push(avoid);
-        return { url: `https://hot.example/${asked.length}`, providerId: 7, expiresAt: Date.now() / 1000 + 3600 };
-      };
-      const AsyncFunction = Object.getPrototypeOf(async () => {}).constructor as new (...args: string[]) => (...args: unknown[]) => Promise<void>;
-      await new AsyncFunction("document", "hotTicket", "signer", "dataHash", snippet)({ querySelector: () => video }, hotTicket, {}, "ab");
-      for (const e of events) {
-        if (e === "timeupdate") video.currentTime += 1; // playback moves on
-        for (const h of handlers[e] ?? []) await h();
-      }
-      return asked;
+    const AsyncFunction = Object.getPrototypeOf(async () => {}).constructor as new (...args: string[]) => (...args: unknown[]) => Promise<unknown>;
+    const video = { src: "" };
+    const grant = "g".repeat(152);
+    const run = (tail: string) => new AsyncFunction("document", "RELAYER", "dataHash", "grant", snippet + tail)({ querySelector: () => video }, "https://relayer.example", "ab", grant);
+    await run("");
+    expect(video.src).toBe(`https://relayer.example/v1/files/ab?grant=${grant}`);
+    expect(await run("\nreturn linkOf(dataHash, { owner: \"acc\" });")).toBe("https://relayer.example/v1/files/ab?owner=acc");
+    expect(guide).toContain("/v1/files/${dataHash}?owner=${accountId}");
+    expect(guide).not.toContain('addEventListener("error"');
+  });
+
+  // A page asks for a ticket itself signed with a key, or anonymously with
+  // a grant or an owner: no signature header then, the grant in the body.
+  it("asks for a ticket anonymously with a grant, sending no signature", async () => {
+    const guide = await readFile(fileURLToPath(new URL("../README.md", import.meta.url)), "utf8");
+    const start = guide.indexOf("async function hotTicket(");
+    expect(start).toBeGreaterThan(0);
+    const snippet = guide.slice(start, guide.indexOf("```", start));
+    const asked: { path: string; headers: Record<string, string>; body: string }[] = [];
+    const call = async (_method: string, path: string, opts: { headers: Record<string, string>; body: string }) => {
+      asked.push({ path, ...opts });
+      return { url: "https://hot.example/t" };
     };
-    const replayed = await play(Array.from({ length: 5 }, () => ["loadeddata", "timeupdate", "error"]).flat());
-    expect(replayed).toEqual([[], [], [], [], [], []]);
-    expect(await play(["error", "error", "error", "error"])).toEqual([[], [7], [7]]);
-    const stuck = await play(Array.from({ length: 5 }, () => ["loadeddata", "error"]).flat());
-    expect(stuck).toEqual([[], [], []]);
-    // Playback moving on gives the ticket that played a fresh count.
-    expect(await play(["loadeddata", "error", "loadeddata", "timeupdate", "error", "error", "error"])).toEqual([[], [], [], [7]]);
+    const signed = async () => ({ "X-0G-Signature": "0x00", "X-0G-Signed-At": "1" });
+    const fetched: string[] = [];
+    const fetch = async (url: string) => { fetched.push(url); return {}; };
+    const AsyncFunction = Object.getPrototypeOf(async () => {}).constructor as new (...args: string[]) => (...args: unknown[]) => Promise<unknown>;
+    await new AsyncFunction("call", "signed", "fetch", "dataHash", "grant", snippet)(call, signed, fetch, "ab", "g".repeat(152));
+    expect(asked).toHaveLength(1);
+    const [ask] = asked;
+    expect(ask!.path).toBe("/v1/hot/ab");
+    expect(Object.keys(ask!.headers)).not.toContain("X-0G-Signature");
+    expect(JSON.parse(ask!.body)).toMatchObject({ avoid: [], grant: "g".repeat(152) });
+    expect(fetched).toEqual(["https://hot.example/t"]);
+  });
+
+  // The browser section signs the visibility statements, calls their
+  // routes, reads a listed file's visibility and the changedAt of a refused
+  // change, and gives the relayer's ticket and link rates per client.
+  it("publishes, unpublishes and ends links over HTTP", async () => {
+    const guide = (await readFile(fileURLToPath(new URL("../README.md", import.meta.url)), "utf8")).split(/\s+/).join(" ");
+    for (const want of ["Publish: [{ name: \"dataHash\", type: \"bytes32\" }, { name: \"signedAt\", type: \"uint64\" }]", "PublishObject: [", "Unpublish: [", "EndReadGrants: [", "`/v1/files/${dataHash}/public`", "`/v1/files/${dataHash}/public?object=true`", "`/v1/files/${dataHash}/grants`", "{ fileId, public, object, accountId }", "{ fileId, grantsCutoff }", "availableAt, public, object", "changedAt", "`publish`", "10 unsigned hot ticket requests", "20 link requests", "256 ticket requests in flight"]) {
+      expect(guide).toContain(want);
+    }
+    expect(guide).not.toContain("2 unsigned hot ticket requests");
+  });
+
+  // The KV section teaches a guarded instance's client: the key with the
+  // instance's address, the TLS rule, runTxn's retries and the errors.
+  it("teaches the KV client", async () => {
+    const guide = await readFile(fileURLToPath(new URL("../README.md", import.meta.url)), "utf8");
+    for (const want of ["KvClient.dial(", "instanceAddress", "insecureTransport", "NODE_TLS_REJECT_UNAUTHORIZED=0", "runTxn", "KvAbortError", "KvUnknownOutcomeError", "KvLevelError", "KvInstanceMismatchError", "KvDomainMismatchError", "storage.kv", "examples/kv.ts", "PEM text, or the path of a PEM file", "await kv.grantWriter(stream, info.creatorPrincipal)", "npm run build", "up to about 10 minutes"]) {
+      expect(guide).toContain(want);
+    }
   });
 });

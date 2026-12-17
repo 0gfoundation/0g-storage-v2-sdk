@@ -41,6 +41,10 @@ const (
 	LayoutService_ReportHotUsage_FullMethodName       = "/layout.v1.LayoutService/ReportHotUsage"
 	LayoutService_FilesAvailable_FullMethodName       = "/layout.v1.LayoutService/FilesAvailable"
 	LayoutService_GetPrices_FullMethodName            = "/layout.v1.LayoutService/GetPrices"
+	LayoutService_GetReadTickets_FullMethodName       = "/layout.v1.LayoutService/GetReadTickets"
+	LayoutService_VerifyFile_FullMethodName           = "/layout.v1.LayoutService/VerifyFile"
+	LayoutService_SetFileVisibility_FullMethodName    = "/layout.v1.LayoutService/SetFileVisibility"
+	LayoutService_EndReadGrants_FullMethodName        = "/layout.v1.LayoutService/EndReadGrants"
 )
 
 // LayoutServiceClient is the client API for LayoutService service.
@@ -60,20 +64,32 @@ const (
 // whose user-context binding recovers to an address on the [auth] relayers
 // list, the billed user's signed statement in authorization
 // (relayer-design.md §3): a relayer carries what the user signed and is
-// refused every KV call. AuthorizeHotDownload comes from a relayer alone,
-// carrying the downloader's HotDownload statement: only a relayer signs the
-// ticket it asks for. GetStanding and ListFiles show the user's account
+// refused every KV call. AuthorizeHotDownload is relayer-gated
+// (private-reads-design.md §13.1): it comes from a listed relayer alone,
+// carrying the reader's HotDownload statement, or none for an anonymous
+// reader, whose client address the relayer names in zg-client-ip; the
+// layout signs the ticket it answers and the relayer checks that signature
+// before handing the ticket out. GetStanding and ListFiles show the user's account
 // (storage-accounts-design.md §6), so they too require a user-context binding
 // that controls user, or from a relayer the user's Standing or List
-// statement. GetLayout, GetFile, GetFileByHash, GetReconfigStatus,
-// FilesAvailable and GetPrices are open reads.
+// statement. GetLayout, GetReconfigStatus and GetPrices are open reads;
+// FilesAvailable answers a [hot] node's binding alone, checked in its
+// handler (private-reads-design.md §9.3). GetFile, GetFileByHash and
+// GetReadTickets need a user-context binding, Unauthenticated without one,
+// and their handlers apply the read rule (private-reads-design.md §4.6);
+// VerifyFile is operator-gated, like the admin RPCs. SetFileVisibility and
+// EndReadGrants change who may read a user's file, so they require a
+// user-context binding that controls user (private-reads-design.md §13.1),
+// or from a relayer the user's Publish, PublishObject, Unpublish or
+// EndReadGrants statement.
 // AnnounceNode is gated by its own handler: the node's cert binding must
 // recover to the announced provider's on-chain operator. So is
 // ReportHotUsage: the hot node's binding must recover to a key on the
 // layout's [hot] nodes list (hot-storage-design.md §8.1). With [auth]
 // insecure = true (dev only) there are no bindings: a user-gated call's
 // signer is the one the request names, unproven, still resolved through the
-// account service, and the operator-gated calls pass unchecked.
+// account service, the operator-gated calls pass unchecked, and a read-gated
+// call passes with no binding.
 //
 // The transactional-KV calls are a separate service, kv.v1.KVService
 // (kv/v1/kv.proto), which the layout serves beside this one; only the kv block
@@ -88,10 +104,17 @@ type LayoutServiceClient interface {
 	SubmitUpload(ctx context.Context, in *SubmitUploadRequest, opts ...grpc.CallOption) (*SubmitUploadResponse, error)
 	// CompleteUpload marks an upload's positions as written and probes availability.
 	CompleteUpload(ctx context.Context, in *CompleteUploadRequest, opts ...grpc.CallOption) (*CompleteUploadResponse, error)
-	// GetFile returns metadata and status for a previously submitted file.
+	// GetFile returns metadata and status for a previously submitted file: to
+	// a key with storage.read on, its own account's file (metadata, status,
+	// upload times and chunk hashes, no positions); to a listed relayer, its
+	// upload metadata (relayer-design.md §3.5); NotFound to anyone else, and
+	// for a KV record (private-reads-design.md §4.6, §8.5). Read-gated.
 	GetFile(ctx context.Context, in *GetFileRequest, opts ...grpc.CallOption) (*GetFileResponse, error)
-	// GetFileByHash finds AVAILABLE files by data hash, across users: the chunk
-	// hashes once, and up to four copies to read from. Ungated: reads are open.
+	// GetFileByHash finds AVAILABLE files by data hash, the chunk hashes once:
+	// to a key with storage.read on, its own account's copy (the file id
+	// alone); to a listed hot node holding a live hot ticket for the content,
+	// up to four copies with positions and read tickets; NotFound to anyone
+	// else (private-reads-design.md §4.6). Read-gated.
 	GetFileByHash(ctx context.Context, in *GetFileByHashRequest, opts ...grpc.CallOption) (*GetFileByHashResponse, error)
 	// ListFiles lists the AVAILABLE files of user's account, newest first:
 	// descending file id, which grows in submission order (a file's id is its
@@ -157,11 +180,28 @@ type LayoutServiceClient interface {
 	// way planned work longer than [health] auto_replace_after_secs avoids
 	// having the node replaced. A hold is durable; until = 0 releases it.
 	HoldReplacement(ctx context.Context, in *HoldReplacementRequest, opts ...grpc.CallOption) (*HoldReplacementResponse, error)
-	// AuthorizeHotDownload authorizes a hot download for the user the call is
-	// made for (hot-storage-design.md §5): the file is available, the user's
-	// verdict does not stop it, a live hot node is picked and the ticket
-	// recorded.
-	// On the relayer branch it carries the user's HotDownload statement.
+	// AuthorizeHotDownload authorizes a hot download for the reader the call
+	// is made for (hot-storage-design.md §5) by the read rule
+	// (private-reads-design.md §4.3). An object_list carried must decode as a
+	// piece list, else InvalidArgument; a grant carried then passes its token
+	// checks, naming data_hash, or the list's object id when a list is sent,
+	// before any lookup, else READ_GRANT_INVALID or READ_GRANT_EXPIRED (§6.2).
+	// The candidates: the reader's own account's copy, when its key's read
+	// flag is on; then the copy the grant grants, its signer's account's, its
+	// ticket expiring with the grant, or, with a list, the piece's file of the
+	// account whose list a ReadObject grant grants, else of each account that
+	// published the list as an object, when the file passes the piece checks
+	// (§6.3); then the public copies, the reader's own account's first, at
+	// most MaxPublicCandidates, or owner_account_id's alone; none is NotFound,
+	// as for a hash no file has (§4.4). The first
+	// copy admitted is billed to its owner: a reader of the owning account
+	// under its own principal and key, its verdict weighed; anyone else on the
+	// owner's account line, OWNER_CANNOT_PAY when the owner refuses, HOT_BUSY
+	// past the outside admissions in flight (§7). A live hot node is picked
+	// and the ticket recorded and signed.
+	// A relayer carries the reader's HotDownload statement; a call carrying
+	// none is an anonymous reader's, which names its client's address in
+	// zg-client-ip (InvalidArgument without one).
 	AuthorizeHotDownload(ctx context.Context, in *AuthorizeHotDownloadRequest, opts ...grpc.CallOption) (*AuthorizeHotDownloadResponse, error)
 	// GetStanding answers the signing key's standing from its cached verdict
 	// (storage-accounts-design.md §13).
@@ -169,12 +209,35 @@ type LayoutServiceClient interface {
 	// ReportHotUsage takes a hot node's usage report and heartbeat (§8.1) and
 	// answers the data hashes deleted since its previous report (§7.4).
 	ReportHotUsage(ctx context.Context, in *ReportHotUsageRequest, opts ...grpc.CallOption) (*ReportHotUsageResponse, error)
-	// FilesAvailable answers, per data hash, whether any available file has it.
+	// FilesAvailable answers a [hot] node, per data hash, whether any available
+	// file has it; anyone else is PermissionDenied, code-only.
 	FilesAvailable(ctx context.Context, in *FilesAvailableRequest, opts ...grpc.CallOption) (*FilesAvailableResponse, error)
 	// GetPrices answers the prices in effect to anyone, without a key
 	// (storage-accounts-design.md §13): Unavailable, account reason no_price,
 	// until a storage and a hot price are recorded.
 	GetPrices(ctx context.Context, in *GetPricesRequest, opts ...grpc.CallOption) (*GetPricesResponse, error)
+	// GetReadTickets answers read tickets for a file's copy: at most
+	// MaxTicketsPerCopy (32), the range holding position first, then the next
+	// in position order (private-reads-design.md §10.3, §13.1). It answers a
+	// hot node under rule 5 and a kv-flagged key under the KV rule; a key that
+	// resolves with storage.kv off and is no hot node's gets the account
+	// refusal limit_kv, decided before any lookup, and anyone else NotFound. A
+	// position in none of the file's ranges is InvalidArgument, decided after
+	// the rule. Read-gated (§4.6).
+	GetReadTickets(ctx context.Context, in *GetReadTicketsRequest, opts ...grpc.CallOption) (*GetReadTicketsResponse, error)
+	// VerifyFile reads, from one provider's node with the layout's own binding,
+	// each chunk of a file that provider holds and checks it against the
+	// file's leaves (private-reads-design.md §10.8). Operator-gated; one runs
+	// at a time.
+	VerifyFile(ctx context.Context, in *VerifyFileRequest, opts ...grpc.CallOption) (*VerifyFileResponse, error)
+	// SetFileVisibility makes a file of user's account public, an object's
+	// publish, or private again, and answers the state after the call
+	// (private-reads-design.md §5.2, §5.3). User-gated.
+	SetFileVisibility(ctx context.Context, in *SetFileVisibilityRequest, opts ...grpc.CallOption) (*SetFileVisibilityResponse, error)
+	// EndReadGrants sets a file's grant cutoff: every read grant signed at or
+	// before it grants nothing for the file (private-reads-design.md §6.4).
+	// User-gated.
+	EndReadGrants(ctx context.Context, in *EndReadGrantsRequest, opts ...grpc.CallOption) (*EndReadGrantsResponse, error)
 }
 
 type layoutServiceClient struct {
@@ -405,6 +468,46 @@ func (c *layoutServiceClient) GetPrices(ctx context.Context, in *GetPricesReques
 	return out, nil
 }
 
+func (c *layoutServiceClient) GetReadTickets(ctx context.Context, in *GetReadTicketsRequest, opts ...grpc.CallOption) (*GetReadTicketsResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(GetReadTicketsResponse)
+	err := c.cc.Invoke(ctx, LayoutService_GetReadTickets_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *layoutServiceClient) VerifyFile(ctx context.Context, in *VerifyFileRequest, opts ...grpc.CallOption) (*VerifyFileResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(VerifyFileResponse)
+	err := c.cc.Invoke(ctx, LayoutService_VerifyFile_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *layoutServiceClient) SetFileVisibility(ctx context.Context, in *SetFileVisibilityRequest, opts ...grpc.CallOption) (*SetFileVisibilityResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(SetFileVisibilityResponse)
+	err := c.cc.Invoke(ctx, LayoutService_SetFileVisibility_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *layoutServiceClient) EndReadGrants(ctx context.Context, in *EndReadGrantsRequest, opts ...grpc.CallOption) (*EndReadGrantsResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(EndReadGrantsResponse)
+	err := c.cc.Invoke(ctx, LayoutService_EndReadGrants_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // LayoutServiceServer is the server API for LayoutService service.
 // All implementations must embed UnimplementedLayoutServiceServer
 // for forward compatibility.
@@ -422,20 +525,32 @@ func (c *layoutServiceClient) GetPrices(ctx context.Context, in *GetPricesReques
 // whose user-context binding recovers to an address on the [auth] relayers
 // list, the billed user's signed statement in authorization
 // (relayer-design.md §3): a relayer carries what the user signed and is
-// refused every KV call. AuthorizeHotDownload comes from a relayer alone,
-// carrying the downloader's HotDownload statement: only a relayer signs the
-// ticket it asks for. GetStanding and ListFiles show the user's account
+// refused every KV call. AuthorizeHotDownload is relayer-gated
+// (private-reads-design.md §13.1): it comes from a listed relayer alone,
+// carrying the reader's HotDownload statement, or none for an anonymous
+// reader, whose client address the relayer names in zg-client-ip; the
+// layout signs the ticket it answers and the relayer checks that signature
+// before handing the ticket out. GetStanding and ListFiles show the user's account
 // (storage-accounts-design.md §6), so they too require a user-context binding
 // that controls user, or from a relayer the user's Standing or List
-// statement. GetLayout, GetFile, GetFileByHash, GetReconfigStatus,
-// FilesAvailable and GetPrices are open reads.
+// statement. GetLayout, GetReconfigStatus and GetPrices are open reads;
+// FilesAvailable answers a [hot] node's binding alone, checked in its
+// handler (private-reads-design.md §9.3). GetFile, GetFileByHash and
+// GetReadTickets need a user-context binding, Unauthenticated without one,
+// and their handlers apply the read rule (private-reads-design.md §4.6);
+// VerifyFile is operator-gated, like the admin RPCs. SetFileVisibility and
+// EndReadGrants change who may read a user's file, so they require a
+// user-context binding that controls user (private-reads-design.md §13.1),
+// or from a relayer the user's Publish, PublishObject, Unpublish or
+// EndReadGrants statement.
 // AnnounceNode is gated by its own handler: the node's cert binding must
 // recover to the announced provider's on-chain operator. So is
 // ReportHotUsage: the hot node's binding must recover to a key on the
 // layout's [hot] nodes list (hot-storage-design.md §8.1). With [auth]
 // insecure = true (dev only) there are no bindings: a user-gated call's
 // signer is the one the request names, unproven, still resolved through the
-// account service, and the operator-gated calls pass unchecked.
+// account service, the operator-gated calls pass unchecked, and a read-gated
+// call passes with no binding.
 //
 // The transactional-KV calls are a separate service, kv.v1.KVService
 // (kv/v1/kv.proto), which the layout serves beside this one; only the kv block
@@ -450,10 +565,17 @@ type LayoutServiceServer interface {
 	SubmitUpload(context.Context, *SubmitUploadRequest) (*SubmitUploadResponse, error)
 	// CompleteUpload marks an upload's positions as written and probes availability.
 	CompleteUpload(context.Context, *CompleteUploadRequest) (*CompleteUploadResponse, error)
-	// GetFile returns metadata and status for a previously submitted file.
+	// GetFile returns metadata and status for a previously submitted file: to
+	// a key with storage.read on, its own account's file (metadata, status,
+	// upload times and chunk hashes, no positions); to a listed relayer, its
+	// upload metadata (relayer-design.md §3.5); NotFound to anyone else, and
+	// for a KV record (private-reads-design.md §4.6, §8.5). Read-gated.
 	GetFile(context.Context, *GetFileRequest) (*GetFileResponse, error)
-	// GetFileByHash finds AVAILABLE files by data hash, across users: the chunk
-	// hashes once, and up to four copies to read from. Ungated: reads are open.
+	// GetFileByHash finds AVAILABLE files by data hash, the chunk hashes once:
+	// to a key with storage.read on, its own account's copy (the file id
+	// alone); to a listed hot node holding a live hot ticket for the content,
+	// up to four copies with positions and read tickets; NotFound to anyone
+	// else (private-reads-design.md §4.6). Read-gated.
 	GetFileByHash(context.Context, *GetFileByHashRequest) (*GetFileByHashResponse, error)
 	// ListFiles lists the AVAILABLE files of user's account, newest first:
 	// descending file id, which grows in submission order (a file's id is its
@@ -519,11 +641,28 @@ type LayoutServiceServer interface {
 	// way planned work longer than [health] auto_replace_after_secs avoids
 	// having the node replaced. A hold is durable; until = 0 releases it.
 	HoldReplacement(context.Context, *HoldReplacementRequest) (*HoldReplacementResponse, error)
-	// AuthorizeHotDownload authorizes a hot download for the user the call is
-	// made for (hot-storage-design.md §5): the file is available, the user's
-	// verdict does not stop it, a live hot node is picked and the ticket
-	// recorded.
-	// On the relayer branch it carries the user's HotDownload statement.
+	// AuthorizeHotDownload authorizes a hot download for the reader the call
+	// is made for (hot-storage-design.md §5) by the read rule
+	// (private-reads-design.md §4.3). An object_list carried must decode as a
+	// piece list, else InvalidArgument; a grant carried then passes its token
+	// checks, naming data_hash, or the list's object id when a list is sent,
+	// before any lookup, else READ_GRANT_INVALID or READ_GRANT_EXPIRED (§6.2).
+	// The candidates: the reader's own account's copy, when its key's read
+	// flag is on; then the copy the grant grants, its signer's account's, its
+	// ticket expiring with the grant, or, with a list, the piece's file of the
+	// account whose list a ReadObject grant grants, else of each account that
+	// published the list as an object, when the file passes the piece checks
+	// (§6.3); then the public copies, the reader's own account's first, at
+	// most MaxPublicCandidates, or owner_account_id's alone; none is NotFound,
+	// as for a hash no file has (§4.4). The first
+	// copy admitted is billed to its owner: a reader of the owning account
+	// under its own principal and key, its verdict weighed; anyone else on the
+	// owner's account line, OWNER_CANNOT_PAY when the owner refuses, HOT_BUSY
+	// past the outside admissions in flight (§7). A live hot node is picked
+	// and the ticket recorded and signed.
+	// A relayer carries the reader's HotDownload statement; a call carrying
+	// none is an anonymous reader's, which names its client's address in
+	// zg-client-ip (InvalidArgument without one).
 	AuthorizeHotDownload(context.Context, *AuthorizeHotDownloadRequest) (*AuthorizeHotDownloadResponse, error)
 	// GetStanding answers the signing key's standing from its cached verdict
 	// (storage-accounts-design.md §13).
@@ -531,12 +670,35 @@ type LayoutServiceServer interface {
 	// ReportHotUsage takes a hot node's usage report and heartbeat (§8.1) and
 	// answers the data hashes deleted since its previous report (§7.4).
 	ReportHotUsage(context.Context, *ReportHotUsageRequest) (*ReportHotUsageResponse, error)
-	// FilesAvailable answers, per data hash, whether any available file has it.
+	// FilesAvailable answers a [hot] node, per data hash, whether any available
+	// file has it; anyone else is PermissionDenied, code-only.
 	FilesAvailable(context.Context, *FilesAvailableRequest) (*FilesAvailableResponse, error)
 	// GetPrices answers the prices in effect to anyone, without a key
 	// (storage-accounts-design.md §13): Unavailable, account reason no_price,
 	// until a storage and a hot price are recorded.
 	GetPrices(context.Context, *GetPricesRequest) (*GetPricesResponse, error)
+	// GetReadTickets answers read tickets for a file's copy: at most
+	// MaxTicketsPerCopy (32), the range holding position first, then the next
+	// in position order (private-reads-design.md §10.3, §13.1). It answers a
+	// hot node under rule 5 and a kv-flagged key under the KV rule; a key that
+	// resolves with storage.kv off and is no hot node's gets the account
+	// refusal limit_kv, decided before any lookup, and anyone else NotFound. A
+	// position in none of the file's ranges is InvalidArgument, decided after
+	// the rule. Read-gated (§4.6).
+	GetReadTickets(context.Context, *GetReadTicketsRequest) (*GetReadTicketsResponse, error)
+	// VerifyFile reads, from one provider's node with the layout's own binding,
+	// each chunk of a file that provider holds and checks it against the
+	// file's leaves (private-reads-design.md §10.8). Operator-gated; one runs
+	// at a time.
+	VerifyFile(context.Context, *VerifyFileRequest) (*VerifyFileResponse, error)
+	// SetFileVisibility makes a file of user's account public, an object's
+	// publish, or private again, and answers the state after the call
+	// (private-reads-design.md §5.2, §5.3). User-gated.
+	SetFileVisibility(context.Context, *SetFileVisibilityRequest) (*SetFileVisibilityResponse, error)
+	// EndReadGrants sets a file's grant cutoff: every read grant signed at or
+	// before it grants nothing for the file (private-reads-design.md §6.4).
+	// User-gated.
+	EndReadGrants(context.Context, *EndReadGrantsRequest) (*EndReadGrantsResponse, error)
 	mustEmbedUnimplementedLayoutServiceServer()
 }
 
@@ -612,6 +774,18 @@ func (UnimplementedLayoutServiceServer) FilesAvailable(context.Context, *FilesAv
 }
 func (UnimplementedLayoutServiceServer) GetPrices(context.Context, *GetPricesRequest) (*GetPricesResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method GetPrices not implemented")
+}
+func (UnimplementedLayoutServiceServer) GetReadTickets(context.Context, *GetReadTicketsRequest) (*GetReadTicketsResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetReadTickets not implemented")
+}
+func (UnimplementedLayoutServiceServer) VerifyFile(context.Context, *VerifyFileRequest) (*VerifyFileResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method VerifyFile not implemented")
+}
+func (UnimplementedLayoutServiceServer) SetFileVisibility(context.Context, *SetFileVisibilityRequest) (*SetFileVisibilityResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method SetFileVisibility not implemented")
+}
+func (UnimplementedLayoutServiceServer) EndReadGrants(context.Context, *EndReadGrantsRequest) (*EndReadGrantsResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method EndReadGrants not implemented")
 }
 func (UnimplementedLayoutServiceServer) mustEmbedUnimplementedLayoutServiceServer() {}
 func (UnimplementedLayoutServiceServer) testEmbeddedByValue()                       {}
@@ -1030,6 +1204,78 @@ func _LayoutService_GetPrices_Handler(srv interface{}, ctx context.Context, dec 
 	return interceptor(ctx, in, info, handler)
 }
 
+func _LayoutService_GetReadTickets_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetReadTicketsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(LayoutServiceServer).GetReadTickets(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: LayoutService_GetReadTickets_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(LayoutServiceServer).GetReadTickets(ctx, req.(*GetReadTicketsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _LayoutService_VerifyFile_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(VerifyFileRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(LayoutServiceServer).VerifyFile(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: LayoutService_VerifyFile_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(LayoutServiceServer).VerifyFile(ctx, req.(*VerifyFileRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _LayoutService_SetFileVisibility_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(SetFileVisibilityRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(LayoutServiceServer).SetFileVisibility(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: LayoutService_SetFileVisibility_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(LayoutServiceServer).SetFileVisibility(ctx, req.(*SetFileVisibilityRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _LayoutService_EndReadGrants_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(EndReadGrantsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(LayoutServiceServer).EndReadGrants(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: LayoutService_EndReadGrants_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(LayoutServiceServer).EndReadGrants(ctx, req.(*EndReadGrantsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // LayoutService_ServiceDesc is the grpc.ServiceDesc for LayoutService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -1124,6 +1370,22 @@ var LayoutService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "GetPrices",
 			Handler:    _LayoutService_GetPrices_Handler,
+		},
+		{
+			MethodName: "GetReadTickets",
+			Handler:    _LayoutService_GetReadTickets_Handler,
+		},
+		{
+			MethodName: "VerifyFile",
+			Handler:    _LayoutService_VerifyFile_Handler,
+		},
+		{
+			MethodName: "SetFileVisibility",
+			Handler:    _LayoutService_SetFileVisibility_Handler,
+		},
+		{
+			MethodName: "EndReadGrants",
+			Handler:    _LayoutService_EndReadGrants_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

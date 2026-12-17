@@ -11,6 +11,14 @@
 //	kvload counter -instances ADDR,... -stream ID -key K [-workers W] [-duration D] [-report I]
 //	kvload version
 //
+// Every command dials TLS, verified against the system roots or -ca's
+// PEM roots; -insecure dials plaintext, to a loopback address alone, as an
+// open instance serves (localhost as 127.0.0.1, then [::1], asking no
+// resolver). -user-key, a 0600 file (or KVLOAD_USER_KEY, the
+// key itself), signs every call for a guarded instance, under -chain-id
+// and -payouts (the testnet's by default), for the instance -operator
+// names, or each -operators names in -instances' order.
+//
 // Every call is bounded by -timeout. version prints the build's version: a
 // release's (deploy/release.sh sets it), or dev. Exit status: 0 done, 1
 // failed (an error, or a check that did not hold), 2 a usage error.
@@ -23,15 +31,13 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"os/signal"
 	"slices"
 	"strings"
 	"syscall"
 	"time"
-
-	"google.golang.org/grpc"
-	"google.golang.org/grpc/credentials/insecure"
 
 	"github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-kv/sdk"
 )
@@ -108,8 +114,37 @@ func usageError(fs *flag.FlagSet, format string, a ...any) int {
 
 // failed reports err on fs's output: exit 1.
 func failed(fs *flag.FlagSet, err error) int {
-	fmt.Fprintf(fs.Output(), "%s: %v\n", fs.Name(), err)
+	fmt.Fprintf(fs.Output(), "%s: %v%s\n", fs.Name(), err, insecureHint(fs, err))
 	return exitFailed
+}
+
+// insecureHint names -insecure after a TLS handshake that failed against a
+// loopback address dialed over TLS: the likely fix for an open local
+// instance, which serves plaintext. A certificate the client could not
+// verify gets none: the peer serves TLS, so it is no open instance.
+func insecureHint(fs *flag.FlagSet, err error) string {
+	if msg := err.Error(); !strings.Contains(msg, "authentication handshake failed") || strings.Contains(msg, "x509:") {
+		return ""
+	}
+	if f := fs.Lookup("insecure"); f == nil || f.Value.String() == "true" {
+		return ""
+	}
+	addrs := fs.Lookup("instance")
+	if addrs == nil {
+		addrs = fs.Lookup("instances")
+	}
+	for _, a := range strings.Split(addrs.Value.String(), ",") {
+		if host, _, err := net.SplitHostPort(a); err == nil && loopback(host) {
+			return "; an open instance on this host serves plaintext: pass -insecure"
+		}
+	}
+	return ""
+}
+
+// loopback says whether host is a loopback IP literal or localhost.
+func loopback(host string) bool {
+	ip := net.ParseIP(host)
+	return strings.EqualFold(host, "localhost") || (ip != nil && ip.IsLoopback())
 }
 
 // parseStream reads a stream id: 32 hex digits, 0x or not.
@@ -131,6 +166,7 @@ type target struct {
 	stream    *string
 	timeout   *time.Duration
 	window    *time.Duration
+	auth      *auth
 	addrs     []string
 	clients   []*sdk.Client
 	s         [16]byte
@@ -149,6 +185,7 @@ func newTarget(fs *flag.FlagSet, many, withStream bool) *target {
 	if withStream {
 		t.stream = fs.String("stream", "", "the stream's id (hex)")
 	}
+	t.auth = newAuth(fs, many)
 	t.timeout = fs.Duration("timeout", time.Minute, "the bound on each call")
 	t.window = fs.Duration("resolve-window", 2*time.Minute, "how long an unknown outcome is asked about again before it is reported unresolved")
 	return t
@@ -175,20 +212,22 @@ func (t *target) parse(args []string, check func() error) (done func(), code int
 	if err := check(); err != nil {
 		return nil, usageError(t.fs, "%v", err)
 	}
-	var conns []*grpc.ClientConn
+	opts, err := t.auth.options(len(t.addrs))
+	if err != nil {
+		return nil, usageError(t.fs, "%v", err)
+	}
 	done = func() {
-		for _, c := range conns {
+		for _, c := range t.clients {
 			_ = c.Close()
 		}
 	}
-	for _, a := range t.addrs {
-		conn, err := grpc.NewClient(a, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	for i, a := range t.addrs {
+		c, err := sdk.Dial(a, opts[i]...)
 		if err != nil {
 			done()
-			return nil, failed(t.fs, fmt.Errorf("dial %s: %w", a, err))
+			return nil, failed(t.fs, err)
 		}
-		conns = append(conns, conn)
-		t.clients = append(t.clients, sdk.New(conn))
+		t.clients = append(t.clients, c)
 	}
 	return done, exitOK
 }

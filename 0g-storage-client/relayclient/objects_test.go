@@ -3,6 +3,7 @@ package relayclient
 import (
 	"bytes"
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -13,10 +14,12 @@ import (
 
 // An object is stored, read and deleted through the relayer a file at a
 // time, by the object code a direct client runs: the list, then each piece,
-// each its own upload; a range across a piece edge read from both pieces;
-// every piece deleted, then the list.
+// each its own upload; the list and the pieces read hot, a range across a
+// piece edge from both pieces; every piece deleted, then the list, which the
+// delete read hot first.
 func TestObjectsThroughTheRelayer(t *testing.T) {
 	f := relayfake.New(t)
+	f.AddHotNode(t, 7)
 	c := client(t, f.URL())
 	b := data(150, 3)
 	o, err := transfer.UploadObject(context.Background(), c, bytes.NewReader(b), int64(len(b)), 64) // 16 chunks of 4 bytes
@@ -24,14 +27,14 @@ func TestObjectsThroughTheRelayer(t *testing.T) {
 		t.Fatalf("UploadObject = %+v, %v; want 3 pieces", o, err)
 	}
 	var out bytes.Buffer
-	if err := transfer.DownloadObject(context.Background(), c, o.ID, 0, int64(len(b)), &out); err != nil || !bytes.Equal(out.Bytes(), b) {
+	if err := transfer.DownloadObject(context.Background(), c.Hot(), o.ID, 0, int64(len(b)), &out); err != nil || !bytes.Equal(out.Bytes(), b) {
 		t.Fatalf("DownloadObject of the whole object = %d bytes, %v", out.Len(), err)
 	}
 	out.Reset()
-	if err := transfer.DownloadObject(context.Background(), c, o.ID, 60, 10, &out); err != nil || !bytes.Equal(out.Bytes(), b[60:70]) {
+	if err := transfer.DownloadObject(context.Background(), c.Hot(), o.ID, 60, 10, &out); err != nil || !bytes.Equal(out.Bytes(), b[60:70]) {
 		t.Fatalf("DownloadObject across a piece edge = %q, %v", out.Bytes(), err)
 	}
-	d, err := transfer.DeleteObject(context.Background(), c, o.ID)
+	d, err := transfer.DeleteObject(context.Background(), c, c.Hot(), o.ID)
 	if err != nil || !d.List.DeletedNow || len(d.Pieces) != 3 || !d.Pieces[2].DeletedNow {
 		t.Fatalf("DeleteObject = %+v, %v; want the list and its three pieces deleted now", d, err)
 	}
@@ -40,32 +43,8 @@ func TestObjectsThroughTheRelayer(t *testing.T) {
 			t.Fatalf("file %d: %+v, want every file of the object deleted", id, u)
 		}
 	}
-}
-
-// A piece an object read covers whole is read as its whole file, trailer and
-// all, and so checked against its data hash as a file read through the
-// relayer is: a relayer sending other bytes for it fails the read, the
-// whole object's and a range's covering it. A part of a piece is a range,
-// which the relayer checks chunk by chunk.
-func TestObjectsThroughTheRelayerCheckWholePieces(t *testing.T) {
-	f := relayfake.New(t)
-	c := client(t, f.URL())
-	b := data(150, 3)
-	o, err := transfer.UploadObject(context.Background(), c, bytes.NewReader(b), int64(len(b)), 64)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// File 1 is the list, read whole and checked; 2 to 4 are the pieces.
-	f.OnDownload = func(u *relayfake.Upload) *relayfake.DownloadPlan {
-		if u.FileID == 1 {
-			return nil
-		}
-		return &relayfake.DownloadPlan{Flip: true}
-	}
-	for _, r := range [][2]int64{{0, int64(len(b))}, {0, 64}, {10, 128}} {
-		if err := transfer.DownloadObject(context.Background(), c, o.ID, r[0], r[1], &bytes.Buffer{}); err == nil || !strings.Contains(err.Error(), "hashing to") {
-			t.Errorf("DownloadObject of bytes %d+%d, its pieces' bytes flipped = %v, want a piece's hash mismatch", r[0], r[1], err)
-		}
+	if got := f.Calls(); slices.Contains(got, "download") || slices.Contains(got, "file info") {
+		t.Fatalf("calls %v; want no read through the relayer itself", got)
 	}
 }
 
@@ -101,5 +80,79 @@ func TestObjectsReadHot(t *testing.T) {
 	}
 	if slices.Contains(f.Calls(), "download") {
 		t.Fatalf("calls %v; want no read through the relayer", f.Calls())
+	}
+}
+
+// An object read through HotWith asks for its list with the grant alone,
+// and for each piece with the grant and the list's stored bytes, which
+// open the piece under the object's grant (private-reads-design.md §6.3);
+// a piece's renewal after its node fails keeps both.
+func TestObjectReadWithReadObjectGrant(t *testing.T) {
+	f := relayfake.New(t)
+	f.AddHotNode(t, 7)
+	f.AddHotNode(t, 8)
+	c := client(t, f.URL())
+	b := data(150, 3)
+	o, err := transfer.UploadObject(context.Background(), c, bytes.NewReader(b), int64(len(b)), 64) // 16 chunks of 4 bytes
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := transfer.ObjectByID(context.Background(), c.Hot(), o.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	list := info.List.Encode()
+	hung := false
+	f.OnHotGet = func(u *relayfake.Upload, p uint64) *relayfake.DownloadPlan {
+		if u.FileID == 3 && p == 7 && !hung {
+			hung = true
+			return &relayfake.DownloadPlan{Refuse: &relayfake.Refusal{Status: 503, Code: "Unavailable", Reason: "AT_CAPACITY"}}
+		}
+		return nil
+	}
+	before := len(f.TicketAsks())
+	var out bytes.Buffer
+	if err := transfer.DownloadObject(context.Background(), c.HotWith(Access{Grant: grantG}), o.ID, 0, int64(len(b)), &out); err != nil || !bytes.Equal(out.Bytes(), b) {
+		t.Fatalf("DownloadObject with a grant = %d bytes, %v", out.Len(), err)
+	}
+	asks := f.TicketAsks()[before:]
+	if len(asks) != 5 {
+		t.Fatalf("%d asks; want 5: the list's, each piece's and a renewal", len(asks))
+	}
+	if asks[0].Grant != grantG || asks[0].ObjectList != nil {
+		t.Errorf("the list's ask %+v; want the grant and no list", asks[0])
+	}
+	for i, a := range asks[1:] {
+		if a.Grant != grantG || !bytes.Equal(a.ObjectList, list) {
+			t.Errorf("piece ask %d: grant %t, list %t; want both", i, a.Grant == grantG, bytes.Equal(a.ObjectList, list))
+		}
+	}
+	if !slices.Equal(asks[3].Avoid, []uint64{7}) {
+		t.Errorf("the renewal avoided %v; want node 7", asks[3].Avoid)
+	}
+}
+
+// A piece the relayer will not hand a ticket for (404) fails an object
+// read as that piece missing, saying it may not be readable with this key
+// or grant.
+func TestPrivatePieceReadsAsMissingOrUnreadable(t *testing.T) {
+	f := relayfake.New(t)
+	f.AddHotNode(t, 7)
+	c := client(t, f.URL())
+	b := data(150, 3)
+	o, err := transfer.UploadObject(context.Background(), c, bytes.NewReader(b), int64(len(b)), 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.OnTicket = func(u *relayfake.Upload, _ relayfake.TicketAsk) *relayfake.Refusal {
+		if u.FileID == 3 {
+			return &relayfake.Refusal{Status: 404, Code: "NotFound"}
+		}
+		return nil
+	}
+	err = transfer.DownloadObject(context.Background(), c.HotWith(Access{Grant: grantG}), o.ID, 0, int64(len(b)), &bytes.Buffer{})
+	var missing transfer.ErrPieceMissing
+	if !errors.As(err, &missing) || missing.Index != 1 || !strings.Contains(err.Error(), "not readable with this key or grant") || strings.Contains(err.Error(), grantG) {
+		t.Fatalf("DownloadObject = %v; want piece 1 missing, not readable with this key or grant, the grant unshown", err)
 	}
 }

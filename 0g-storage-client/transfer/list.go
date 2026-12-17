@@ -18,12 +18,16 @@ type Listing struct {
 	Next uint64
 }
 
-// ListedFile is one of an account's stored files.
+// ListedFile is one of an account's stored files: Public whether anyone may
+// download it, billed to the account, and Object whether it is public as an
+// object's piece list, which opens the pieces it names too
+// (private-reads-design.md §5.1, §6.3).
 type ListedFile struct {
-	FileID      uint64
-	DataHash    []byte
-	FileSize    int64
-	AvailableAt time.Time // UTC, to the second: when the layout found every copy stored
+	FileID         uint64
+	DataHash       []byte
+	FileSize       int64
+	AvailableAt    time.Time // UTC, to the second: when the layout found every copy stored
+	Public, Object bool
 }
 
 // ListFiles lists the stored files of user's account through the layout
@@ -68,7 +72,7 @@ func listFiles(ctx context.Context, svc layoutv1.LayoutServiceClient, opts Optio
 	l := Listing{Files: make([]ListedFile, len(resp.GetFiles())), Next: resp.GetNextBeforeFileId()}
 	for i, f := range resp.GetFiles() {
 		l.Files[i] = ListedFile{FileID: f.GetFileId(), DataHash: f.GetDataHash(), FileSize: f.GetFileSize(),
-			AvailableAt: time.Unix(f.GetAvailableAt(), 0).UTC()}
+			AvailableAt: time.Unix(f.GetAvailableAt(), 0).UTC(), Public: f.GetPublic(), Object: f.GetObject()}
 	}
 	return l, nil
 }

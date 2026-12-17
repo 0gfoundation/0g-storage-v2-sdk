@@ -7,6 +7,7 @@ import (
 
 	"github.com/ethereum/go-ethereum/common"
 
+	"github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-common/object"
 	"github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-common/relayauth"
 )
 
@@ -105,15 +106,6 @@ type Completed struct {
 	DataHash Hash    `json:"dataHash"`
 }
 
-// FileInfo is GET /v1/files/{dataHash}/info's answer: the stored content's
-// size, chunk size and chunk count, and the available files holding it.
-type FileInfo struct {
-	FileSize  int64     `json:"fileSize"`
-	ChunkSize int64     `json:"chunkSize"`
-	Chunks    int       `json:"chunks"`
-	FileIDs   []Decimal `json:"fileIds"`
-}
-
 // Deletion is DELETE /v1/files/{dataHash}'s answer: the file deleted, when
 // (unix seconds), whether this call deleted it, and how many of its
 // positions the nodes have yet to erase.
@@ -134,20 +126,54 @@ type Listing struct {
 }
 
 // ListedFile is a file a listing names, available since AvailableAt, unix
-// seconds.
+// seconds; Public whether anyone may read it, and Object whether it is
+// public as an object's piece list, opening its pieces too
+// (private-reads-design.md §5.2, §13.5). Both are always written.
 type ListedFile struct {
 	FileID      Decimal `json:"fileId"`
 	DataHash    Hash    `json:"dataHash"`
 	FileSize    int64   `json:"fileSize"`
 	AvailableAt int64   `json:"availableAt"`
+	Public      bool    `json:"public"`
+	Object      bool    `json:"object"`
 }
 
-// HotRequest is POST /v1/hot/{dataHash}'s body (hot-storage-design.md §3.2):
-// the hot nodes a client failed on, by provider id, which the layout skips
-// (§3.5).
-type HotRequest struct {
-	Avoid []Decimal `json:"avoid,omitempty"`
+// Visibility is the answer of PUT and DELETE /v1/files/{dataHash}/public
+// (private-reads-design.md §8.4): the file, whether it is now public and as
+// an object, and its account's id.
+type Visibility struct {
+	FileID    Decimal `json:"fileId"`
+	Public    bool    `json:"public"`
+	Object    bool    `json:"object"`
+	AccountID string  `json:"accountId"`
 }
+
+// GrantsEnded is DELETE /v1/files/{dataHash}/grants's answer (§6.4, §8.4):
+// the file and its grant cutoff, unix seconds; a grant signed at or before
+// it reads nothing.
+type GrantsEnded struct {
+	FileID       Decimal `json:"fileId"`
+	GrantsCutoff int64   `json:"grantsCutoff"`
+}
+
+// HotRequest is POST /v1/hot/{dataHash}'s body (private-reads-design.md
+// §8.1): the hot nodes a client failed on, by provider id, which the layout
+// skips for a ticket the reader's own account pays for; a read grant, its
+// 152-character encoding (§6.1); an object's piece list, standard base64 on
+// the wire, for a piece read under the object's grant or publish (§6.3); and
+// the account to read from, an account id (§4.3). Each is left out when
+// empty.
+type HotRequest struct {
+	Avoid      []Decimal `json:"avoid,omitempty"`
+	Grant      string    `json:"grant,omitempty"`
+	ObjectList []byte    `json:"objectList,omitempty"`
+	Owner      string    `json:"owner,omitempty"`
+}
+
+// HotRequestLimit is the most bytes a HotRequest's body may hold (§8.1): a
+// full piece list in padded standard base64 plus 4 KiB for the other fields
+// and the JSON around them, 430,844 bytes.
+const HotRequestLimit = (object.MaxListSize+2)/3*4 + 4<<10
 
 // HotTicket is POST /v1/hot/{dataHash}'s answer: URL, the hot node's
 // https://<node>/v1/files/<dataHash>?ticket=<ticket> to GET; the ticket on
@@ -223,7 +249,10 @@ type Prices struct {
 // ResetsAt, when it lifts by itself in Unix seconds (0 on a retried one,
 // which clears unaided, and on one only someone acting lifts), and
 // ConsoleURL, where the owner acts (storage-accounts-design.md §6, §10);
-// any other leaves them out.
+// any other leaves them out. A visibility change refused
+// AUTHORIZATION_MISMATCH carries ChangedAt, unix seconds, after which a
+// re-signed change orders (private-reads-design.md §5.3); 0, and no key in
+// the body, on any other.
 type Error struct {
 	Code          string      `json:"code"`
 	Reason        string      `json:"reason"`
@@ -235,6 +264,7 @@ type Error struct {
 	AccountReason string      `json:"accountReason,omitempty"`
 	ResetsAt      int64       `json:"resetsAt,omitzero"`
 	ConsoleURL    string      `json:"consoleUrl,omitempty"`
+	ChangedAt     int64       `json:"changedAt,omitzero"`
 }
 
 // UnmarshalJSON reads a refusal only whole: an answer without its code,
@@ -253,6 +283,7 @@ func (e *Error) UnmarshalJSON(b []byte) error {
 		AccountReason string `json:"accountReason"`
 		ResetsAt      int64  `json:"resetsAt"`
 		ConsoleURL    string `json:"consoleUrl"`
+		ChangedAt     int64  `json:"changedAt"`
 	}
 	if err := json.Unmarshal(b, &a); err != nil {
 		return err
@@ -261,6 +292,6 @@ func (e *Error) UnmarshalJSON(b []byte) error {
 		return errors.New("not a refusal of the relayer's: want its code, reason, message and retry")
 	}
 	*e = Error{Code: *a.Code, Reason: *a.Reason, Message: *a.Message, Retry: *a.Retry, Stored: a.Stored, Moved: a.Moved, Missing: a.Missing,
-		AccountReason: a.AccountReason, ResetsAt: a.ResetsAt, ConsoleURL: a.ConsoleURL}
+		AccountReason: a.AccountReason, ResetsAt: a.ResetsAt, ConsoleURL: a.ConsoleURL, ChangedAt: a.ChangedAt}
 	return nil
 }

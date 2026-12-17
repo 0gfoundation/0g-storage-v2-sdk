@@ -42,14 +42,14 @@ afterEach(async () => { for (const c of closers.splice(0)) await c(); });
 // it took. GET /v1/info, which the client asks before its first begin or
 // delete, is answered on the client's own domain and not recorded, unless
 // opts.info hands it to answer too.
-async function relayer(answer: (req: Seen) => Answer | Promise<Answer>, opts: { now?: () => number; tuning?: typeof fast; info?: boolean } = {}) {
+async function relayer(answer: (req: Seen) => Answer | Promise<Answer>, opts: { now?: () => number; tuning?: typeof fast; info?: boolean; keyless?: boolean } = {}) {
   const seen: Seen[] = [];
   const srv = await serveHttp((req) => {
     if (req.url === "/v1/info" && !opts.info) return { status: 200, body: infoOf(16602) };
     seen.push(req);
     return answer(req);
   });
-  const r = new RelayerClient(relayerURL(srv.url), domain, key, opts.tuning ?? fast, opts.now);
+  const r = new RelayerClient(relayerURL(srv.url), domain, opts.keyless ? undefined : key, opts.tuning ?? fast, opts.now);
   closers.push(async () => { await r.close(); await srv.close(); });
   return { r, seen };
 }
@@ -294,15 +294,20 @@ describe("RelayerClient's upload calls", () => {
   });
 
   it("lists the key's account's files a page at a time, signed as a List", async () => {
-    const page = { files: [{ fileId: "9007199254740993", dataHash: hash, fileSize: 10, availableAt: 1_790_000_000 }], next: "9007199254740993" };
+    const page = { files: [{ fileId: "9007199254740993", dataHash: hash, fileSize: 10, availableAt: 1_790_000_000, public: true, object: false }], next: "9007199254740993" };
     const { r, seen } = await relayer((req) => ({ status: 200, body: req.url.includes("before") ? { files: [] } : page }));
     expect(await r.listFiles(1)).toEqual({
-      files: [{ fileId: 9007199254740993n, dataHash: hash, size: 10n, availableAt: new Date(1_790_000_000_000) }], next: 9007199254740993n,
+      files: [{ fileId: 9007199254740993n, dataHash: hash, size: 10n, availableAt: new Date(1_790_000_000_000), public: true, object: false }], next: 9007199254740993n,
     });
     expect(await r.listFiles(undefined, 9007199254740993n)).toEqual({ files: [] });
     const lists = seen.filter((x) => x.url.startsWith("/v1/files"));
     expect(lists.map((x) => x.url)).toEqual(["/v1/files?limit=1", "/v1/files?before=9007199254740993"]);
     for (const x of lists) expect(signerOf(x, (signedAt) => ({ kind: "List", signedAt })).signer).toBe(addressOf(key));
+  });
+
+  it("refuses a listed file without its public and object bits as malformed", async () => {
+    const { r } = await relayer(() => ({ status: 200, body: { files: [{ fileId: "9", dataHash: hash, fileSize: 10, availableAt: 1_790_000_000, public: true }] } }));
+    await expect(r.listFiles()).rejects.toThrow(/malformed.*public and object/);
   });
 });
 
@@ -349,11 +354,11 @@ describe("RelayerClient's tickets and standing", () => {
 
   it("asks for a hot ticket signed as the user's HotDownload, avoiding the providers given", async () => {
     const { r, seen } = await relayer(() => ({ status: 200, body: ticket }));
-    expect(await r.hotTicket(unhex(hash), [7n, 8n])).toEqual({ url: ticket.url, providerId: 2n ** 64n - 1n, fileSize: 10n, maxBytes: 20n, chunkSize: 4n, expiresAt: new Date(1_790_000_000_000) });
+    expect(await r.hotTicket(unhex(hash), { avoid: [7n, 8n] })).toEqual({ url: ticket.url, providerId: 2n ** 64n - 1n, fileSize: 10n, maxBytes: 20n, chunkSize: 4n, expiresAt: new Date(1_790_000_000_000) });
     expect(seen[0]).toMatchObject({ method: "POST", url: `/v1/hot/${hash}`, headers: { "content-type": "application/json" } });
     expect(JSON.parse(seen[0]!.body.toString())).toEqual({ avoid: ["7", "8"] });
     expect(signerOf(seen[0]!, hotOf).signer).toBe(addressOf(key));
-    await r.hotTicket(unhex(hash), []);
+    await r.hotTicket(unhex(hash), { avoid: [] });
     expect(JSON.parse(seen[1]!.body.toString())).toEqual({});
   });
 
@@ -362,7 +367,7 @@ describe("RelayerClient's tickets and standing", () => {
     ["for a 0-byte file capped at 0", { fileSize: 0, maxBytes: 0 }, 0n, 0n],
   ])("takes a ticket %s", async (_name, change, fileSize, maxBytes) => {
     const { r } = await relayer(() => ({ status: 200, body: { ...ticket, ...change } }));
-    expect(await r.hotTicket(unhex(hash), [])).toMatchObject({ fileSize, maxBytes });
+    expect(await r.hotTicket(unhex(hash), { avoid: [] })).toMatchObject({ fileSize, maxBytes });
   });
 
   it.each([
@@ -375,7 +380,7 @@ describe("RelayerClient's tickets and standing", () => {
     ["no URL", { url: "/v1/files/x?ticket=t-1" }],
   ])("takes a ticket with %s as the relayer's malformed answer, never showing it", async (_name, change) => {
     const { r } = await relayer(() => ({ status: 200, body: { ...ticket, ...change } }));
-    const err = await r.hotTicket(unhex(hash), []).catch((e) => e);
+    const err = await r.hotTicket(unhex(hash), { avoid: [] }).catch((e) => e);
     expect(err).toBeInstanceOf(StorageError);
     expect(err.message).toMatch(/malformed/);
     expect(err.message).not.toContain("t-1");
@@ -386,18 +391,37 @@ describe("RelayerClient's tickets and standing", () => {
   it("throws NO_HOT_NODE and a 402 at once; rides out what may pass", async () => {
     for (const [status, code, reason, retry] of [[503, "Unavailable", "NO_HOT_NODE", true], [402, "FailedPrecondition", "ACCOUNT", false]] as const) {
       const { r, seen } = await relayer(() => refusal(status, code, reason, retry), { tuning: { ...fast, controlPlaneWaitMs: 5_000 } });
-      await expect(r.hotTicket(unhex(hash), [])).rejects.toMatchObject({ status, answer: { reason } });
+      await expect(r.hotTicket(unhex(hash), { avoid: [] })).rejects.toMatchObject({ status, answer: { reason } });
       expect(seen, reason).toHaveLength(1);
     }
     let n = 0;
     const { r } = await relayer(() => (++n === 1 ? refusal(429, "ResourceExhausted", "RATE_LIMITED") : { status: 200, body: ticket }), { tuning: { ...fast, controlPlaneWaitMs: 5_000 } });
-    await expect(r.hotTicket(unhex(hash), [])).resolves.toMatchObject({ providerId: 2n ** 64n - 1n });
+    await expect(r.hotTicket(unhex(hash), { avoid: [] })).resolves.toMatchObject({ providerId: 2n ** 64n - 1n });
   });
 
-  it("needs userKey for a ticket", async () => {
+  it("has no fileInfo or stream: every download reads hot nodes on tickets", () => {
     const r = new RelayerClient(relayerURL("http://127.0.0.1:1"), domain, undefined, fast);
     closers.push(() => r.close());
-    await expect(r.hotTicket(unhex(hash), [])).rejects.toThrow(UsageError);
+    expect("fileInfo" in r).toBe(false);
+    expect("stream" in r).toBe(false);
+  });
+
+  it("asks for a ticket anonymously without a key, the body carrying the grant, owner and list as given", async () => {
+    const { r, seen } = await relayer(() => ({ status: 200, body: ticket }), { keyless: true });
+    const objectList = Uint8Array.of(9, 8, 7);
+    const grant = "G".repeat(152);
+    const owner = "11111111-2222-4333-8444-555555555555";
+    await r.hotTicket(unhex(hash), { avoid: [7n], grant, owner, objectList });
+    expect(seen.map((s) => s.url)).toEqual([`/v1/hot/${hash}`]);
+    expect(Object.keys(seen[0]!.headers).filter((h) => h.startsWith("x-0g-"))).toEqual([]);
+    expect(JSON.parse(seen[0]!.body.toString())).toEqual({ avoid: ["7"], grant, objectList: Buffer.from(objectList).toString("base64"), owner });
+  });
+
+  it("signs a ticket with a key, and sends a grant beside the signature", async () => {
+    const { r, seen } = await relayer(() => ({ status: 200, body: ticket }));
+    await r.hotTicket(unhex(hash), { avoid: [], grant: "G".repeat(152) });
+    expect(signerOf(seen[0]!, hotOf).signer).toBe(addressOf(key));
+    expect(JSON.parse(seen[0]!.body.toString())).toEqual({ grant: "G".repeat(152) });
   });
 
   it("signs standing() with a Standing statement", async () => {

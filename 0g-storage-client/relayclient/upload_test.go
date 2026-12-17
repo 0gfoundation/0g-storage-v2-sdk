@@ -33,12 +33,32 @@ func data(n int, seed byte) []byte {
 }
 
 // uploadVia uploads b through f in parts of two 4-byte chunks, and answers
-// the file id and the manifest's positions.
+// the file id and the positions its last completion put the chunks at
+// (completedAt).
 func uploadVia(t *testing.T, f *relayfake.Relayer, b []byte, opts ...func(*Options)) (uint64, []uint64, error) {
 	t.Helper()
 	c := client(t, f.URL(), append([]func(*Options){func(o *Options) { o.PartBytes = 8 }}, opts...)...)
-	id, m, err := c.UploadFile(context.Background(), bytes.NewReader(b), int64(len(b)))
-	return id, m.Positions, err
+	id, _, err := c.UploadFile(context.Background(), bytes.NewReader(b), int64(len(b)))
+	return id, completedAt(f, id), err
+}
+
+// completedAt is where f's last completion put file id's chunks: each at its
+// reservation position, or where the completion's moved map says; nil when
+// f holds no such upload or saw no completion.
+func completedAt(f *relayfake.Relayer, id uint64) []uint64 {
+	u, completes := f.Upload(id), f.Completes()
+	if u == nil || len(completes) == 0 {
+		return nil
+	}
+	moved := completes[len(completes)-1]
+	out := make([]uint64, len(u.Leaves))
+	for i := range out {
+		out[i] = u.StartPos + uint64(i)
+		if pos, ok := moved[i]; ok {
+			out[i] = pos
+		}
+	}
+	return out
 }
 
 func calls(f *relayfake.Relayer) string { return strings.Join(f.Calls(), ",") }
@@ -60,17 +80,17 @@ func TestUploadFile(t *testing.T) {
 	if m.ChunkSize != 4 || m.FileSize != 38 || m.DataHash != hex.EncodeToString(sum.DataHash[:]) || !bytes.Equal(m.ChunkHashes, datahash.Pack(sum.Leaves)) {
 		t.Fatalf("manifest = %+v", m)
 	}
-	for i, pos := range m.Positions {
+	for i, pos := range completedAt(f, id) {
 		if pos != uint64(i) {
-			t.Fatalf("positions = %v, want each chunk at its reservation's", m.Positions)
+			t.Fatalf("positions = %v, want each chunk at its reservation's", completedAt(f, id))
 		}
 	}
 	if u := f.Upload(1); !u.Available || len(u.Stored) != 10 {
 		t.Fatalf("upload = %+v", u)
 	}
 	// The next file's reservation starts after this one's.
-	if _, m, err := c.UploadFile(context.Background(), bytes.NewReader(data(8, 2)), 8); err != nil || m.Positions[0] != 10 || m.Positions[1] != 11 {
-		t.Fatalf("the next upload = %+v, %v; want its chunks at 10 and 11", m.Positions, err)
+	if id, _, err := c.UploadFile(context.Background(), bytes.NewReader(data(8, 2)), 8); err != nil || !slices.Equal(completedAt(f, id), []uint64{10, 11}) {
+		t.Fatalf("the next upload = %v, %v; want its chunks at 10 and 11", completedAt(f, id), err)
 	}
 }
 
@@ -86,19 +106,20 @@ func TestUploadFileCutsPartsAtTheRelayersLargest(t *testing.T) {
 	}
 }
 
-// Content the user already stored is a dedup: a manifest holding only the
-// data hash, as transfer.UploadFile answers one; an empty file completes at
-// once.
+// Content the user already stored is a dedup: the manifest the client
+// computed, marked Dedup, as transfer.UploadFile answers one; an empty file
+// completes at once.
 func TestUploadFileDedupAndEmpty(t *testing.T) {
 	f := relayfake.New(t)
 	b := data(12, 1)
-	if _, _, err := uploadVia(t, f, b); err != nil {
+	c := client(t, f.URL())
+	_, first, err := c.UploadFile(context.Background(), bytes.NewReader(b), int64(len(b)))
+	if err != nil {
 		t.Fatal(err)
 	}
-	c := client(t, f.URL())
 	id, m, err := c.UploadFile(context.Background(), bytes.NewReader(b), int64(len(b)))
-	if err != nil || id != 1 || m.ChunkSize != 0 || m.DataHash == "" {
-		t.Fatalf("again = %d, %+v, %v; want the dedup's data hash alone", id, m, err)
+	if err != nil || id != 1 || !m.Dedup || m.ChunkSize != first.ChunkSize || m.FileSize != 12 || m.DataHash != first.DataHash || !bytes.Equal(m.ChunkHashes, first.ChunkHashes) {
+		t.Fatalf("again = %d, %+v, %v; want the client's manifest of the content, marked Dedup", id, m, err)
 	}
 	g := relayfake.New(t)
 	if id, positions, err := uploadVia(t, g, nil); err != nil || id != 1 || len(positions) != 0 || calls(g) != "info,begin,complete" {
@@ -327,7 +348,7 @@ func TestUploadFileCompletedMeanwhile(t *testing.T) {
 	}
 	c := client(t, f.URL(), func(o *Options) { o.PartBytes = 8 })
 	id, m, err := c.UploadFile(context.Background(), bytes.NewReader(data(16, 1)), 16)
-	if err != nil || id != 1 || m.ChunkSize == 0 || !slices.Equal(m.Positions, []uint64{0, 1, 2, 3}) || !strings.HasSuffix(calls(f), "complete,begin") {
+	if err != nil || id != 1 || m.ChunkSize == 0 || m.Dedup || !slices.Equal(completedAt(f, id), []uint64{0, 1, 2, 3}) || !strings.HasSuffix(calls(f), "complete,begin") {
 		t.Fatalf("UploadFile = %d, %+v, %v, calls %s; want the upload's manifest", id, m, err, calls(f))
 	}
 }
@@ -347,7 +368,7 @@ func TestUploadFileCompletedByItsBegin(t *testing.T) {
 	}
 	c := client(t, f.URL(), func(o *Options) { o.PartBytes = 8 })
 	id, m, err := c.UploadFile(context.Background(), bytes.NewReader(data(16, 1)), 16)
-	if err != nil || id != 1 || m.ChunkSize == 0 || !slices.Equal(m.Positions, []uint64{0, 1, 2, 3}) || calls(f) != "info,begin,part 0,part 2,begin" {
+	if err != nil || id != 1 || m.ChunkSize == 0 || m.Dedup || calls(f) != "info,begin,part 0,part 2,begin" {
 		t.Fatalf("UploadFile = %d, %+v, %v, calls %s; want the upload's manifest after the begin completed it", id, m, err, calls(f))
 	}
 }

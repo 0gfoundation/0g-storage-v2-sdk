@@ -51,9 +51,10 @@ func TestRefusalOfFindsNoneWithoutOne(t *testing.T) {
 }
 
 // V-17: Refuse sets retry by the one rule: a reconfiguration in progress, a
-// stripe down and no hot node free clear with no one acting; every other
-// reason — one this build does not know included — waits on the caller, a
-// stream's admins or owning account, or the operator.
+// stripe down, no hot node free, an owner's outside admissions busy and a
+// key's KV reads past their rate clear with no one acting; every other reason
+// — one this build does not know included — waits on the caller, a stream's
+// admins or owning account, or the operator.
 func TestRefuseSetsRetryByTheRule(t *testing.T) {
 	for _, v := range append(slices.Collect(maps.Keys(layoutv1.RefusalReason_name)), 99) {
 		reason := layoutv1.RefusalReason(v)
@@ -62,11 +63,28 @@ func TestRefuseSetsRetryByTheRule(t *testing.T) {
 		}
 		want := reason == layoutv1.RefusalReason_REFUSAL_REASON_RECONFIG_PENDING ||
 			reason == layoutv1.RefusalReason_REFUSAL_REASON_STRIPE_DOWN ||
-			reason == layoutv1.RefusalReason_REFUSAL_REASON_NO_HOT_NODE
+			reason == layoutv1.RefusalReason_REFUSAL_REASON_NO_HOT_NODE ||
+			reason == layoutv1.RefusalReason_REFUSAL_REASON_HOT_BUSY ||
+			reason == layoutv1.RefusalReason_REFUSAL_REASON_KV_READ_RATE
 		r, ok := placement.RefusalOf(placement.Refuse(codes.FailedPrecondition, reason, "refused"))
 		if !ok || r.GetReason() != reason || r.GetRetry() != want {
 			t.Errorf("%v: Refusal = %v, %v; want retry %v", reason, r, ok, want)
 		}
+	}
+}
+
+// A visibility change signed out of order names the changed_at a re-sign must
+// pass, so the SDK signs once more past it (private-reads-design.md §5.3); no
+// other refusal carries one.
+func TestRefuseMismatchCarriesChangedAt(t *testing.T) {
+	err := placement.RefuseMismatch(1_766_000_600, "visibility: signed before the last change")
+	r, ok := placement.RefusalOf(err)
+	if !ok || r.GetReason() != layoutv1.RefusalReason_REFUSAL_REASON_AUTHORIZATION_MISMATCH || r.GetRetry() ||
+		r.GetChangedAt() != 1_766_000_600 || r.GetAccountReason() != "" {
+		t.Fatalf("RefuseMismatch = %v, %v; want AUTHORIZATION_MISMATCH, no retry, changed_at 1766000600", r, ok)
+	}
+	if status.Code(err) != codes.PermissionDenied || status.Convert(err).Message() != "visibility: signed before the last change" {
+		t.Fatalf("RefuseMismatch = %v; want PermissionDenied with its message", err)
 	}
 }
 

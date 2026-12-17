@@ -18,6 +18,9 @@ export const fast: Tuning = {
   epochWaitTimeoutMs: 80,
   epochWaitPollMs: 2,
   unreachableCooldownMs: 1_000,
+  // Below the fake relayer's NO_HOT_NODE Retry-After of 1 s: a download
+  // with no hot node gives up after one ask.
+  hotWaitMs: 300,
 };
 
 export const layoutRefused = (reason: LayoutReason, retry: boolean, code = Code.FailedPrecondition) =>

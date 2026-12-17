@@ -98,12 +98,13 @@ func TestKVServiceOwnershipCalls(t *testing.T) {
 
 // V-18: every log entry carries the tag the layout drew at its decide, a
 // KVSync page the tag of the entry it is asked from, and a Commit reply its
-// snapshot's, which an instance checks against the entry it applied last.
+// snapshot's, which an instance checks against the entry it applied last,
+// and the read tickets of its record (private-reads-design.md §11.2).
 func TestLogEntryTagFields(t *testing.T) {
 	pinFields(t, &kvv1.LogEntry{}, map[string]int32{
 		"commit": 1, "kind": 2, "record": 3, "data_hash": 4, "size": 5, "positions": 6, "chunk_hashes": 7,
 		"committer_principal": 8, "format_version": 9, "counts": 10, "write_keys_hash": 11, "drop_stream": 12,
-		"reclaimed": 13, "tag": 14,
+		"reclaimed": 13, "tag": 14, "tickets": 15,
 	})
 	pinFields(t, &kvv1.KVSyncResponse{}, map[string]int32{"entries": 1, "last": 2, "from_tag": 3})
 }
@@ -158,4 +159,41 @@ func pinRefusal(t *testing.T, msg proto.Message) {
 func TestReleaseRecordRequestFields(t *testing.T) {
 	pinFields(t, &kvv1.ReleaseRecordRequest{}, map[string]int32{"record": 1, "refusal": 2})
 	pinRefusal(t, &kvv1.ReleaseRecordRequest{})
+}
+
+// kv-remote-access-design.md §6.1: a guarded KV instance asks the layout who
+// a key is. The levels are wire contract: an instance that read MANAGE as
+// OWN would let a key drop streams, so each value is pinned.
+func TestKVServiceLooksUpKeys(t *testing.T) {
+	var methods []string
+	for _, m := range kvv1.KVService_ServiceDesc.Methods {
+		methods = append(methods, m.MethodName)
+	}
+	if !slices.Contains(methods, "LookupKey") {
+		t.Error("KVService does not serve LookupKey")
+	}
+	pinFields(t, &kvv1.LookupKeyRequest{}, map[string]int32{"caller": 1, "key": 2})
+	pinFields(t, &kvv1.LookupKeyResponse{}, map[string]int32{
+		"level": 1, "principal_id": 2, "expires_at": 3, "chain_id": 4, "storage_payouts": 5,
+	})
+	for _, tc := range []struct {
+		name string
+		got  kvv1.KeyLevel
+		want int32
+	}{
+		{"KEY_LEVEL_UNSPECIFIED", kvv1.KeyLevel_KEY_LEVEL_UNSPECIFIED, 0},
+		{"KEY_LEVEL_UNKNOWN", kvv1.KeyLevel_KEY_LEVEL_UNKNOWN, 1},
+		{"KEY_LEVEL_NONE", kvv1.KeyLevel_KEY_LEVEL_NONE, 2},
+		{"KEY_LEVEL_READ", kvv1.KeyLevel_KEY_LEVEL_READ, 3},
+		{"KEY_LEVEL_WRITE", kvv1.KeyLevel_KEY_LEVEL_WRITE, 4},
+		{"KEY_LEVEL_MANAGE", kvv1.KeyLevel_KEY_LEVEL_MANAGE, 5},
+		{"KEY_LEVEL_OWN", kvv1.KeyLevel_KEY_LEVEL_OWN, 6},
+	} {
+		if int32(tc.got) != tc.want {
+			t.Errorf("KeyLevel_%s = %d, want %d", tc.name, int32(tc.got), tc.want)
+		}
+	}
+	if n := len(kvv1.KeyLevel_name); n != 7 {
+		t.Errorf("KeyLevel has %d values, this test knows 7", n)
+	}
 }

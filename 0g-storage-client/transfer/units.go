@@ -140,12 +140,6 @@ type Options struct {
 	// against a single replica on a transient error. The zero value selects
 	// DefaultRetriesPerReplica.
 	RetriesPerReplica int
-	// ReadReplica, when set, reads every chunk from that provider's copy
-	// alone, with no fallback: an audit of one copy, which the normal read —
-	// the first copy that serves verified bytes — never is. A copy that is
-	// missing or wrong fails the read, and so does a chunk the provider holds
-	// no copy of. Zero reads normally.
-	ReadReplica uint64
 	// ReTokenAttempts caps total attempts per chunk (initial + re-tokened). The
 	// zero value selects DefaultReTokenAttempts.
 	ReTokenAttempts int
@@ -247,8 +241,8 @@ type Options struct {
 	// DeleteFile): naming the user is not enough, the caller has to prove
 	// control of its key.
 	//
-	// Empty keeps the connection anonymous, which the open calls take:
-	// downloads, file lookups and GetPrices.
+	// Empty keeps the connection anonymous, which only the open calls take,
+	// such as GetPrices: uploads, deletes and a hot node's reads need the key.
 	//
 	// NEVER logged, and never included in an error — see DialLayout.
 	UserKey string
@@ -839,6 +833,40 @@ func isCapacityExhausted(err error) bool {
 // may, so it is not retried on the same node.
 func isNodeBusy(err error) bool {
 	return refusedFor(err, storagev1.RefusalReason_REFUSAL_REASON_NODE_BUSY)
+}
+
+// isStaleReadTicket reports whether err is a node refusing a Read's ticket
+// READ_TICKET_EXPIRED or READ_TICKET_INVALID: a ticket a fresh one from the
+// layout may replace (a node's slow clock, a layout key rotation), so the copy
+// re-tickets once (spec §9.2).
+func isStaleReadTicket(err error) bool {
+	return refusedFor(err,
+		storagev1.RefusalReason_REFUSAL_REASON_READ_TICKET_EXPIRED,
+		storagev1.RefusalReason_REFUSAL_REASON_READ_TICKET_INVALID)
+}
+
+// readDefect is the reason a node refused a fill's Read that no fresh ticket
+// or other replica answers: READ_TICKET_MISSING, USER_MISMATCH or
+// OUT_OF_RANGE, or any WRITE_CAPABILITY_* refusal; UNSPECIFIED for any other
+// error. Each means the reader or the layout is wrong, not the replica
+// (spec §9.2).
+func readDefect(err error) storagev1.RefusalReason {
+	r, ok := nodeRefusal(err)
+	if !ok {
+		return storagev1.RefusalReason_REFUSAL_REASON_UNSPECIFIED
+	}
+	switch reason := r.GetReason(); reason {
+	case storagev1.RefusalReason_REFUSAL_REASON_READ_TICKET_MISSING,
+		storagev1.RefusalReason_REFUSAL_REASON_READ_TICKET_USER_MISMATCH,
+		storagev1.RefusalReason_REFUSAL_REASON_READ_TICKET_OUT_OF_RANGE,
+		storagev1.RefusalReason_REFUSAL_REASON_WRITE_CAPABILITY_MISSING,
+		storagev1.RefusalReason_REFUSAL_REASON_WRITE_CAPABILITY_INVALID,
+		storagev1.RefusalReason_REFUSAL_REASON_WRITE_CAPABILITY_EXPIRED,
+		storagev1.RefusalReason_REFUSAL_REASON_WRITE_CAPABILITY_USER_MISMATCH,
+		storagev1.RefusalReason_REFUSAL_REASON_WRITE_CAPABILITY_OUT_OF_RANGE:
+		return reason
+	}
+	return storagev1.RefusalReason_REFUSAL_REASON_UNSPECIFIED
 }
 
 // isOverwrite reports whether err says the position already holds an entry

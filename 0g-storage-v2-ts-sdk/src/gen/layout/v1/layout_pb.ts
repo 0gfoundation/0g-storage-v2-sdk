@@ -10,7 +10,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file layout/v1/layout.proto.
  */
 export const file_layout_v1_layout: GenFile = /*@__PURE__*/
-  fileDesc("ChZsYXlvdXQvdjEvbGF5b3V0LnByb3RvEglsYXlvdXQudjEiEgoQR2V0TGF5b3V0UmVxdWVzdCJ+ChFHZXRMYXlvdXRSZXNwb25zZRINCgVlcG9jaBgBIAEoBBIJCgFyGAIgASgNEhIKCmNodW5rX3NpemUYAyABKAMSJAoIc2VnbWVudHMYBCADKAsyEi5sYXlvdXQudjEuU2VnbWVudBIVCg1tYXhfZmlsZV9zaXplGAUgASgDIkAKB1NlZ21lbnQSEQoJc3RhcnRfcG9zGAEgASgEEiIKB3N0cmlwZXMYAiADKAsyES5sYXlvdXQudjEuU3RyaXBlIigKBlN0cmlwZRIeCgVub2RlcxgBIAMoCzIPLmxheW91dC52MS5Ob2RlIkcKBE5vZGUSEwoLcHJvdmlkZXJfaWQYASABKAQSEAoIZW5kcG9pbnQYAiABKAkSGAoQb3BlcmF0b3JfYWRkcmVzcxgDIAEoCSJpChFOZXh0VG9rZW5zUmVxdWVzdBINCgVjb3VudBgBIAEoDRIPCgdmaWxlX2lkGAIgASgEEjQKDWF1dGhvcml6YXRpb24YAyABKAsyHS5sYXlvdXQudjEuUmVsYXlBdXRob3JpemF0aW9uIlAKEk5leHRUb2tlbnNSZXNwb25zZRIRCglzdGFydF9wb3MYASABKAQSDQoFZXBvY2gYAiABKAQSGAoQd3JpdGVfY2FwYWJpbGl0eRgDIAEoDCKCAQoHUmVmdXNhbBIoCgZyZWFzb24YASABKA4yGC5sYXlvdXQudjEuUmVmdXNhbFJlYXNvbhINCgVyZXRyeRgCIAEoCBIWCg5hY2NvdW50X3JlYXNvbhgDIAEoCRIRCglyZXNldHNfYXQYBCABKAMSEwoLY29uc29sZV91cmwYBSABKAkiugEKE1N1Ym1pdFVwbG9hZFJlcXVlc3QSDAoEdXNlchgBIAEoCRIRCglmaWxlX3NpemUYAiABKAMSEQoJZGF0YV9oYXNoGAMgASgMEhQKDGNodW5rX2hhc2hlcxgEIAEoDBIjCgJrdhgFIAEoCzIXLmxheW91dC52MS5LVlJlY29yZFNwZWMSNAoNYXV0aG9yaXphdGlvbhgGIAEoCzIdLmxheW91dC52MS5SZWxheUF1dGhvcml6YXRpb24iYAoSUmVsYXlBdXRob3JpemF0aW9uEhEKCWRhdGFfaGFzaBgBIAEoDBIRCglmaWxlX3NpemUYAiABKAQSEQoJc2lnbmVkX2F0GAMgASgEEhEKCXNpZ25hdHVyZRgEIAEoDCIfCgxLVlJlY29yZFNwZWMSDwoHc3RyZWFtcxgBIAMoDCJ3ChRTdWJtaXRVcGxvYWRSZXNwb25zZRIPCgdmaWxlX2lkGAEgASgEEhEKCXN0YXJ0X3BvcxgCIAEoBBISCgpjaHVua19zaXplGAMgASgDEg0KBWRlZHVwGAQgASgIEhgKEHdyaXRlX2NhcGFiaWxpdHkYBSABKAwicQoVQ29tcGxldGVVcGxvYWRSZXF1ZXN0Eg8KB2ZpbGVfaWQYASABKAQSEQoJcG9zaXRpb25zGAIgAygEEjQKDWF1dGhvcml6YXRpb24YAyABKAsyHS5sYXlvdXQudjEuUmVsYXlBdXRob3JpemF0aW9uIoMBCgxQcm9iZUZhaWx1cmUSEAoIcG9zaXRpb24YASABKAQSEAoIZW5kcG9pbnQYAiABKAkSDQoFc3RhdGUYAyABKAkSEwoLdW5yZWFjaGFibGUYBCABKAgSFAoMZXBvY2hfYmVoaW5kGAUgASgIEhUKDWhhc2hfbWlzbWF0Y2gYBiABKAgiagoWQ29tcGxldGVVcGxvYWRSZXNwb25zZRIlCgZzdGF0dXMYASABKA4yFS5sYXlvdXQudjEuRmlsZVN0YXR1cxIpCghmYWlsdXJlcxgCIAMoCzIXLmxheW91dC52MS5Qcm9iZUZhaWx1cmUiIQoOR2V0RmlsZVJlcXVlc3QSDwoHZmlsZV9pZBgBIAEoBCKoAQoPR2V0RmlsZVJlc3BvbnNlEgwKBHVzZXIYASABKAkSEQoJZmlsZV9zaXplGAIgASgDEhEKCWRhdGFfaGFzaBgDIAEoDBIlCgZzdGF0dXMYBCABKA4yFS5sYXlvdXQudjEuRmlsZVN0YXR1cxIRCglwb3NpdGlvbnMYBSADKAQSFAoMY2h1bmtfaGFzaGVzGAYgASgMEhEKCXN0YXJ0X3BvcxgHIAEoBCIpChRHZXRGaWxlQnlIYXNoUmVxdWVzdBIRCglkYXRhX2hhc2gYASABKAwiLgoIRmlsZUNvcHkSDwoHZmlsZV9pZBgBIAEoBBIRCglwb3NpdGlvbnMYAiADKAQieQoVR2V0RmlsZUJ5SGFzaFJlc3BvbnNlEhEKCWZpbGVfc2l6ZRgBIAEoAxISCgpjaHVua19zaXplGAIgASgDEhQKDGNodW5rX2hhc2hlcxgDIAEoDBIjCgZjb3BpZXMYBCADKAsyEy5sYXlvdXQudjEuRmlsZUNvcHkifQoQTGlzdEZpbGVzUmVxdWVzdBIMCgR1c2VyGAEgASgJEg0KBWxpbWl0GAIgASgNEhYKDmJlZm9yZV9maWxlX2lkGAMgASgEEjQKDWF1dGhvcml6YXRpb24YBCABKAsyHS5sYXlvdXQudjEuUmVsYXlBdXRob3JpemF0aW9uIlkKCkxpc3RlZEZpbGUSDwoHZmlsZV9pZBgBIAEoBBIRCglkYXRhX2hhc2gYAiABKAwSEQoJZmlsZV9zaXplGAMgASgDEhQKDGF2YWlsYWJsZV9hdBgEIAEoAyJWChFMaXN0RmlsZXNSZXNwb25zZRIkCgVmaWxlcxgBIAMoCzIVLmxheW91dC52MS5MaXN0ZWRGaWxlEhsKE25leHRfYmVmb3JlX2ZpbGVfaWQYAiABKAQiagoRRGVsZXRlRmlsZVJlcXVlc3QSDAoEdXNlchgBIAEoCRIRCglkYXRhX2hhc2gYAiABKAwSNAoNYXV0aG9yaXphdGlvbhgDIAEoCzIdLmxheW91dC52MS5SZWxheUF1dGhvcml6YXRpb24iXwoSRGVsZXRlRmlsZVJlc3BvbnNlEg8KB2ZpbGVfaWQYASABKAQSEgoKZGVsZXRlZF9hdBgCIAEoAxITCgtkZWxldGVkX25vdxgDIAEoCBIPCgdlcmFzaW5nGAQgASgEIlEKElJlcGxhY2VOb2RlUmVxdWVzdBIYChBkZWFkX3Byb3ZpZGVyX2lkGAEgASgEEiEKCG5ld19ub2RlGAIgASgLMg8ubGF5b3V0LnYxLk5vZGUiJAoTUmVwbGFjZU5vZGVSZXNwb25zZRINCgVlcG9jaBgBIAEoBCI3ChFBZGRTdHJpcGVzUmVxdWVzdBIiCgdzdHJpcGVzGAEgAygLMhEubGF5b3V0LnYxLlN0cmlwZSI6ChJBZGRTdHJpcGVzUmVzcG9uc2USDQoFZXBvY2gYASABKAQSFQoNc2VnbWVudF9zdGFydBgCIAEoBCIaChhHZXRSZWNvbmZpZ1N0YXR1c1JlcXVlc3QidgoRQ2FwYWNpdHlOb2RlVXNhZ2USEwoLcHJvdmlkZXJfaWQYASABKAQSEAoIZW5kcG9pbnQYAiABKAkSEgoKdXNlZF9ieXRlcxgDIAEoBBITCgtxdW90YV9ieXRlcxgEIAEoBBIRCglyZWFjaGFibGUYBSABKAgiSwoPQ2FwYWNpdHlUcmlnZ2VyEhMKC3Byb3ZpZGVyX2lkGAEgASgEEg0KBWVwb2NoGAIgASgEEhQKDHRyaWdnZXJlZF9hdBgDIAEoAyLOAgoZR2V0UmVjb25maWdTdGF0dXNSZXNwb25zZRINCgVlcG9jaBgBIAEoBBInCgVzdGF0ZRgCIAEoDjIYLmxheW91dC52MS5SZWNvbmZpZ1N0YXRlEhEKCW9wZXJhdGlvbhgDIAEoCRIwCgpub2RlX3VzYWdlGAQgAygLMhwubGF5b3V0LnYxLkNhcGFjaXR5Tm9kZVVzYWdlEjUKEWxhc3RfYXV0b190cmlnZ2VyGAUgASgLMhoubGF5b3V0LnYxLkNhcGFjaXR5VHJpZ2dlchIaChJjYXBhY2l0eV9zdXNwZW5kZWQYBiABKAgSKgoLbm9kZV9oZWFsdGgYByADKAsyFS5sYXlvdXQudjEuTm9kZUhlYWx0aBI1ChFyZXBsYWNlbWVudF9ob2xkcxgIIAMoCzIaLmxheW91dC52MS5SZXBsYWNlbWVudEhvbGQiNQoPUmVwbGFjZW1lbnRIb2xkEhMKC3Byb3ZpZGVyX2lkGAEgASgEEg0KBXVudGlsGAIgASgDInEKCk5vZGVIZWFsdGgSEwoLcHJvdmlkZXJfaWQYASABKAQSEAoIZW5kcG9pbnQYAiABKAkSCgoCdXAYAyABKAgSHAoUY29uc2VjdXRpdmVfZmFpbHVyZXMYBCABKA0SEgoKZG93bl9zaW5jZRgFIAEoAyIXChVSZXN1bWVSZWNvbmZpZ1JlcXVlc3QiYwoWUmVzdW1lUmVjb25maWdSZXNwb25zZRINCgVlcG9jaBgBIAEoBBInCgVzdGF0ZRgCIAEoDjIYLmxheW91dC52MS5SZWNvbmZpZ1N0YXRlEhEKCW9wZXJhdGlvbhgDIAEoCSIWChRBYm9ydFJlY29uZmlnUmVxdWVzdCImChVBYm9ydFJlY29uZmlnUmVzcG9uc2USDQoFZXBvY2gYASABKAQiQgoVVXBkYXRlRW5kcG9pbnRSZXF1ZXN0EhMKC3Byb3ZpZGVyX2lkGAEgASgEEhQKDG5ld19lbmRwb2ludBgCIAEoCSInChZVcGRhdGVFbmRwb2ludFJlc3BvbnNlEg0KBWVwb2NoGAEgASgEIjwKE0Fubm91bmNlTm9kZVJlcXVlc3QSEwoLcHJvdmlkZXJfaWQYASABKAQSEAoIZW5kcG9pbnQYAiABKAkiFgoUQW5ub3VuY2VOb2RlUmVzcG9uc2UiLwoYUmVtb3ZlU3RhbmRieU5vZGVSZXF1ZXN0EhMKC3Byb3ZpZGVyX2lkGAEgASgEIiwKGVJlbW92ZVN0YW5kYnlOb2RlUmVzcG9uc2USDwoHcmVtb3ZlZBgBIAEoCCI8ChZIb2xkUmVwbGFjZW1lbnRSZXF1ZXN0EhMKC3Byb3ZpZGVyX2lkGAEgASgEEg0KBXVudGlsGAIgASgDIisKF0hvbGRSZXBsYWNlbWVudFJlc3BvbnNlEhAKCHJlbGVhc2VkGAEgASgIIoIBChtBdXRob3JpemVIb3REb3dubG9hZFJlcXVlc3QSEQoJZGF0YV9oYXNoGAEgASgMEjQKDWF1dGhvcml6YXRpb24YAiABKAsyHS5sYXlvdXQudjEuUmVsYXlBdXRob3JpemF0aW9uEhoKEmF2b2lkX3Byb3ZpZGVyX2lkcxgDIAMoBCLqAQocQXV0aG9yaXplSG90RG93bmxvYWRSZXNwb25zZRITCgtwcm92aWRlcl9pZBgCIAEoBBILCgN1cmwYAyABKAkSEQoJZmlsZV9zaXplGAQgASgEEhIKCmNodW5rX3NpemUYBSABKAQSEgoKZXhwaXJlc19hdBgGIAEoBBIRCgl0aWNrZXRfaWQYByABKAwSEgoKYWNjb3VudF9pZBgIIAEoCRIUCgxwcmluY2lwYWxfaWQYCSABKAkSDgoGa2V5X2lkGAogASgJEhEKCW1heF9ieXRlcxgLIAEoBBINCgVub25jZRgMIAEoBCJYChJHZXRTdGFuZGluZ1JlcXVlc3QSDAoEdXNlchgBIAEoCRI0Cg1hdXRob3JpemF0aW9uGAIgASgLMh0ubGF5b3V0LnYxLlJlbGF5QXV0aG9yaXphdGlvbiLgAQoTR2V0U3RhbmRpbmdSZXNwb25zZRISCgphY2NvdW50X2lkGAggASgJEhQKDHByaW5jaXBhbF9pZBgJIAEoCRIOCgZrZXlfaWQYCiABKAkSDwoHdmVyZGljdBgLIAEoCRIOCgZyZWFzb24YDCABKAkSEQoJcmVzZXRzX2F0GA0gASgDEh0KEGFsbG93YW5jZV9taWNyb3MYDiABKANIAIgBARInCgVwYXllchgPIAEoCzIYLmxheW91dC52MS5QYXllclN0YW5kaW5nQhMKEV9hbGxvd2FuY2VfbWljcm9zInQKDVBheWVyU3RhbmRpbmcSEAoIcGF5ZXJfaWQYASABKAkSEwoLbGl2ZV9taWNyb3MYAiABKAMSGAoQcmVjdXJyaW5nX21pY3JvcxgDIAEoAxITCgtydW53YXlfc2VjcxgEIAEoAxINCgVsYXN0cxgFIAEoCCISChBHZXRQcmljZXNSZXF1ZXN0InwKEUdldFByaWNlc1Jlc3BvbnNlEhQKDHdpbmRvd19zdGFydBgBIAEoAxIjChtzdG9yYWdlX21pY3Jvc19wZXJfdGliX2hvdXIYAiABKAMSGgoSaG90X21pY3Jvc19wZXJfZ2liGAMgASgDEhAKCHJlcGxpY2FzGAQgASgNIj0KDkhvdFRpY2tldFVzYWdlEhEKCXRpY2tldF9pZBgBIAEoDBIYChBjdW11bGF0aXZlX2J5dGVzGAIgASgEIo0BChVSZXBvcnRIb3RVc2FnZVJlcXVlc3QSCwoDdXJsGAEgASgJEhMKC21heF9zdHJlYW1zGAIgASgNEg8KB3N0cmVhbXMYAyABKA0SFwoPZnJlZV9kaXNrX2J5dGVzGAQgASgEEigKBXVzYWdlGAUgAygLMhkubGF5b3V0LnYxLkhvdFRpY2tldFVzYWdlIkwKFlJlcG9ydEhvdFVzYWdlUmVzcG9uc2USGwoTZGVsZXRlZF9kYXRhX2hhc2hlcxgBIAMoDBIVCg1yZWZ1c2VkX2xpbmVzGAIgASgNIiwKFUZpbGVzQXZhaWxhYmxlUmVxdWVzdBITCgtkYXRhX2hhc2hlcxgBIAMoDCIrChZGaWxlc0F2YWlsYWJsZVJlc3BvbnNlEhEKCWF2YWlsYWJsZRgBIAMoCCqqBQoNUmVmdXNhbFJlYXNvbhIeChpSRUZVU0FMX1JFQVNPTl9VTlNQRUNJRklFRBAAEiMKH1JFRlVTQUxfUkVBU09OX1JFQ09ORklHX1BFTkRJTkcQARIeChpSRUZVU0FMX1JFQVNPTl9TVFJJUEVfRE9XThACEh8KG1JFRlVTQUxfUkVBU09OX1JFVFJZX0JVREdFVBADEh4KGlJFRlVTQUxfUkVBU09OX1BFTkRJTkdfQ0FQEAQSIAocUkVGVVNBTF9SRUFTT05fS1ZfUkVDT1JEX0NBUBAFEiEKHVJFRlVTQUxfUkVBU09OX1NUUkVBTV9VTktOT1dOEAYSIQodUkVGVVNBTF9SRUFTT05fU1RSRUFNX0RST1BQRUQQCBIfChtSRUZVU0FMX1JFQVNPTl9OT1RfQV9XUklURVIQCRIlCiFSRUZVU0FMX1JFQVNPTl9SRUNPUkRfVU5BVkFJTEFCTEUQDBIhCh1SRUZVU0FMX1JFQVNPTl9GT1JNQVRfVkVSU0lPThANEh4KGlJFRlVTQUxfUkVBU09OX0RFQ0xBUkFUSU9OEA4SGwoXUkVGVVNBTF9SRUFTT05fUkVMRUFTRUQQDxIoCiRSRUZVU0FMX1JFQVNPTl9BVVRIT1JJWkFUSU9OX01JU1NJTkcQEBIoCiRSRUZVU0FMX1JFQVNPTl9BVVRIT1JJWkFUSU9OX0lOVkFMSUQQERIoCiRSRUZVU0FMX1JFQVNPTl9BVVRIT1JJWkFUSU9OX0VYUElSRUQQEhIpCiVSRUZVU0FMX1JFQVNPTl9BVVRIT1JJWkFUSU9OX01JU01BVENIEBMSHgoaUkVGVVNBTF9SRUFTT05fTk9fSE9UX05PREUQFBIaChZSRUZVU0FMX1JFQVNPTl9BQ0NPVU5UEBUqXQoKRmlsZVN0YXR1cxIbChdGSUxFX1NUQVRVU19VTlNQRUNJRklFRBAAEhcKE0ZJTEVfU1RBVFVTX1BFTkRJTkcQARIZChVGSUxFX1NUQVRVU19BVkFJTEFCTEUQAiqHAQoNUmVjb25maWdTdGF0ZRIeChpSRUNPTkZJR19TVEFURV9VTlNQRUNJRklFRBAAEhkKFVJFQ09ORklHX1NUQVRFX0FDVElWRRABEhoKFlJFQ09ORklHX1NUQVRFX1NFQUxJTkcQAhIfChtSRUNPTkZJR19TVEFURV9UUkFOU0ZFUlJJTkcQAzKmDgoNTGF5b3V0U2VydmljZRJGCglHZXRMYXlvdXQSGy5sYXlvdXQudjEuR2V0TGF5b3V0UmVxdWVzdBocLmxheW91dC52MS5HZXRMYXlvdXRSZXNwb25zZRJJCgpOZXh0VG9rZW5zEhwubGF5b3V0LnYxLk5leHRUb2tlbnNSZXF1ZXN0Gh0ubGF5b3V0LnYxLk5leHRUb2tlbnNSZXNwb25zZRJPCgxTdWJtaXRVcGxvYWQSHi5sYXlvdXQudjEuU3VibWl0VXBsb2FkUmVxdWVzdBofLmxheW91dC52MS5TdWJtaXRVcGxvYWRSZXNwb25zZRJVCg5Db21wbGV0ZVVwbG9hZBIgLmxheW91dC52MS5Db21wbGV0ZVVwbG9hZFJlcXVlc3QaIS5sYXlvdXQudjEuQ29tcGxldGVVcGxvYWRSZXNwb25zZRJACgdHZXRGaWxlEhkubGF5b3V0LnYxLkdldEZpbGVSZXF1ZXN0GhoubGF5b3V0LnYxLkdldEZpbGVSZXNwb25zZRJSCg1HZXRGaWxlQnlIYXNoEh8ubGF5b3V0LnYxLkdldEZpbGVCeUhhc2hSZXF1ZXN0GiAubGF5b3V0LnYxLkdldEZpbGVCeUhhc2hSZXNwb25zZRJGCglMaXN0RmlsZXMSGy5sYXlvdXQudjEuTGlzdEZpbGVzUmVxdWVzdBocLmxheW91dC52MS5MaXN0RmlsZXNSZXNwb25zZRJJCgpEZWxldGVGaWxlEhwubGF5b3V0LnYxLkRlbGV0ZUZpbGVSZXF1ZXN0Gh0ubGF5b3V0LnYxLkRlbGV0ZUZpbGVSZXNwb25zZRJMCgtSZXBsYWNlTm9kZRIdLmxheW91dC52MS5SZXBsYWNlTm9kZVJlcXVlc3QaHi5sYXlvdXQudjEuUmVwbGFjZU5vZGVSZXNwb25zZRJJCgpBZGRTdHJpcGVzEhwubGF5b3V0LnYxLkFkZFN0cmlwZXNSZXF1ZXN0Gh0ubGF5b3V0LnYxLkFkZFN0cmlwZXNSZXNwb25zZRJeChFHZXRSZWNvbmZpZ1N0YXR1cxIjLmxheW91dC52MS5HZXRSZWNvbmZpZ1N0YXR1c1JlcXVlc3QaJC5sYXlvdXQudjEuR2V0UmVjb25maWdTdGF0dXNSZXNwb25zZRJVCg5SZXN1bWVSZWNvbmZpZxIgLmxheW91dC52MS5SZXN1bWVSZWNvbmZpZ1JlcXVlc3QaIS5sYXlvdXQudjEuUmVzdW1lUmVjb25maWdSZXNwb25zZRJSCg1BYm9ydFJlY29uZmlnEh8ubGF5b3V0LnYxLkFib3J0UmVjb25maWdSZXF1ZXN0GiAubGF5b3V0LnYxLkFib3J0UmVjb25maWdSZXNwb25zZRJVCg5VcGRhdGVFbmRwb2ludBIgLmxheW91dC52MS5VcGRhdGVFbmRwb2ludFJlcXVlc3QaIS5sYXlvdXQudjEuVXBkYXRlRW5kcG9pbnRSZXNwb25zZRJPCgxBbm5vdW5jZU5vZGUSHi5sYXlvdXQudjEuQW5ub3VuY2VOb2RlUmVxdWVzdBofLmxheW91dC52MS5Bbm5vdW5jZU5vZGVSZXNwb25zZRJeChFSZW1vdmVTdGFuZGJ5Tm9kZRIjLmxheW91dC52MS5SZW1vdmVTdGFuZGJ5Tm9kZVJlcXVlc3QaJC5sYXlvdXQudjEuUmVtb3ZlU3RhbmRieU5vZGVSZXNwb25zZRJYCg9Ib2xkUmVwbGFjZW1lbnQSIS5sYXlvdXQudjEuSG9sZFJlcGxhY2VtZW50UmVxdWVzdBoiLmxheW91dC52MS5Ib2xkUmVwbGFjZW1lbnRSZXNwb25zZRJnChRBdXRob3JpemVIb3REb3dubG9hZBImLmxheW91dC52MS5BdXRob3JpemVIb3REb3dubG9hZFJlcXVlc3QaJy5sYXlvdXQudjEuQXV0aG9yaXplSG90RG93bmxvYWRSZXNwb25zZRJMCgtHZXRTdGFuZGluZxIdLmxheW91dC52MS5HZXRTdGFuZGluZ1JlcXVlc3QaHi5sYXlvdXQudjEuR2V0U3RhbmRpbmdSZXNwb25zZRJVCg5SZXBvcnRIb3RVc2FnZRIgLmxheW91dC52MS5SZXBvcnRIb3RVc2FnZVJlcXVlc3QaIS5sYXlvdXQudjEuUmVwb3J0SG90VXNhZ2VSZXNwb25zZRJVCg5GaWxlc0F2YWlsYWJsZRIgLmxheW91dC52MS5GaWxlc0F2YWlsYWJsZVJlcXVlc3QaIS5sYXlvdXQudjEuRmlsZXNBdmFpbGFibGVSZXNwb25zZRJGCglHZXRQcmljZXMSGy5sYXlvdXQudjEuR2V0UHJpY2VzUmVxdWVzdBocLmxheW91dC52MS5HZXRQcmljZXNSZXNwb25zZUJVWlNnaXRodWIuY29tLzBnZm91bmRhdGlvbi8wZy1zdG9yYWdlLXYyLzBnLXN0b3JhZ2UtY29tbW9uL3Byb3RvL2dlbi9sYXlvdXR2MTtsYXlvdXR2MWIGcHJvdG8z");
+  fileDesc("ChZsYXlvdXQvdjEvbGF5b3V0LnByb3RvEglsYXlvdXQudjEiEgoQR2V0TGF5b3V0UmVxdWVzdCJ+ChFHZXRMYXlvdXRSZXNwb25zZRINCgVlcG9jaBgBIAEoBBIJCgFyGAIgASgNEhIKCmNodW5rX3NpemUYAyABKAMSJAoIc2VnbWVudHMYBCADKAsyEi5sYXlvdXQudjEuU2VnbWVudBIVCg1tYXhfZmlsZV9zaXplGAUgASgDIkAKB1NlZ21lbnQSEQoJc3RhcnRfcG9zGAEgASgEEiIKB3N0cmlwZXMYAiADKAsyES5sYXlvdXQudjEuU3RyaXBlIigKBlN0cmlwZRIeCgVub2RlcxgBIAMoCzIPLmxheW91dC52MS5Ob2RlIkcKBE5vZGUSEwoLcHJvdmlkZXJfaWQYASABKAQSEAoIZW5kcG9pbnQYAiABKAkSGAoQb3BlcmF0b3JfYWRkcmVzcxgDIAEoCSJpChFOZXh0VG9rZW5zUmVxdWVzdBINCgVjb3VudBgBIAEoDRIPCgdmaWxlX2lkGAIgASgEEjQKDWF1dGhvcml6YXRpb24YAyABKAsyHS5sYXlvdXQudjEuUmVsYXlBdXRob3JpemF0aW9uIlAKEk5leHRUb2tlbnNSZXNwb25zZRIRCglzdGFydF9wb3MYASABKAQSDQoFZXBvY2gYAiABKAQSGAoQd3JpdGVfY2FwYWJpbGl0eRgDIAEoDCKWAQoHUmVmdXNhbBIoCgZyZWFzb24YASABKA4yGC5sYXlvdXQudjEuUmVmdXNhbFJlYXNvbhINCgVyZXRyeRgCIAEoCBIWCg5hY2NvdW50X3JlYXNvbhgDIAEoCRIRCglyZXNldHNfYXQYBCABKAMSEwoLY29uc29sZV91cmwYBSABKAkSEgoKY2hhbmdlZF9hdBgGIAEoAyK6AQoTU3VibWl0VXBsb2FkUmVxdWVzdBIMCgR1c2VyGAEgASgJEhEKCWZpbGVfc2l6ZRgCIAEoAxIRCglkYXRhX2hhc2gYAyABKAwSFAoMY2h1bmtfaGFzaGVzGAQgASgMEiMKAmt2GAUgASgLMhcubGF5b3V0LnYxLktWUmVjb3JkU3BlYxI0Cg1hdXRob3JpemF0aW9uGAYgASgLMh0ubGF5b3V0LnYxLlJlbGF5QXV0aG9yaXphdGlvbiJgChJSZWxheUF1dGhvcml6YXRpb24SEQoJZGF0YV9oYXNoGAEgASgMEhEKCWZpbGVfc2l6ZRgCIAEoBBIRCglzaWduZWRfYXQYAyABKAQSEQoJc2lnbmF0dXJlGAQgASgMImgKCVJlYWRHcmFudBIRCglkYXRhX2hhc2gYASABKAwSEQoJc2lnbmVkX2F0GAIgASgEEhIKCmV4cGlyZXNfYXQYAyABKAQSEQoJc2lnbmF0dXJlGAQgASgMEg4KBm9iamVjdBgFIAEoCCJRCgpSZWFkVGlja2V0EhEKCXN0YXJ0X3BvcxgBIAEoBBINCgVjb3VudBgCIAEoBBINCgV0b2tlbhgDIAEoDBISCgpleHBpcmVzX2F0GAQgASgEIh8KDEtWUmVjb3JkU3BlYxIPCgdzdHJlYW1zGAEgAygMIncKFFN1Ym1pdFVwbG9hZFJlc3BvbnNlEg8KB2ZpbGVfaWQYASABKAQSEQoJc3RhcnRfcG9zGAIgASgEEhIKCmNodW5rX3NpemUYAyABKAMSDQoFZGVkdXAYBCABKAgSGAoQd3JpdGVfY2FwYWJpbGl0eRgFIAEoDCJxChVDb21wbGV0ZVVwbG9hZFJlcXVlc3QSDwoHZmlsZV9pZBgBIAEoBBIRCglwb3NpdGlvbnMYAiADKAQSNAoNYXV0aG9yaXphdGlvbhgDIAEoCzIdLmxheW91dC52MS5SZWxheUF1dGhvcml6YXRpb24igwEKDFByb2JlRmFpbHVyZRIQCghwb3NpdGlvbhgBIAEoBBIQCghlbmRwb2ludBgCIAEoCRINCgVzdGF0ZRgDIAEoCRITCgt1bnJlYWNoYWJsZRgEIAEoCBIUCgxlcG9jaF9iZWhpbmQYBSABKAgSFQoNaGFzaF9taXNtYXRjaBgGIAEoCCJqChZDb21wbGV0ZVVwbG9hZFJlc3BvbnNlEiUKBnN0YXR1cxgBIAEoDjIVLmxheW91dC52MS5GaWxlU3RhdHVzEikKCGZhaWx1cmVzGAIgAygLMhcubGF5b3V0LnYxLlByb2JlRmFpbHVyZSIhCg5HZXRGaWxlUmVxdWVzdBIPCgdmaWxlX2lkGAEgASgEItQBCg9HZXRGaWxlUmVzcG9uc2USDAoEdXNlchgBIAEoCRIRCglmaWxlX3NpemUYAiABKAMSEQoJZGF0YV9oYXNoGAMgASgMEiUKBnN0YXR1cxgEIAEoDjIVLmxheW91dC52MS5GaWxlU3RhdHVzEhEKCXBvc2l0aW9ucxgFIAMoBBIUCgxjaHVua19oYXNoZXMYBiABKAwSEQoJc3RhcnRfcG9zGAcgASgEEhQKDHN1Ym1pdHRlZF9hdBgIIAEoAxIUCgxhdmFpbGFibGVfYXQYCSABKAMiKQoUR2V0RmlsZUJ5SGFzaFJlcXVlc3QSEQoJZGF0YV9oYXNoGAEgASgMIlYKCEZpbGVDb3B5Eg8KB2ZpbGVfaWQYASABKAQSEQoJcG9zaXRpb25zGAIgAygEEiYKB3RpY2tldHMYAyADKAsyFS5sYXlvdXQudjEuUmVhZFRpY2tldCJ5ChVHZXRGaWxlQnlIYXNoUmVzcG9uc2USEQoJZmlsZV9zaXplGAEgASgDEhIKCmNodW5rX3NpemUYAiABKAMSFAoMY2h1bmtfaGFzaGVzGAMgASgMEiMKBmNvcGllcxgEIAMoCzITLmxheW91dC52MS5GaWxlQ29weSJ9ChBMaXN0RmlsZXNSZXF1ZXN0EgwKBHVzZXIYASABKAkSDQoFbGltaXQYAiABKA0SFgoOYmVmb3JlX2ZpbGVfaWQYAyABKAQSNAoNYXV0aG9yaXphdGlvbhgEIAEoCzIdLmxheW91dC52MS5SZWxheUF1dGhvcml6YXRpb24ieQoKTGlzdGVkRmlsZRIPCgdmaWxlX2lkGAEgASgEEhEKCWRhdGFfaGFzaBgCIAEoDBIRCglmaWxlX3NpemUYAyABKAMSFAoMYXZhaWxhYmxlX2F0GAQgASgDEg4KBnB1YmxpYxgFIAEoCBIOCgZvYmplY3QYBiABKAgiVgoRTGlzdEZpbGVzUmVzcG9uc2USJAoFZmlsZXMYASADKAsyFS5sYXlvdXQudjEuTGlzdGVkRmlsZRIbChNuZXh0X2JlZm9yZV9maWxlX2lkGAIgASgEImoKEURlbGV0ZUZpbGVSZXF1ZXN0EgwKBHVzZXIYASABKAkSEQoJZGF0YV9oYXNoGAIgASgMEjQKDWF1dGhvcml6YXRpb24YAyABKAsyHS5sYXlvdXQudjEuUmVsYXlBdXRob3JpemF0aW9uIl8KEkRlbGV0ZUZpbGVSZXNwb25zZRIPCgdmaWxlX2lkGAEgASgEEhIKCmRlbGV0ZWRfYXQYAiABKAMSEwoLZGVsZXRlZF9ub3cYAyABKAgSDwoHZXJhc2luZxgEIAEoBCJRChJSZXBsYWNlTm9kZVJlcXVlc3QSGAoQZGVhZF9wcm92aWRlcl9pZBgBIAEoBBIhCghuZXdfbm9kZRgCIAEoCzIPLmxheW91dC52MS5Ob2RlIiQKE1JlcGxhY2VOb2RlUmVzcG9uc2USDQoFZXBvY2gYASABKAQiNwoRQWRkU3RyaXBlc1JlcXVlc3QSIgoHc3RyaXBlcxgBIAMoCzIRLmxheW91dC52MS5TdHJpcGUiOgoSQWRkU3RyaXBlc1Jlc3BvbnNlEg0KBWVwb2NoGAEgASgEEhUKDXNlZ21lbnRfc3RhcnQYAiABKAQiGgoYR2V0UmVjb25maWdTdGF0dXNSZXF1ZXN0InYKEUNhcGFjaXR5Tm9kZVVzYWdlEhMKC3Byb3ZpZGVyX2lkGAEgASgEEhAKCGVuZHBvaW50GAIgASgJEhIKCnVzZWRfYnl0ZXMYAyABKAQSEwoLcXVvdGFfYnl0ZXMYBCABKAQSEQoJcmVhY2hhYmxlGAUgASgIIksKD0NhcGFjaXR5VHJpZ2dlchITCgtwcm92aWRlcl9pZBgBIAEoBBINCgVlcG9jaBgCIAEoBBIUCgx0cmlnZ2VyZWRfYXQYAyABKAMizgIKGUdldFJlY29uZmlnU3RhdHVzUmVzcG9uc2USDQoFZXBvY2gYASABKAQSJwoFc3RhdGUYAiABKA4yGC5sYXlvdXQudjEuUmVjb25maWdTdGF0ZRIRCglvcGVyYXRpb24YAyABKAkSMAoKbm9kZV91c2FnZRgEIAMoCzIcLmxheW91dC52MS5DYXBhY2l0eU5vZGVVc2FnZRI1ChFsYXN0X2F1dG9fdHJpZ2dlchgFIAEoCzIaLmxheW91dC52MS5DYXBhY2l0eVRyaWdnZXISGgoSY2FwYWNpdHlfc3VzcGVuZGVkGAYgASgIEioKC25vZGVfaGVhbHRoGAcgAygLMhUubGF5b3V0LnYxLk5vZGVIZWFsdGgSNQoRcmVwbGFjZW1lbnRfaG9sZHMYCCADKAsyGi5sYXlvdXQudjEuUmVwbGFjZW1lbnRIb2xkIjUKD1JlcGxhY2VtZW50SG9sZBITCgtwcm92aWRlcl9pZBgBIAEoBBINCgV1bnRpbBgCIAEoAyJxCgpOb2RlSGVhbHRoEhMKC3Byb3ZpZGVyX2lkGAEgASgEEhAKCGVuZHBvaW50GAIgASgJEgoKAnVwGAMgASgIEhwKFGNvbnNlY3V0aXZlX2ZhaWx1cmVzGAQgASgNEhIKCmRvd25fc2luY2UYBSABKAMiFwoVUmVzdW1lUmVjb25maWdSZXF1ZXN0ImMKFlJlc3VtZVJlY29uZmlnUmVzcG9uc2USDQoFZXBvY2gYASABKAQSJwoFc3RhdGUYAiABKA4yGC5sYXlvdXQudjEuUmVjb25maWdTdGF0ZRIRCglvcGVyYXRpb24YAyABKAkiFgoUQWJvcnRSZWNvbmZpZ1JlcXVlc3QiJgoVQWJvcnRSZWNvbmZpZ1Jlc3BvbnNlEg0KBWVwb2NoGAEgASgEIkIKFVVwZGF0ZUVuZHBvaW50UmVxdWVzdBITCgtwcm92aWRlcl9pZBgBIAEoBBIUCgxuZXdfZW5kcG9pbnQYAiABKAkiJwoWVXBkYXRlRW5kcG9pbnRSZXNwb25zZRINCgVlcG9jaBgBIAEoBCI8ChNBbm5vdW5jZU5vZGVSZXF1ZXN0EhMKC3Byb3ZpZGVyX2lkGAEgASgEEhAKCGVuZHBvaW50GAIgASgJIhYKFEFubm91bmNlTm9kZVJlc3BvbnNlIi8KGFJlbW92ZVN0YW5kYnlOb2RlUmVxdWVzdBITCgtwcm92aWRlcl9pZBgBIAEoBCIsChlSZW1vdmVTdGFuZGJ5Tm9kZVJlc3BvbnNlEg8KB3JlbW92ZWQYASABKAgiPAoWSG9sZFJlcGxhY2VtZW50UmVxdWVzdBITCgtwcm92aWRlcl9pZBgBIAEoBBINCgV1bnRpbBgCIAEoAyIrChdIb2xkUmVwbGFjZW1lbnRSZXNwb25zZRIQCghyZWxlYXNlZBgBIAEoCCLWAQobQXV0aG9yaXplSG90RG93bmxvYWRSZXF1ZXN0EhEKCWRhdGFfaGFzaBgBIAEoDBI0Cg1hdXRob3JpemF0aW9uGAIgASgLMh0ubGF5b3V0LnYxLlJlbGF5QXV0aG9yaXphdGlvbhIaChJhdm9pZF9wcm92aWRlcl9pZHMYAyADKAQSIwoFZ3JhbnQYBCABKAsyFC5sYXlvdXQudjEuUmVhZEdyYW50EhMKC29iamVjdF9saXN0GAUgASgMEhgKEG93bmVyX2FjY291bnRfaWQYBiABKAkihwIKHEF1dGhvcml6ZUhvdERvd25sb2FkUmVzcG9uc2USEwoLcHJvdmlkZXJfaWQYAiABKAQSCwoDdXJsGAMgASgJEhEKCWZpbGVfc2l6ZRgEIAEoBBISCgpjaHVua19zaXplGAUgASgEEhIKCmV4cGlyZXNfYXQYBiABKAQSEQoJdGlja2V0X2lkGAcgASgMEhEKCW1heF9ieXRlcxgLIAEoBBINCgVub25jZRgMIAEoBBIOCgZyZWFkZXIYDSABKAwSEQoJc2lnbmF0dXJlGA4gASgMSgQICBAJSgQICRAKSgQIChALUgphY2NvdW50X2lkUgxwcmluY2lwYWxfaWRSBmtleV9pZCJYChJHZXRTdGFuZGluZ1JlcXVlc3QSDAoEdXNlchgBIAEoCRI0Cg1hdXRob3JpemF0aW9uGAIgASgLMh0ubGF5b3V0LnYxLlJlbGF5QXV0aG9yaXphdGlvbiLgAQoTR2V0U3RhbmRpbmdSZXNwb25zZRISCgphY2NvdW50X2lkGAggASgJEhQKDHByaW5jaXBhbF9pZBgJIAEoCRIOCgZrZXlfaWQYCiABKAkSDwoHdmVyZGljdBgLIAEoCRIOCgZyZWFzb24YDCABKAkSEQoJcmVzZXRzX2F0GA0gASgDEh0KEGFsbG93YW5jZV9taWNyb3MYDiABKANIAIgBARInCgVwYXllchgPIAEoCzIYLmxheW91dC52MS5QYXllclN0YW5kaW5nQhMKEV9hbGxvd2FuY2VfbWljcm9zInQKDVBheWVyU3RhbmRpbmcSEAoIcGF5ZXJfaWQYASABKAkSEwoLbGl2ZV9taWNyb3MYAiABKAMSGAoQcmVjdXJyaW5nX21pY3JvcxgDIAEoAxITCgtydW53YXlfc2VjcxgEIAEoAxINCgVsYXN0cxgFIAEoCCISChBHZXRQcmljZXNSZXF1ZXN0InwKEUdldFByaWNlc1Jlc3BvbnNlEhQKDHdpbmRvd19zdGFydBgBIAEoAxIjChtzdG9yYWdlX21pY3Jvc19wZXJfdGliX2hvdXIYAiABKAMSGgoSaG90X21pY3Jvc19wZXJfZ2liGAMgASgDEhAKCHJlcGxpY2FzGAQgASgNIj0KDkhvdFRpY2tldFVzYWdlEhEKCXRpY2tldF9pZBgBIAEoDBIYChBjdW11bGF0aXZlX2J5dGVzGAIgASgEIp4BChVSZXBvcnRIb3RVc2FnZVJlcXVlc3QSCwoDdXJsGAEgASgJEhUKDW1heF9kb3dubG9hZHMYAiABKA0SEQoJZG93bmxvYWRzGAMgASgNEhcKD2ZyZWVfZGlza19ieXRlcxgEIAEoBBIoCgV1c2FnZRgFIAMoCzIZLmxheW91dC52MS5Ib3RUaWNrZXRVc2FnZRILCgNub3cYBiABKAQiTAoWUmVwb3J0SG90VXNhZ2VSZXNwb25zZRIbChNkZWxldGVkX2RhdGFfaGFzaGVzGAEgAygMEhUKDXJlZnVzZWRfbGluZXMYAiABKA0iLAoVRmlsZXNBdmFpbGFibGVSZXF1ZXN0EhMKC2RhdGFfaGFzaGVzGAEgAygMIisKFkZpbGVzQXZhaWxhYmxlUmVzcG9uc2USEQoJYXZhaWxhYmxlGAEgAygIIk0KFUdldFJlYWRUaWNrZXRzUmVxdWVzdBIPCgdmaWxlX2lkGAEgASgEEhEKCWRhdGFfaGFzaBgCIAEoDBIQCghwb3NpdGlvbhgDIAEoBCJAChZHZXRSZWFkVGlja2V0c1Jlc3BvbnNlEiYKB3RpY2tldHMYASADKAsyFS5sYXlvdXQudjEuUmVhZFRpY2tldCI5ChFWZXJpZnlGaWxlUmVxdWVzdBIPCgdmaWxlX2lkGAEgASgEEhMKC3Byb3ZpZGVyX2lkGAIgASgEIjEKElZlcmlmeUZpbGVSZXNwb25zZRIOCgZjaHVua3MYASABKAQSCwoDYmFkGAIgAygEIpEBChhTZXRGaWxlVmlzaWJpbGl0eVJlcXVlc3QSDAoEdXNlchgBIAEoCRIRCglkYXRhX2hhc2gYAiABKAwSDgoGcHVibGljGAMgASgIEg4KBm9iamVjdBgEIAEoCBI0Cg1hdXRob3JpemF0aW9uGAUgASgLMh0ubGF5b3V0LnYxLlJlbGF5QXV0aG9yaXphdGlvbiJgChlTZXRGaWxlVmlzaWJpbGl0eVJlc3BvbnNlEg8KB2ZpbGVfaWQYASABKAQSDgoGcHVibGljGAIgASgIEg4KBm9iamVjdBgDIAEoCBISCgphY2NvdW50X2lkGAQgASgJIm0KFEVuZFJlYWRHcmFudHNSZXF1ZXN0EgwKBHVzZXIYASABKAkSEQoJZGF0YV9oYXNoGAIgASgMEjQKDWF1dGhvcml6YXRpb24YAyABKAsyHS5sYXlvdXQudjEuUmVsYXlBdXRob3JpemF0aW9uIj8KFUVuZFJlYWRHcmFudHNSZXNwb25zZRIPCgdmaWxlX2lkGAEgASgEEhUKDWdyYW50c19jdXRvZmYYAiABKAMq2wYKDVJlZnVzYWxSZWFzb24SHgoaUkVGVVNBTF9SRUFTT05fVU5TUEVDSUZJRUQQABIjCh9SRUZVU0FMX1JFQVNPTl9SRUNPTkZJR19QRU5ESU5HEAESHgoaUkVGVVNBTF9SRUFTT05fU1RSSVBFX0RPV04QAhIfChtSRUZVU0FMX1JFQVNPTl9SRVRSWV9CVURHRVQQAxIeChpSRUZVU0FMX1JFQVNPTl9QRU5ESU5HX0NBUBAEEiAKHFJFRlVTQUxfUkVBU09OX0tWX1JFQ09SRF9DQVAQBRIhCh1SRUZVU0FMX1JFQVNPTl9TVFJFQU1fVU5LTk9XThAGEiEKHVJFRlVTQUxfUkVBU09OX1NUUkVBTV9EUk9QUEVEEAgSHwobUkVGVVNBTF9SRUFTT05fTk9UX0FfV1JJVEVSEAkSJQohUkVGVVNBTF9SRUFTT05fUkVDT1JEX1VOQVZBSUxBQkxFEAwSIQodUkVGVVNBTF9SRUFTT05fRk9STUFUX1ZFUlNJT04QDRIeChpSRUZVU0FMX1JFQVNPTl9ERUNMQVJBVElPThAOEhsKF1JFRlVTQUxfUkVBU09OX1JFTEVBU0VEEA8SKAokUkVGVVNBTF9SRUFTT05fQVVUSE9SSVpBVElPTl9NSVNTSU5HEBASKAokUkVGVVNBTF9SRUFTT05fQVVUSE9SSVpBVElPTl9JTlZBTElEEBESKAokUkVGVVNBTF9SRUFTT05fQVVUSE9SSVpBVElPTl9FWFBJUkVEEBISKQolUkVGVVNBTF9SRUFTT05fQVVUSE9SSVpBVElPTl9NSVNNQVRDSBATEh4KGlJFRlVTQUxfUkVBU09OX05PX0hPVF9OT0RFEBQSGgoWUkVGVVNBTF9SRUFTT05fQUNDT1VOVBAVEiUKIVJFRlVTQUxfUkVBU09OX1JFQURfR1JBTlRfSU5WQUxJRBAWEiUKIVJFRlVTQUxfUkVBU09OX1JFQURfR1JBTlRfRVhQSVJFRBAXEiMKH1JFRlVTQUxfUkVBU09OX09XTkVSX0NBTk5PVF9QQVkQGBIbChdSRUZVU0FMX1JFQVNPTl9IT1RfQlVTWRAZEh8KG1JFRlVTQUxfUkVBU09OX0tWX1JFQURfUkFURRAaKl0KCkZpbGVTdGF0dXMSGwoXRklMRV9TVEFUVVNfVU5TUEVDSUZJRUQQABIXChNGSUxFX1NUQVRVU19QRU5ESU5HEAESGQoVRklMRV9TVEFUVVNfQVZBSUxBQkxFEAIqhwEKDVJlY29uZmlnU3RhdGUSHgoaUkVDT05GSUdfU1RBVEVfVU5TUEVDSUZJRUQQABIZChVSRUNPTkZJR19TVEFURV9BQ1RJVkUQARIaChZSRUNPTkZJR19TVEFURV9TRUFMSU5HEAISHwobUkVDT05GSUdfU1RBVEVfVFJBTlNGRVJSSU5HEAMy/BAKDUxheW91dFNlcnZpY2USRgoJR2V0TGF5b3V0EhsubGF5b3V0LnYxLkdldExheW91dFJlcXVlc3QaHC5sYXlvdXQudjEuR2V0TGF5b3V0UmVzcG9uc2USSQoKTmV4dFRva2VucxIcLmxheW91dC52MS5OZXh0VG9rZW5zUmVxdWVzdBodLmxheW91dC52MS5OZXh0VG9rZW5zUmVzcG9uc2USTwoMU3VibWl0VXBsb2FkEh4ubGF5b3V0LnYxLlN1Ym1pdFVwbG9hZFJlcXVlc3QaHy5sYXlvdXQudjEuU3VibWl0VXBsb2FkUmVzcG9uc2USVQoOQ29tcGxldGVVcGxvYWQSIC5sYXlvdXQudjEuQ29tcGxldGVVcGxvYWRSZXF1ZXN0GiEubGF5b3V0LnYxLkNvbXBsZXRlVXBsb2FkUmVzcG9uc2USQAoHR2V0RmlsZRIZLmxheW91dC52MS5HZXRGaWxlUmVxdWVzdBoaLmxheW91dC52MS5HZXRGaWxlUmVzcG9uc2USUgoNR2V0RmlsZUJ5SGFzaBIfLmxheW91dC52MS5HZXRGaWxlQnlIYXNoUmVxdWVzdBogLmxheW91dC52MS5HZXRGaWxlQnlIYXNoUmVzcG9uc2USRgoJTGlzdEZpbGVzEhsubGF5b3V0LnYxLkxpc3RGaWxlc1JlcXVlc3QaHC5sYXlvdXQudjEuTGlzdEZpbGVzUmVzcG9uc2USSQoKRGVsZXRlRmlsZRIcLmxheW91dC52MS5EZWxldGVGaWxlUmVxdWVzdBodLmxheW91dC52MS5EZWxldGVGaWxlUmVzcG9uc2USTAoLUmVwbGFjZU5vZGUSHS5sYXlvdXQudjEuUmVwbGFjZU5vZGVSZXF1ZXN0Gh4ubGF5b3V0LnYxLlJlcGxhY2VOb2RlUmVzcG9uc2USSQoKQWRkU3RyaXBlcxIcLmxheW91dC52MS5BZGRTdHJpcGVzUmVxdWVzdBodLmxheW91dC52MS5BZGRTdHJpcGVzUmVzcG9uc2USXgoRR2V0UmVjb25maWdTdGF0dXMSIy5sYXlvdXQudjEuR2V0UmVjb25maWdTdGF0dXNSZXF1ZXN0GiQubGF5b3V0LnYxLkdldFJlY29uZmlnU3RhdHVzUmVzcG9uc2USVQoOUmVzdW1lUmVjb25maWcSIC5sYXlvdXQudjEuUmVzdW1lUmVjb25maWdSZXF1ZXN0GiEubGF5b3V0LnYxLlJlc3VtZVJlY29uZmlnUmVzcG9uc2USUgoNQWJvcnRSZWNvbmZpZxIfLmxheW91dC52MS5BYm9ydFJlY29uZmlnUmVxdWVzdBogLmxheW91dC52MS5BYm9ydFJlY29uZmlnUmVzcG9uc2USVQoOVXBkYXRlRW5kcG9pbnQSIC5sYXlvdXQudjEuVXBkYXRlRW5kcG9pbnRSZXF1ZXN0GiEubGF5b3V0LnYxLlVwZGF0ZUVuZHBvaW50UmVzcG9uc2USTwoMQW5ub3VuY2VOb2RlEh4ubGF5b3V0LnYxLkFubm91bmNlTm9kZVJlcXVlc3QaHy5sYXlvdXQudjEuQW5ub3VuY2VOb2RlUmVzcG9uc2USXgoRUmVtb3ZlU3RhbmRieU5vZGUSIy5sYXlvdXQudjEuUmVtb3ZlU3RhbmRieU5vZGVSZXF1ZXN0GiQubGF5b3V0LnYxLlJlbW92ZVN0YW5kYnlOb2RlUmVzcG9uc2USWAoPSG9sZFJlcGxhY2VtZW50EiEubGF5b3V0LnYxLkhvbGRSZXBsYWNlbWVudFJlcXVlc3QaIi5sYXlvdXQudjEuSG9sZFJlcGxhY2VtZW50UmVzcG9uc2USZwoUQXV0aG9yaXplSG90RG93bmxvYWQSJi5sYXlvdXQudjEuQXV0aG9yaXplSG90RG93bmxvYWRSZXF1ZXN0GicubGF5b3V0LnYxLkF1dGhvcml6ZUhvdERvd25sb2FkUmVzcG9uc2USTAoLR2V0U3RhbmRpbmcSHS5sYXlvdXQudjEuR2V0U3RhbmRpbmdSZXF1ZXN0Gh4ubGF5b3V0LnYxLkdldFN0YW5kaW5nUmVzcG9uc2USVQoOUmVwb3J0SG90VXNhZ2USIC5sYXlvdXQudjEuUmVwb3J0SG90VXNhZ2VSZXF1ZXN0GiEubGF5b3V0LnYxLlJlcG9ydEhvdFVzYWdlUmVzcG9uc2USVQoORmlsZXNBdmFpbGFibGUSIC5sYXlvdXQudjEuRmlsZXNBdmFpbGFibGVSZXF1ZXN0GiEubGF5b3V0LnYxLkZpbGVzQXZhaWxhYmxlUmVzcG9uc2USRgoJR2V0UHJpY2VzEhsubGF5b3V0LnYxLkdldFByaWNlc1JlcXVlc3QaHC5sYXlvdXQudjEuR2V0UHJpY2VzUmVzcG9uc2USVQoOR2V0UmVhZFRpY2tldHMSIC5sYXlvdXQudjEuR2V0UmVhZFRpY2tldHNSZXF1ZXN0GiEubGF5b3V0LnYxLkdldFJlYWRUaWNrZXRzUmVzcG9uc2USSQoKVmVyaWZ5RmlsZRIcLmxheW91dC52MS5WZXJpZnlGaWxlUmVxdWVzdBodLmxheW91dC52MS5WZXJpZnlGaWxlUmVzcG9uc2USXgoRU2V0RmlsZVZpc2liaWxpdHkSIy5sYXlvdXQudjEuU2V0RmlsZVZpc2liaWxpdHlSZXF1ZXN0GiQubGF5b3V0LnYxLlNldEZpbGVWaXNpYmlsaXR5UmVzcG9uc2USUgoNRW5kUmVhZEdyYW50cxIfLmxheW91dC52MS5FbmRSZWFkR3JhbnRzUmVxdWVzdBogLmxheW91dC52MS5FbmRSZWFkR3JhbnRzUmVzcG9uc2VCVVpTZ2l0aHViLmNvbS8wZ2ZvdW5kYXRpb24vMGctc3RvcmFnZS12Mi8wZy1zdG9yYWdlLWNvbW1vbi9wcm90by9nZW4vbGF5b3V0djE7bGF5b3V0djFiBnByb3RvMw");
 
 /**
  * GetLayoutRequest is empty (no parameters needed for the current layout).
@@ -251,7 +251,8 @@ export type Refusal = Message<"layout.v1.Refusal"> & {
    * key_revoked (revoked or expired), key_not_storage or account_inactive
    * for a signing key the layout does not take; account_unavailable (the
    * account service out of reach) or lookup_rate (a client's key lookups
-   * past their rate, every cache miss counted); at admission
+   * past their rate, every cache miss counted, or a LookupKey's misses past
+   * the asking key's or its account's rate); at admission
    * (storage-accounts-design.md §10), email_required (no owner or billing
    * manager holds an email login), runway (the payer's balance does not
    * cover its storage, the growth included), no_price (no price in effect),
@@ -283,6 +284,17 @@ export type Refusal = Message<"layout.v1.Refusal"> & {
    * @generated from field: string console_url = 5;
    */
   consoleUrl: string;
+
+  /**
+   * changed_at is set on a SetFileVisibility refused
+   * AUTHORIZATION_MISMATCH (private-reads-design.md §5.3): max(the
+   * visibility row's changed_at, the file's submitted_at − 1), in Unix
+   * seconds, so one statement signed again at max(now, changed_at + 1)
+   * passes. 0 on every other refusal.
+   *
+   * @generated from field: int64 changed_at = 6;
+   */
+  changedAt: bigint;
 };
 
 /**
@@ -378,8 +390,12 @@ export const SubmitUploadRequestSchema: GenMessage<SubmitUploadRequest> = /*@__P
  * RelayAuthorization is a user's signed statement, carried by a listed
  * relayer (relayer-design.md §3). The RPC says which statement it is:
  * DeleteFile's is a Delete, AuthorizeHotDownload's a HotDownload
- * (hot-storage-design.md §3.1), GetStanding's a Standing and ListFiles's a
- * List (storage-accounts-design.md §6), every other one an Upload.
+ * (hot-storage-design.md §3.1), which may be absent: an anonymous reader's
+ * (private-reads-design.md §13.1), GetStanding's a Standing and ListFiles's a
+ * List (storage-accounts-design.md §6), SetFileVisibility's a Publish,
+ * PublishObject or Unpublish (private-reads-design.md §5.2), EndReadGrants's
+ * an EndReadGrants (§6.4), every other one an Upload. A read grant never
+ * travels as one (§6.1).
  *
  * @generated from message layout.v1.RelayAuthorization
  */
@@ -421,6 +437,97 @@ export const RelayAuthorizationSchema: GenMessage<RelayAuthorization> = /*@__PUR
   messageDesc(file_layout_v1_layout, 9);
 
 /**
+ * ReadGrant is a Read or ReadObject statement (private-reads-design.md §6):
+ * whoever presents it may download data_hash (for an object, its list and
+ * pieces) until expires_at, on its signer's account's rights and bill.
+ *
+ * @generated from message layout.v1.ReadGrant
+ */
+export type ReadGrant = Message<"layout.v1.ReadGrant"> & {
+  /**
+   * 32 bytes: the file's, or the object id
+   *
+   * @generated from field: bytes data_hash = 1;
+   */
+  dataHash: Uint8Array;
+
+  /**
+   * unix seconds
+   *
+   * @generated from field: uint64 signed_at = 2;
+   */
+  signedAt: bigint;
+
+  /**
+   * unix seconds
+   *
+   * @generated from field: uint64 expires_at = 3;
+   */
+  expiresAt: bigint;
+
+  /**
+   * 65 bytes, R ‖ S ‖ V, V in {0, 1}
+   *
+   * @generated from field: bytes signature = 4;
+   */
+  signature: Uint8Array;
+
+  /**
+   * a ReadObject statement
+   *
+   * @generated from field: bool object = 5;
+   */
+  object: boolean;
+};
+
+/**
+ * Describes the message layout.v1.ReadGrant.
+ * Use `create(ReadGrantSchema)` to create a new message.
+ */
+export const ReadGrantSchema: GenMessage<ReadGrant> = /*@__PURE__*/
+  messageDesc(file_layout_v1_layout, 10);
+
+/**
+ * ReadTicket lets the reader the token names, a hot node or a KV instance,
+ * read [start_pos, start_pos + count) on a storage node until expires_at;
+ * the fields repeat the token's so a reader need not parse it.
+ *
+ * @generated from message layout.v1.ReadTicket
+ */
+export type ReadTicket = Message<"layout.v1.ReadTicket"> & {
+  /**
+   * @generated from field: uint64 start_pos = 1;
+   */
+  startPos: bigint;
+
+  /**
+   * @generated from field: uint64 count = 2;
+   */
+  count: bigint;
+
+  /**
+   * 134 bytes
+   *
+   * @generated from field: bytes token = 3;
+   */
+  token: Uint8Array;
+
+  /**
+   * unix seconds
+   *
+   * @generated from field: uint64 expires_at = 4;
+   */
+  expiresAt: bigint;
+};
+
+/**
+ * Describes the message layout.v1.ReadTicket.
+ * Use `create(ReadTicketSchema)` to create a new message.
+ */
+export const ReadTicketSchema: GenMessage<ReadTicket> = /*@__PURE__*/
+  messageDesc(file_layout_v1_layout, 11);
+
+/**
  * KVRecordSpec marks an upload as a KV record (transactional-kv-design.md
  * §4.3): the streams its writes touch. The caller must be a writer of every
  * one, and a Commit of the record must declare exactly these streams.
@@ -441,7 +548,7 @@ export type KVRecordSpec = Message<"layout.v1.KVRecordSpec"> & {
  * Use `create(KVRecordSpecSchema)` to create a new message.
  */
 export const KVRecordSpecSchema: GenMessage<KVRecordSpec> = /*@__PURE__*/
-  messageDesc(file_layout_v1_layout, 10);
+  messageDesc(file_layout_v1_layout, 12);
 
 /**
  * SubmitUploadResponse reserves the token range for the upload starting at
@@ -486,7 +593,7 @@ export type SubmitUploadResponse = Message<"layout.v1.SubmitUploadResponse"> & {
  * Use `create(SubmitUploadResponseSchema)` to create a new message.
  */
 export const SubmitUploadResponseSchema: GenMessage<SubmitUploadResponse> = /*@__PURE__*/
-  messageDesc(file_layout_v1_layout, 11);
+  messageDesc(file_layout_v1_layout, 13);
 
 /**
  * CompleteUploadRequest reports that positions have been written for file_id.
@@ -517,7 +624,7 @@ export type CompleteUploadRequest = Message<"layout.v1.CompleteUploadRequest"> &
  * Use `create(CompleteUploadRequestSchema)` to create a new message.
  */
 export const CompleteUploadRequestSchema: GenMessage<CompleteUploadRequest> = /*@__PURE__*/
-  messageDesc(file_layout_v1_layout, 12);
+  messageDesc(file_layout_v1_layout, 14);
 
 /**
  * ProbeFailure reports an unavailable position discovered while probing a
@@ -576,7 +683,7 @@ export type ProbeFailure = Message<"layout.v1.ProbeFailure"> & {
  * Use `create(ProbeFailureSchema)` to create a new message.
  */
 export const ProbeFailureSchema: GenMessage<ProbeFailure> = /*@__PURE__*/
-  messageDesc(file_layout_v1_layout, 13);
+  messageDesc(file_layout_v1_layout, 15);
 
 /**
  * CompleteUploadResponse reports the resulting file status and any probe
@@ -601,7 +708,7 @@ export type CompleteUploadResponse = Message<"layout.v1.CompleteUploadResponse">
  * Use `create(CompleteUploadResponseSchema)` to create a new message.
  */
 export const CompleteUploadResponseSchema: GenMessage<CompleteUploadResponse> = /*@__PURE__*/
-  messageDesc(file_layout_v1_layout, 14);
+  messageDesc(file_layout_v1_layout, 16);
 
 /**
  * GetFileRequest asks for metadata and status of file_id.
@@ -620,7 +727,7 @@ export type GetFileRequest = Message<"layout.v1.GetFileRequest"> & {
  * Use `create(GetFileRequestSchema)` to create a new message.
  */
 export const GetFileRequestSchema: GenMessage<GetFileRequest> = /*@__PURE__*/
-  messageDesc(file_layout_v1_layout, 15);
+  messageDesc(file_layout_v1_layout, 17);
 
 /**
  * GetFileResponse returns the file's metadata, status, and token positions.
@@ -671,6 +778,21 @@ export type GetFileResponse = Message<"layout.v1.GetFileResponse"> & {
    * @generated from field: uint64 start_pos = 7;
    */
   startPos: bigint;
+
+  /**
+   * submitted_at is unix seconds, the layout's clock: when the upload began.
+   *
+   * @generated from field: int64 submitted_at = 8;
+   */
+  submittedAt: bigint;
+
+  /**
+   * available_at is unix seconds, the layout's clock: when the layout found
+   * every copy stored; 0 while the file is pending.
+   *
+   * @generated from field: int64 available_at = 9;
+   */
+  availableAt: bigint;
 };
 
 /**
@@ -678,7 +800,7 @@ export type GetFileResponse = Message<"layout.v1.GetFileResponse"> & {
  * Use `create(GetFileResponseSchema)` to create a new message.
  */
 export const GetFileResponseSchema: GenMessage<GetFileResponse> = /*@__PURE__*/
-  messageDesc(file_layout_v1_layout, 16);
+  messageDesc(file_layout_v1_layout, 18);
 
 /**
  * GetFileByHashRequest names the content to find by its data hash.
@@ -697,7 +819,7 @@ export type GetFileByHashRequest = Message<"layout.v1.GetFileByHashRequest"> & {
  * Use `create(GetFileByHashRequestSchema)` to create a new message.
  */
 export const GetFileByHashRequestSchema: GenMessage<GetFileByHashRequest> = /*@__PURE__*/
-  messageDesc(file_layout_v1_layout, 17);
+  messageDesc(file_layout_v1_layout, 19);
 
 /**
  * FileCopy is one AVAILABLE file holding the content: its id and its
@@ -715,6 +837,16 @@ export type FileCopy = Message<"layout.v1.FileCopy"> & {
    * @generated from field: repeated uint64 positions = 2;
    */
   positions: bigint[];
+
+  /**
+   * tickets are read tickets for the copy's ranges, naming the caller, set
+   * for a hot node caller only (private-reads-design.md §10.3): at most
+   * MaxTicketsPerCopy (32), the reservation first, then the runs in position
+   * order. A copy with more ranges is read further through GetReadTickets.
+   *
+   * @generated from field: repeated layout.v1.ReadTicket tickets = 3;
+   */
+  tickets: ReadTicket[];
 };
 
 /**
@@ -722,7 +854,7 @@ export type FileCopy = Message<"layout.v1.FileCopy"> & {
  * Use `create(FileCopySchema)` to create a new message.
  */
 export const FileCopySchema: GenMessage<FileCopy> = /*@__PURE__*/
-  messageDesc(file_layout_v1_layout, 18);
+  messageDesc(file_layout_v1_layout, 20);
 
 /**
  * GetFileByHashResponse describes the content once and lists copies to read
@@ -760,7 +892,7 @@ export type GetFileByHashResponse = Message<"layout.v1.GetFileByHashResponse"> &
  * Use `create(GetFileByHashResponseSchema)` to create a new message.
  */
 export const GetFileByHashResponseSchema: GenMessage<GetFileByHashResponse> = /*@__PURE__*/
-  messageDesc(file_layout_v1_layout, 19);
+  messageDesc(file_layout_v1_layout, 21);
 
 /**
  * ListFilesRequest pages through the files of user's account: at most limit
@@ -800,7 +932,7 @@ export type ListFilesRequest = Message<"layout.v1.ListFilesRequest"> & {
  * Use `create(ListFilesRequestSchema)` to create a new message.
  */
 export const ListFilesRequestSchema: GenMessage<ListFilesRequest> = /*@__PURE__*/
-  messageDesc(file_layout_v1_layout, 20);
+  messageDesc(file_layout_v1_layout, 22);
 
 /**
  * ListedFile is one of an account's AVAILABLE files.
@@ -829,6 +961,22 @@ export type ListedFile = Message<"layout.v1.ListedFile"> & {
    * @generated from field: int64 available_at = 4;
    */
   availableAt: bigint;
+
+  /**
+   * public is whether anyone may download the file, billed to its account
+   * (private-reads-design.md §5.1).
+   *
+   * @generated from field: bool public = 5;
+   */
+  public: boolean;
+
+  /**
+   * object is whether the publish also opens the pieces of the object list
+   * the file is (private-reads-design.md §6.3); set only with public.
+   *
+   * @generated from field: bool object = 6;
+   */
+  object: boolean;
 };
 
 /**
@@ -836,7 +984,7 @@ export type ListedFile = Message<"layout.v1.ListedFile"> & {
  * Use `create(ListedFileSchema)` to create a new message.
  */
 export const ListedFileSchema: GenMessage<ListedFile> = /*@__PURE__*/
-  messageDesc(file_layout_v1_layout, 21);
+  messageDesc(file_layout_v1_layout, 23);
 
 /**
  * ListFilesResponse is one page, newest first. next_before_file_id is the
@@ -861,7 +1009,7 @@ export type ListFilesResponse = Message<"layout.v1.ListFilesResponse"> & {
  * Use `create(ListFilesResponseSchema)` to create a new message.
  */
 export const ListFilesResponseSchema: GenMessage<ListFilesResponse> = /*@__PURE__*/
-  messageDesc(file_layout_v1_layout, 22);
+  messageDesc(file_layout_v1_layout, 24);
 
 /**
  * DeleteFileRequest names the file to delete: the caller's account's file
@@ -899,7 +1047,7 @@ export type DeleteFileRequest = Message<"layout.v1.DeleteFileRequest"> & {
  * Use `create(DeleteFileRequestSchema)` to create a new message.
  */
 export const DeleteFileRequestSchema: GenMessage<DeleteFileRequest> = /*@__PURE__*/
-  messageDesc(file_layout_v1_layout, 23);
+  messageDesc(file_layout_v1_layout, 25);
 
 /**
  * DeleteFileResponse reports the delete, made now or earlier, and how far
@@ -940,7 +1088,7 @@ export type DeleteFileResponse = Message<"layout.v1.DeleteFileResponse"> & {
  * Use `create(DeleteFileResponseSchema)` to create a new message.
  */
 export const DeleteFileResponseSchema: GenMessage<DeleteFileResponse> = /*@__PURE__*/
-  messageDesc(file_layout_v1_layout, 24);
+  messageDesc(file_layout_v1_layout, 26);
 
 /**
  * ReplaceNodeRequest asks that dead_provider_id be swapped for new_node
@@ -967,7 +1115,7 @@ export type ReplaceNodeRequest = Message<"layout.v1.ReplaceNodeRequest"> & {
  * Use `create(ReplaceNodeRequestSchema)` to create a new message.
  */
 export const ReplaceNodeRequestSchema: GenMessage<ReplaceNodeRequest> = /*@__PURE__*/
-  messageDesc(file_layout_v1_layout, 25);
+  messageDesc(file_layout_v1_layout, 27);
 
 /**
  * ReplaceNodeResponse confirms the replacement and the resulting epoch.
@@ -986,7 +1134,7 @@ export type ReplaceNodeResponse = Message<"layout.v1.ReplaceNodeResponse"> & {
  * Use `create(ReplaceNodeResponseSchema)` to create a new message.
  */
 export const ReplaceNodeResponseSchema: GenMessage<ReplaceNodeResponse> = /*@__PURE__*/
-  messageDesc(file_layout_v1_layout, 26);
+  messageDesc(file_layout_v1_layout, 28);
 
 /**
  * AddStripesRequest appends a new segment to the layout. stripes is the
@@ -1009,7 +1157,7 @@ export type AddStripesRequest = Message<"layout.v1.AddStripesRequest"> & {
  * Use `create(AddStripesRequestSchema)` to create a new message.
  */
 export const AddStripesRequestSchema: GenMessage<AddStripesRequest> = /*@__PURE__*/
-  messageDesc(file_layout_v1_layout, 27);
+  messageDesc(file_layout_v1_layout, 29);
 
 /**
  * AddStripesResponse confirms the new segment's epoch and starting position.
@@ -1033,7 +1181,7 @@ export type AddStripesResponse = Message<"layout.v1.AddStripesResponse"> & {
  * Use `create(AddStripesResponseSchema)` to create a new message.
  */
 export const AddStripesResponseSchema: GenMessage<AddStripesResponse> = /*@__PURE__*/
-  messageDesc(file_layout_v1_layout, 28);
+  messageDesc(file_layout_v1_layout, 30);
 
 /**
  * GetReconfigStatusRequest is empty (no parameters needed to query status).
@@ -1048,7 +1196,7 @@ export type GetReconfigStatusRequest = Message<"layout.v1.GetReconfigStatusReque
  * Use `create(GetReconfigStatusRequestSchema)` to create a new message.
  */
 export const GetReconfigStatusRequestSchema: GenMessage<GetReconfigStatusRequest> = /*@__PURE__*/
-  messageDesc(file_layout_v1_layout, 29);
+  messageDesc(file_layout_v1_layout, 31);
 
 /**
  * CapacityNodeUsage is one tail-segment member's logical usage as of the
@@ -1095,7 +1243,7 @@ export type CapacityNodeUsage = Message<"layout.v1.CapacityNodeUsage"> & {
  * Use `create(CapacityNodeUsageSchema)` to create a new message.
  */
 export const CapacityNodeUsageSchema: GenMessage<CapacityNodeUsage> = /*@__PURE__*/
-  messageDesc(file_layout_v1_layout, 30);
+  messageDesc(file_layout_v1_layout, 32);
 
 /**
  * CapacityTrigger describes one capacity auto-reconfiguration: the member
@@ -1128,7 +1276,7 @@ export type CapacityTrigger = Message<"layout.v1.CapacityTrigger"> & {
  * Use `create(CapacityTriggerSchema)` to create a new message.
  */
 export const CapacityTriggerSchema: GenMessage<CapacityTrigger> = /*@__PURE__*/
-  messageDesc(file_layout_v1_layout, 31);
+  messageDesc(file_layout_v1_layout, 33);
 
 /**
  * GetReconfigStatusResponse reports the current epoch, reconfiguration
@@ -1205,7 +1353,7 @@ export type GetReconfigStatusResponse = Message<"layout.v1.GetReconfigStatusResp
  * Use `create(GetReconfigStatusResponseSchema)` to create a new message.
  */
 export const GetReconfigStatusResponseSchema: GenMessage<GetReconfigStatusResponse> = /*@__PURE__*/
-  messageDesc(file_layout_v1_layout, 32);
+  messageDesc(file_layout_v1_layout, 34);
 
 /**
  * ReplacementHold keeps the auto-replacer off provider_id until a time.
@@ -1233,7 +1381,7 @@ export type ReplacementHold = Message<"layout.v1.ReplacementHold"> & {
  * Use `create(ReplacementHoldSchema)` to create a new message.
  */
 export const ReplacementHoldSchema: GenMessage<ReplacementHold> = /*@__PURE__*/
-  messageDesc(file_layout_v1_layout, 33);
+  messageDesc(file_layout_v1_layout, 35);
 
 /**
  * NodeHealth is one roster member's liveness.
@@ -1285,7 +1433,7 @@ export type NodeHealth = Message<"layout.v1.NodeHealth"> & {
  * Use `create(NodeHealthSchema)` to create a new message.
  */
 export const NodeHealthSchema: GenMessage<NodeHealth> = /*@__PURE__*/
-  messageDesc(file_layout_v1_layout, 34);
+  messageDesc(file_layout_v1_layout, 36);
 
 /**
  * ResumeReconfigRequest is empty (resume acts on the durable state).
@@ -1300,7 +1448,7 @@ export type ResumeReconfigRequest = Message<"layout.v1.ResumeReconfigRequest"> &
  * Use `create(ResumeReconfigRequestSchema)` to create a new message.
  */
 export const ResumeReconfigRequestSchema: GenMessage<ResumeReconfigRequest> = /*@__PURE__*/
-  messageDesc(file_layout_v1_layout, 35);
+  messageDesc(file_layout_v1_layout, 37);
 
 /**
  * ResumeReconfigResponse is the post-resume reconfiguration status: the same
@@ -1331,7 +1479,7 @@ export type ResumeReconfigResponse = Message<"layout.v1.ResumeReconfigResponse">
  * Use `create(ResumeReconfigResponseSchema)` to create a new message.
  */
 export const ResumeReconfigResponseSchema: GenMessage<ResumeReconfigResponse> = /*@__PURE__*/
-  messageDesc(file_layout_v1_layout, 36);
+  messageDesc(file_layout_v1_layout, 38);
 
 /**
  * AbortReconfigRequest is empty (abort acts on the durable state).
@@ -1346,7 +1494,7 @@ export type AbortReconfigRequest = Message<"layout.v1.AbortReconfigRequest"> & {
  * Use `create(AbortReconfigRequestSchema)` to create a new message.
  */
 export const AbortReconfigRequestSchema: GenMessage<AbortReconfigRequest> = /*@__PURE__*/
-  messageDesc(file_layout_v1_layout, 37);
+  messageDesc(file_layout_v1_layout, 39);
 
 /**
  * AbortReconfigResponse reports the epoch the layout ends up at after a
@@ -1366,7 +1514,7 @@ export type AbortReconfigResponse = Message<"layout.v1.AbortReconfigResponse"> &
  * Use `create(AbortReconfigResponseSchema)` to create a new message.
  */
 export const AbortReconfigResponseSchema: GenMessage<AbortReconfigResponse> = /*@__PURE__*/
-  messageDesc(file_layout_v1_layout, 38);
+  messageDesc(file_layout_v1_layout, 40);
 
 /**
  * UpdateEndpointRequest re-homes provider_id to new_endpoint everywhere it
@@ -1393,7 +1541,7 @@ export type UpdateEndpointRequest = Message<"layout.v1.UpdateEndpointRequest"> &
  * Use `create(UpdateEndpointRequestSchema)` to create a new message.
  */
 export const UpdateEndpointRequestSchema: GenMessage<UpdateEndpointRequest> = /*@__PURE__*/
-  messageDesc(file_layout_v1_layout, 39);
+  messageDesc(file_layout_v1_layout, 41);
 
 /**
  * UpdateEndpointResponse confirms the migration and the resulting epoch.
@@ -1412,7 +1560,7 @@ export type UpdateEndpointResponse = Message<"layout.v1.UpdateEndpointResponse">
  * Use `create(UpdateEndpointResponseSchema)` to create a new message.
  */
 export const UpdateEndpointResponseSchema: GenMessage<UpdateEndpointResponse> = /*@__PURE__*/
-  messageDesc(file_layout_v1_layout, 40);
+  messageDesc(file_layout_v1_layout, 42);
 
 /**
  * AnnounceNodeRequest tells the layout service where provider_id is dialable.
@@ -1439,7 +1587,7 @@ export type AnnounceNodeRequest = Message<"layout.v1.AnnounceNodeRequest"> & {
  * Use `create(AnnounceNodeRequestSchema)` to create a new message.
  */
 export const AnnounceNodeRequestSchema: GenMessage<AnnounceNodeRequest> = /*@__PURE__*/
-  messageDesc(file_layout_v1_layout, 41);
+  messageDesc(file_layout_v1_layout, 43);
 
 /**
  * AnnounceNodeResponse confirms the announcement was accepted (pooled, or —
@@ -1455,7 +1603,7 @@ export type AnnounceNodeResponse = Message<"layout.v1.AnnounceNodeResponse"> & {
  * Use `create(AnnounceNodeResponseSchema)` to create a new message.
  */
 export const AnnounceNodeResponseSchema: GenMessage<AnnounceNodeResponse> = /*@__PURE__*/
-  messageDesc(file_layout_v1_layout, 42);
+  messageDesc(file_layout_v1_layout, 44);
 
 /**
  * RemoveStandbyNodeRequest drops provider_id from the standby pool.
@@ -1474,7 +1622,7 @@ export type RemoveStandbyNodeRequest = Message<"layout.v1.RemoveStandbyNodeReque
  * Use `create(RemoveStandbyNodeRequestSchema)` to create a new message.
  */
 export const RemoveStandbyNodeRequestSchema: GenMessage<RemoveStandbyNodeRequest> = /*@__PURE__*/
-  messageDesc(file_layout_v1_layout, 43);
+  messageDesc(file_layout_v1_layout, 45);
 
 /**
  * RemoveStandbyNodeResponse reports whether a pool entry existed (removed) —
@@ -1494,7 +1642,7 @@ export type RemoveStandbyNodeResponse = Message<"layout.v1.RemoveStandbyNodeResp
  * Use `create(RemoveStandbyNodeResponseSchema)` to create a new message.
  */
 export const RemoveStandbyNodeResponseSchema: GenMessage<RemoveStandbyNodeResponse> = /*@__PURE__*/
-  messageDesc(file_layout_v1_layout, 44);
+  messageDesc(file_layout_v1_layout, 46);
 
 /**
  * HoldReplacementRequest holds provider_id (0 = every provider) until a time.
@@ -1520,7 +1668,7 @@ export type HoldReplacementRequest = Message<"layout.v1.HoldReplacementRequest">
  * Use `create(HoldReplacementRequestSchema)` to create a new message.
  */
 export const HoldReplacementRequestSchema: GenMessage<HoldReplacementRequest> = /*@__PURE__*/
-  messageDesc(file_layout_v1_layout, 45);
+  messageDesc(file_layout_v1_layout, 47);
 
 /**
  * HoldReplacementResponse reports, for a release, whether a hold existed.
@@ -1539,13 +1687,14 @@ export type HoldReplacementResponse = Message<"layout.v1.HoldReplacementResponse
  * Use `create(HoldReplacementResponseSchema)` to create a new message.
  */
 export const HoldReplacementResponseSchema: GenMessage<HoldReplacementResponse> = /*@__PURE__*/
-  messageDesc(file_layout_v1_layout, 46);
+  messageDesc(file_layout_v1_layout, 48);
 
 /**
  * AuthorizeHotDownloadRequest asks for a ticket to a paid download of
- * data_hash (hot-storage-design.md §3.2), billed to the signer of
- * authorization, the HotDownload statement a relayer carries; the layout
- * refuses a direct call.
+ * data_hash (hot-storage-design.md §3.2) for the reader the call is made
+ * for: the signer of authorization, or with none an anonymous reader. Only a
+ * listed relayer may ask (private-reads-design.md §13.1); the layout refuses
+ * a direct call.
  *
  * @generated from message layout.v1.AuthorizeHotDownloadRequest
  */
@@ -1558,7 +1707,8 @@ export type AuthorizeHotDownloadRequest = Message<"layout.v1.AuthorizeHotDownloa
   dataHash: Uint8Array;
 
   /**
-   * a HotDownload statement; file_size 0
+   * authorization is the reader's HotDownload statement, file_size 0; none:
+   * an anonymous reader (private-reads-design.md §13.1).
    *
    * @generated from field: layout.v1.RelayAuthorization authorization = 2;
    */
@@ -1566,11 +1716,40 @@ export type AuthorizeHotDownloadRequest = Message<"layout.v1.AuthorizeHotDownloa
 
   /**
    * avoid_provider_ids are hot nodes the client failed on (§3.5), skipped
-   * in the ranking as nodes at capacity are.
+   * in the ranking as nodes at capacity are; ignored for an outside reader,
+   * whose ticket another account pays for (private-reads-design.md §8.1).
    *
    * @generated from field: repeated uint64 avoid_provider_ids = 3;
    */
   avoidProviderIds: bigint[];
+
+  /**
+   * grant is a Read or ReadObject grant the reader presents
+   * (private-reads-design.md §6): it grants its signer's account's file of
+   * data_hash while the signer holds read and publish, the file was
+   * submitted by signed_at plus the signature window, and its links were
+   * not ended since (§6.2).
+   *
+   * @generated from field: layout.v1.ReadGrant grant = 4;
+   */
+  grant?: ReadGrant | undefined;
+
+  /**
+   * object_list is an object's list file, carried to read one of its pieces
+   * under a ReadObject grant or an object publish (private-reads-design.md
+   * §6.3).
+   *
+   * @generated from field: bytes object_list = 5;
+   */
+  objectList: Uint8Array;
+
+  /**
+   * owner_account_id narrows the public and object-publish candidates to
+   * that account's: a public link's ?owner= (private-reads-design.md §4.3).
+   *
+   * @generated from field: string owner_account_id = 6;
+   */
+  ownerAccountId: string;
 };
 
 /**
@@ -1578,11 +1757,12 @@ export type AuthorizeHotDownloadRequest = Message<"layout.v1.AuthorizeHotDownloa
  * Use `create(AuthorizeHotDownloadRequestSchema)` to create a new message.
  */
 export const AuthorizeHotDownloadRequestSchema: GenMessage<AuthorizeHotDownloadRequest> = /*@__PURE__*/
-  messageDesc(file_layout_v1_layout, 47);
+  messageDesc(file_layout_v1_layout, 49);
 
 /**
- * AuthorizeHotDownloadResponse is the ticket the layout recorded, for the
- * relayer to sign (§4.1), and where to use it.
+ * AuthorizeHotDownloadResponse is the ticket the layout recorded and signed
+ * (private-reads-design.md §4.5, §9.1), and where to use it. The bill line's
+ * account, principal and key stay in the ticket's row; no reader needs them.
  *
  * @generated from message layout.v1.AuthorizeHotDownloadResponse
  */
@@ -1624,25 +1804,6 @@ export type AuthorizeHotDownloadResponse = Message<"layout.v1.AuthorizeHotDownlo
   ticketId: Uint8Array;
 
   /**
-   * account_id, principal_id and key_id are the account service's ids of
-   * the account the download bills, the signer's principal and its key
-   * (storage-accounts-design.md §13).
-   *
-   * @generated from field: string account_id = 8;
-   */
-  accountId: string;
-
-  /**
-   * @generated from field: string principal_id = 9;
-   */
-  principalId: string;
-
-  /**
-   * @generated from field: string key_id = 10;
-   */
-  keyId: string;
-
-  /**
    * max_bytes is the ticket's byte cap: file_size × [hot] ticket_reads.
    *
    * @generated from field: uint64 max_bytes = 11;
@@ -1656,6 +1817,22 @@ export type AuthorizeHotDownloadResponse = Message<"layout.v1.AuthorizeHotDownlo
    * @generated from field: uint64 nonce = 12;
    */
   nonce: bigint;
+
+  /**
+   * reader is the 32 bytes the ticket admits, by which a hot node caps its
+   * downloads (private-reads-design.md §9.1).
+   *
+   * @generated from field: bytes reader = 13;
+   */
+  reader: Uint8Array;
+
+  /**
+   * signature is the layout identity key's over ticket_id, 65 bytes,
+   * R ‖ S ‖ V, V in {0, 1} (private-reads-design.md §9.1).
+   *
+   * @generated from field: bytes signature = 14;
+   */
+  signature: Uint8Array;
 };
 
 /**
@@ -1663,7 +1840,7 @@ export type AuthorizeHotDownloadResponse = Message<"layout.v1.AuthorizeHotDownlo
  * Use `create(AuthorizeHotDownloadResponseSchema)` to create a new message.
  */
 export const AuthorizeHotDownloadResponseSchema: GenMessage<AuthorizeHotDownloadResponse> = /*@__PURE__*/
-  messageDesc(file_layout_v1_layout, 48);
+  messageDesc(file_layout_v1_layout, 50);
 
 /**
  * GetStandingRequest names whose standing is asked.
@@ -1691,7 +1868,7 @@ export type GetStandingRequest = Message<"layout.v1.GetStandingRequest"> & {
  * Use `create(GetStandingRequestSchema)` to create a new message.
  */
 export const GetStandingRequestSchema: GenMessage<GetStandingRequest> = /*@__PURE__*/
-  messageDesc(file_layout_v1_layout, 49);
+  messageDesc(file_layout_v1_layout, 51);
 
 /**
  * GetStandingResponse is the signing key's standing, from its cached verdict
@@ -1761,7 +1938,7 @@ export type GetStandingResponse = Message<"layout.v1.GetStandingResponse"> & {
  * Use `create(GetStandingResponseSchema)` to create a new message.
  */
 export const GetStandingResponseSchema: GenMessage<GetStandingResponse> = /*@__PURE__*/
-  messageDesc(file_layout_v1_layout, 50);
+  messageDesc(file_layout_v1_layout, 52);
 
 /**
  * PayerStanding is the paying account's figures from the cached verdict
@@ -1807,7 +1984,7 @@ export type PayerStanding = Message<"layout.v1.PayerStanding"> & {
  * Use `create(PayerStandingSchema)` to create a new message.
  */
 export const PayerStandingSchema: GenMessage<PayerStanding> = /*@__PURE__*/
-  messageDesc(file_layout_v1_layout, 51);
+  messageDesc(file_layout_v1_layout, 53);
 
 /**
  * GetPricesRequest is empty: the prices are everyone's.
@@ -1822,7 +1999,7 @@ export type GetPricesRequest = Message<"layout.v1.GetPricesRequest"> & {
  * Use `create(GetPricesRequestSchema)` to create a new message.
  */
 export const GetPricesRequestSchema: GenMessage<GetPricesRequest> = /*@__PURE__*/
-  messageDesc(file_layout_v1_layout, 52);
+  messageDesc(file_layout_v1_layout, 54);
 
 /**
  * GetPricesResponse is the prices in effect at the layout database's now
@@ -1863,7 +2040,7 @@ export type GetPricesResponse = Message<"layout.v1.GetPricesResponse"> & {
  * Use `create(GetPricesResponseSchema)` to create a new message.
  */
 export const GetPricesResponseSchema: GenMessage<GetPricesResponse> = /*@__PURE__*/
-  messageDesc(file_layout_v1_layout, 53);
+  messageDesc(file_layout_v1_layout, 55);
 
 /**
  * HotTicketUsage is one ticket's line in a usage report: the bytes served on
@@ -1890,7 +2067,7 @@ export type HotTicketUsage = Message<"layout.v1.HotTicketUsage"> & {
  * Use `create(HotTicketUsageSchema)` to create a new message.
  */
 export const HotTicketUsageSchema: GenMessage<HotTicketUsage> = /*@__PURE__*/
-  messageDesc(file_layout_v1_layout, 54);
+  messageDesc(file_layout_v1_layout, 56);
 
 /**
  * ReportHotUsageRequest is a hot node's report (§7.5, §8.1): where it serves
@@ -1908,16 +2085,16 @@ export type ReportHotUsageRequest = Message<"layout.v1.ReportHotUsageRequest"> &
   url: string;
 
   /**
-   * @generated from field: uint32 max_streams = 2;
+   * @generated from field: uint32 max_downloads = 2;
    */
-  maxStreams: number;
+  maxDownloads: number;
 
   /**
-   * concurrent streams now
+   * downloads being served now
    *
-   * @generated from field: uint32 streams = 3;
+   * @generated from field: uint32 downloads = 3;
    */
-  streams: number;
+  downloads: number;
 
   /**
    * @generated from field: uint64 free_disk_bytes = 4;
@@ -1928,6 +2105,13 @@ export type ReportHotUsageRequest = Message<"layout.v1.ReportHotUsageRequest"> &
    * @generated from field: repeated layout.v1.HotTicketUsage usage = 5;
    */
   usage: HotTicketUsage[];
+
+  /**
+   * the node's clock, unix seconds (private-reads-design.md §9.4)
+   *
+   * @generated from field: uint64 now = 6;
+   */
+  now: bigint;
 };
 
 /**
@@ -1935,7 +2119,7 @@ export type ReportHotUsageRequest = Message<"layout.v1.ReportHotUsageRequest"> &
  * Use `create(ReportHotUsageRequestSchema)` to create a new message.
  */
 export const ReportHotUsageRequestSchema: GenMessage<ReportHotUsageRequest> = /*@__PURE__*/
-  messageDesc(file_layout_v1_layout, 55);
+  messageDesc(file_layout_v1_layout, 57);
 
 /**
  * ReportHotUsageResponse answers a report: the data hashes deleted, or
@@ -1967,7 +2151,7 @@ export type ReportHotUsageResponse = Message<"layout.v1.ReportHotUsageResponse">
  * Use `create(ReportHotUsageResponseSchema)` to create a new message.
  */
 export const ReportHotUsageResponseSchema: GenMessage<ReportHotUsageResponse> = /*@__PURE__*/
-  messageDesc(file_layout_v1_layout, 56);
+  messageDesc(file_layout_v1_layout, 58);
 
 /**
  * FilesAvailableRequest names the data hashes to check: at most 1000, and
@@ -1989,11 +2173,11 @@ export type FilesAvailableRequest = Message<"layout.v1.FilesAvailableRequest"> &
  * Use `create(FilesAvailableRequestSchema)` to create a new message.
  */
 export const FilesAvailableRequestSchema: GenMessage<FilesAvailableRequest> = /*@__PURE__*/
-  messageDesc(file_layout_v1_layout, 57);
+  messageDesc(file_layout_v1_layout, 59);
 
 /**
- * FilesAvailableResponse answers whether any available file has each hash:
- * what GetFileByHash tells anyone, batched (§7.4).
+ * FilesAvailableResponse answers whether any available file has each hash,
+ * to a [hot] node alone (§7.4).
  *
  * @generated from message layout.v1.FilesAvailableResponse
  */
@@ -2011,7 +2195,266 @@ export type FilesAvailableResponse = Message<"layout.v1.FilesAvailableResponse">
  * Use `create(FilesAvailableResponseSchema)` to create a new message.
  */
 export const FilesAvailableResponseSchema: GenMessage<FilesAvailableResponse> = /*@__PURE__*/
-  messageDesc(file_layout_v1_layout, 58);
+  messageDesc(file_layout_v1_layout, 60);
+
+/**
+ * GetReadTicketsRequest names a file's copy and the position to ticket from
+ * (private-reads-design.md §10.3, §13.1): a copy of content a hot node
+ * serves, or a KV record.
+ *
+ * @generated from message layout.v1.GetReadTicketsRequest
+ */
+export type GetReadTicketsRequest = Message<"layout.v1.GetReadTicketsRequest"> & {
+  /**
+   * the copy
+   *
+   * @generated from field: uint64 file_id = 1;
+   */
+  fileId: bigint;
+
+  /**
+   * 32 bytes: the copy's content; rule 5 grants a hot node by it (§9.2), and a KV instance sends its record's (§11.3)
+   *
+   * @generated from field: bytes data_hash = 2;
+   */
+  dataHash: Uint8Array;
+
+  /**
+   * the answer starts with the range holding it
+   *
+   * @generated from field: uint64 position = 3;
+   */
+  position: bigint;
+};
+
+/**
+ * Describes the message layout.v1.GetReadTicketsRequest.
+ * Use `create(GetReadTicketsRequestSchema)` to create a new message.
+ */
+export const GetReadTicketsRequestSchema: GenMessage<GetReadTicketsRequest> = /*@__PURE__*/
+  messageDesc(file_layout_v1_layout, 61);
+
+/**
+ * GetReadTicketsResponse holds at most MaxTicketsPerCopy (32) read tickets
+ * naming the caller: the range holding position first, then the next in
+ * position order.
+ *
+ * @generated from message layout.v1.GetReadTicketsResponse
+ */
+export type GetReadTicketsResponse = Message<"layout.v1.GetReadTicketsResponse"> & {
+  /**
+   * @generated from field: repeated layout.v1.ReadTicket tickets = 1;
+   */
+  tickets: ReadTicket[];
+};
+
+/**
+ * Describes the message layout.v1.GetReadTicketsResponse.
+ * Use `create(GetReadTicketsResponseSchema)` to create a new message.
+ */
+export const GetReadTicketsResponseSchema: GenMessage<GetReadTicketsResponse> = /*@__PURE__*/
+  messageDesc(file_layout_v1_layout, 62);
+
+/**
+ * VerifyFileRequest names a file and the provider whose chunks of it the
+ * layout reads (private-reads-design.md §10.8).
+ *
+ * @generated from message layout.v1.VerifyFileRequest
+ */
+export type VerifyFileRequest = Message<"layout.v1.VerifyFileRequest"> & {
+  /**
+   * @generated from field: uint64 file_id = 1;
+   */
+  fileId: bigint;
+
+  /**
+   * a provider in the current layout; InvalidArgument otherwise
+   *
+   * @generated from field: uint64 provider_id = 2;
+   */
+  providerId: bigint;
+};
+
+/**
+ * Describes the message layout.v1.VerifyFileRequest.
+ * Use `create(VerifyFileRequestSchema)` to create a new message.
+ */
+export const VerifyFileRequestSchema: GenMessage<VerifyFileRequest> = /*@__PURE__*/
+  messageDesc(file_layout_v1_layout, 63);
+
+/**
+ * VerifyFileResponse is how many of the file's chunks the provider holds were
+ * checked against the file's leaves, 0 when it holds none, and the indexes of
+ * those that failed: at most 32.
+ *
+ * @generated from message layout.v1.VerifyFileResponse
+ */
+export type VerifyFileResponse = Message<"layout.v1.VerifyFileResponse"> & {
+  /**
+   * @generated from field: uint64 chunks = 1;
+   */
+  chunks: bigint;
+
+  /**
+   * @generated from field: repeated uint64 bad = 2;
+   */
+  bad: bigint[];
+};
+
+/**
+ * Describes the message layout.v1.VerifyFileResponse.
+ * Use `create(VerifyFileResponseSchema)` to create a new message.
+ */
+export const VerifyFileResponseSchema: GenMessage<VerifyFileResponse> = /*@__PURE__*/
+  messageDesc(file_layout_v1_layout, 64);
+
+/**
+ * SetFileVisibilityRequest makes user's account's live file with data_hash
+ * public, an object's publish, or private again (private-reads-design.md
+ * §5.2).
+ *
+ * @generated from message layout.v1.SetFileVisibilityRequest
+ */
+export type SetFileVisibilityRequest = Message<"layout.v1.SetFileVisibilityRequest"> & {
+  /**
+   * the signing key's address
+   *
+   * @generated from field: string user = 1;
+   */
+  user: string;
+
+  /**
+   * 32 bytes
+   *
+   * @generated from field: bytes data_hash = 2;
+   */
+  dataHash: Uint8Array;
+
+  /**
+   * @generated from field: bool public = 3;
+   */
+  public: boolean;
+
+  /**
+   * only with public: the pieces of the object list the file is open too (§6.3)
+   *
+   * @generated from field: bool object = 4;
+   */
+  object: boolean;
+
+  /**
+   * authorization is user's Publish, PublishObject or Unpublish statement,
+   * from a relayer only (§5.3).
+   *
+   * @generated from field: layout.v1.RelayAuthorization authorization = 5;
+   */
+  authorization?: RelayAuthorization | undefined;
+};
+
+/**
+ * Describes the message layout.v1.SetFileVisibilityRequest.
+ * Use `create(SetFileVisibilityRequestSchema)` to create a new message.
+ */
+export const SetFileVisibilityRequestSchema: GenMessage<SetFileVisibilityRequest> = /*@__PURE__*/
+  messageDesc(file_layout_v1_layout, 65);
+
+/**
+ * SetFileVisibilityResponse is the file's visibility after the call, and the
+ * account a public link bills (§8.2).
+ *
+ * @generated from message layout.v1.SetFileVisibilityResponse
+ */
+export type SetFileVisibilityResponse = Message<"layout.v1.SetFileVisibilityResponse"> & {
+  /**
+   * @generated from field: uint64 file_id = 1;
+   */
+  fileId: bigint;
+
+  /**
+   * @generated from field: bool public = 2;
+   */
+  public: boolean;
+
+  /**
+   * @generated from field: bool object = 3;
+   */
+  object: boolean;
+
+  /**
+   * @generated from field: string account_id = 4;
+   */
+  accountId: string;
+};
+
+/**
+ * Describes the message layout.v1.SetFileVisibilityResponse.
+ * Use `create(SetFileVisibilityResponseSchema)` to create a new message.
+ */
+export const SetFileVisibilityResponseSchema: GenMessage<SetFileVisibilityResponse> = /*@__PURE__*/
+  messageDesc(file_layout_v1_layout, 66);
+
+/**
+ * EndReadGrantsRequest ends every read grant signed so far for user's
+ * account's live file with data_hash (private-reads-design.md §6.4).
+ *
+ * @generated from message layout.v1.EndReadGrantsRequest
+ */
+export type EndReadGrantsRequest = Message<"layout.v1.EndReadGrantsRequest"> & {
+  /**
+   * the signing key's address
+   *
+   * @generated from field: string user = 1;
+   */
+  user: string;
+
+  /**
+   * 32 bytes
+   *
+   * @generated from field: bytes data_hash = 2;
+   */
+  dataHash: Uint8Array;
+
+  /**
+   * authorization is user's EndReadGrants statement, from a relayer only.
+   *
+   * @generated from field: layout.v1.RelayAuthorization authorization = 3;
+   */
+  authorization?: RelayAuthorization | undefined;
+};
+
+/**
+ * Describes the message layout.v1.EndReadGrantsRequest.
+ * Use `create(EndReadGrantsRequestSchema)` to create a new message.
+ */
+export const EndReadGrantsRequestSchema: GenMessage<EndReadGrantsRequest> = /*@__PURE__*/
+  messageDesc(file_layout_v1_layout, 67);
+
+/**
+ * EndReadGrantsResponse is the file's grant cutoff after the call: a grant
+ * signed at or before it grants nothing for the file.
+ *
+ * @generated from message layout.v1.EndReadGrantsResponse
+ */
+export type EndReadGrantsResponse = Message<"layout.v1.EndReadGrantsResponse"> & {
+  /**
+   * @generated from field: uint64 file_id = 1;
+   */
+  fileId: bigint;
+
+  /**
+   * unix seconds
+   *
+   * @generated from field: int64 grants_cutoff = 2;
+   */
+  grantsCutoff: bigint;
+};
+
+/**
+ * Describes the message layout.v1.EndReadGrantsResponse.
+ * Use `create(EndReadGrantsResponseSchema)` to create a new message.
+ */
+export const EndReadGrantsResponseSchema: GenMessage<EndReadGrantsResponse> = /*@__PURE__*/
+  messageDesc(file_layout_v1_layout, 68);
 
 /**
  * RefusalReason is why the layout refused a request (layout.v1 and kv.v1
@@ -2134,7 +2577,9 @@ export enum RefusalReason {
   /**
    * A relayer's authorization was signed outside the layout's [auth]
    * signature_window_secs, or, for NextTokens and CompleteUpload, outside the
-   * upload's lifetime.
+   * upload's lifetime; or a KV instance's signed call outside its
+   * signature_window_secs (kv-remote-access-design.md §4.4), the answer's
+   * date being the instance's clock.
    *
    * @generated from enum value: REFUSAL_REASON_AUTHORIZATION_EXPIRED = 18;
    */
@@ -2142,7 +2587,9 @@ export enum RefusalReason {
 
   /**
    * A relayer's authorization does not match the call: another user, data
-   * hash or size, or a Delete signed before the file was submitted.
+   * hash or size, or a Delete signed before the file was submitted; or a KV
+   * instance's signed call names another instance, which the answer's
+   * x-0g-instance names (kv-remote-access-design.md §4.4).
    *
    * @generated from enum value: REFUSAL_REASON_AUTHORIZATION_MISMATCH = 19;
    */
@@ -2151,8 +2598,8 @@ export enum RefusalReason {
   /**
    * AuthorizeHotDownload: no live hot node is left once those avoided and
    * those at capacity are skipped (hot-storage-design.md §6). Retried: nodes
-   * free streams, and a node that died returns or is replaced, with no one
-   * acting on the request.
+   * finish downloads, and a node that died returns or is replaced, with no
+   * one acting on the request.
    *
    * @generated from enum value: REFUSAL_REASON_NO_HOT_NODE = 20;
    */
@@ -2166,6 +2613,47 @@ export enum RefusalReason {
    * @generated from enum value: REFUSAL_REASON_ACCOUNT = 21;
    */
   ACCOUNT = 21,
+
+  /**
+   * A read grant that does not decode, recover or name the content, or
+   * whose times break the layout's bounds (private-reads-design.md §6.2).
+   *
+   * @generated from enum value: REFUSAL_REASON_READ_GRANT_INVALID = 22;
+   */
+  READ_GRANT_INVALID = 22,
+
+  /**
+   * A read grant past its expires_at on the layout's clock (§6.2).
+   *
+   * @generated from enum value: REFUSAL_REASON_READ_GRANT_EXPIRED = 23;
+   */
+  READ_GRANT_EXPIRED = 23,
+
+  /**
+   * The file's owner cannot pay for a reader from outside its account now;
+   * no account detail is shown (§7.4).
+   *
+   * @generated from enum value: REFUSAL_REASON_OWNER_CANNOT_PAY = 24;
+   */
+  OWNER_CANNOT_PAY = 24,
+
+  /**
+   * The file's owner has too many outside downloads being admitted, or one
+   * could not be admitted just now (§7.3). Retried: admissions finish with
+   * no one acting.
+   *
+   * @generated from enum value: REFUSAL_REASON_HOT_BUSY = 25;
+   */
+  HOT_BUSY = 25,
+
+  /**
+   * A key's KVSync and GetReadTickets calls under the KV rule past [read]
+   * kv_calls_per_sec (private-reads-design.md §11.2). Retried: the key's
+   * rate refills with no one acting.
+   *
+   * @generated from enum value: REFUSAL_REASON_KV_READ_RATE = 26;
+   */
+  KV_READ_RATE = 26,
 }
 
 /**
@@ -2249,20 +2737,32 @@ export const ReconfigStateSchema: GenEnum<ReconfigState> = /*@__PURE__*/
  * whose user-context binding recovers to an address on the [auth] relayers
  * list, the billed user's signed statement in authorization
  * (relayer-design.md §3): a relayer carries what the user signed and is
- * refused every KV call. AuthorizeHotDownload comes from a relayer alone,
- * carrying the downloader's HotDownload statement: only a relayer signs the
- * ticket it asks for. GetStanding and ListFiles show the user's account
+ * refused every KV call. AuthorizeHotDownload is relayer-gated
+ * (private-reads-design.md §13.1): it comes from a listed relayer alone,
+ * carrying the reader's HotDownload statement, or none for an anonymous
+ * reader, whose client address the relayer names in zg-client-ip; the
+ * layout signs the ticket it answers and the relayer checks that signature
+ * before handing the ticket out. GetStanding and ListFiles show the user's account
  * (storage-accounts-design.md §6), so they too require a user-context binding
  * that controls user, or from a relayer the user's Standing or List
- * statement. GetLayout, GetFile, GetFileByHash, GetReconfigStatus,
- * FilesAvailable and GetPrices are open reads.
+ * statement. GetLayout, GetReconfigStatus and GetPrices are open reads;
+ * FilesAvailable answers a [hot] node's binding alone, checked in its
+ * handler (private-reads-design.md §9.3). GetFile, GetFileByHash and
+ * GetReadTickets need a user-context binding, Unauthenticated without one,
+ * and their handlers apply the read rule (private-reads-design.md §4.6);
+ * VerifyFile is operator-gated, like the admin RPCs. SetFileVisibility and
+ * EndReadGrants change who may read a user's file, so they require a
+ * user-context binding that controls user (private-reads-design.md §13.1),
+ * or from a relayer the user's Publish, PublishObject, Unpublish or
+ * EndReadGrants statement.
  * AnnounceNode is gated by its own handler: the node's cert binding must
  * recover to the announced provider's on-chain operator. So is
  * ReportHotUsage: the hot node's binding must recover to a key on the
  * layout's [hot] nodes list (hot-storage-design.md §8.1). With [auth]
  * insecure = true (dev only) there are no bindings: a user-gated call's
  * signer is the one the request names, unproven, still resolved through the
- * account service, and the operator-gated calls pass unchecked.
+ * account service, the operator-gated calls pass unchecked, and a read-gated
+ * call passes with no binding.
  *
  * The transactional-KV calls are a separate service, kv.v1.KVService
  * (kv/v1/kv.proto), which the layout serves beside this one; only the kv block
@@ -2313,7 +2813,11 @@ export const LayoutService: GenService<{
     output: typeof CompleteUploadResponseSchema;
   },
   /**
-   * GetFile returns metadata and status for a previously submitted file.
+   * GetFile returns metadata and status for a previously submitted file: to
+   * a key with storage.read on, its own account's file (metadata, status,
+   * upload times and chunk hashes, no positions); to a listed relayer, its
+   * upload metadata (relayer-design.md §3.5); NotFound to anyone else, and
+   * for a KV record (private-reads-design.md §4.6, §8.5). Read-gated.
    *
    * @generated from rpc layout.v1.LayoutService.GetFile
    */
@@ -2323,8 +2827,11 @@ export const LayoutService: GenService<{
     output: typeof GetFileResponseSchema;
   },
   /**
-   * GetFileByHash finds AVAILABLE files by data hash, across users: the chunk
-   * hashes once, and up to four copies to read from. Ungated: reads are open.
+   * GetFileByHash finds AVAILABLE files by data hash, the chunk hashes once:
+   * to a key with storage.read on, its own account's copy (the file id
+   * alone); to a listed hot node holding a live hot ticket for the content,
+   * up to four copies with positions and read tickets; NotFound to anyone
+   * else (private-reads-design.md §4.6). Read-gated.
    *
    * @generated from rpc layout.v1.LayoutService.GetFileByHash
    */
@@ -2486,11 +2993,28 @@ export const LayoutService: GenService<{
     output: typeof HoldReplacementResponseSchema;
   },
   /**
-   * AuthorizeHotDownload authorizes a hot download for the user the call is
-   * made for (hot-storage-design.md §5): the file is available, the user's
-   * verdict does not stop it, a live hot node is picked and the ticket
-   * recorded.
-   * On the relayer branch it carries the user's HotDownload statement.
+   * AuthorizeHotDownload authorizes a hot download for the reader the call
+   * is made for (hot-storage-design.md §5) by the read rule
+   * (private-reads-design.md §4.3). An object_list carried must decode as a
+   * piece list, else InvalidArgument; a grant carried then passes its token
+   * checks, naming data_hash, or the list's object id when a list is sent,
+   * before any lookup, else READ_GRANT_INVALID or READ_GRANT_EXPIRED (§6.2).
+   * The candidates: the reader's own account's copy, when its key's read
+   * flag is on; then the copy the grant grants, its signer's account's, its
+   * ticket expiring with the grant, or, with a list, the piece's file of the
+   * account whose list a ReadObject grant grants, else of each account that
+   * published the list as an object, when the file passes the piece checks
+   * (§6.3); then the public copies, the reader's own account's first, at
+   * most MaxPublicCandidates, or owner_account_id's alone; none is NotFound,
+   * as for a hash no file has (§4.4). The first
+   * copy admitted is billed to its owner: a reader of the owning account
+   * under its own principal and key, its verdict weighed; anyone else on the
+   * owner's account line, OWNER_CANNOT_PAY when the owner refuses, HOT_BUSY
+   * past the outside admissions in flight (§7). A live hot node is picked
+   * and the ticket recorded and signed.
+   * A relayer carries the reader's HotDownload statement; a call carrying
+   * none is an anonymous reader's, which names its client's address in
+   * zg-client-ip (InvalidArgument without one).
    *
    * @generated from rpc layout.v1.LayoutService.AuthorizeHotDownload
    */
@@ -2522,7 +3046,8 @@ export const LayoutService: GenService<{
     output: typeof ReportHotUsageResponseSchema;
   },
   /**
-   * FilesAvailable answers, per data hash, whether any available file has it.
+   * FilesAvailable answers a [hot] node, per data hash, whether any available
+   * file has it; anyone else is PermissionDenied, code-only.
    *
    * @generated from rpc layout.v1.LayoutService.FilesAvailable
    */
@@ -2542,6 +3067,60 @@ export const LayoutService: GenService<{
     methodKind: "unary";
     input: typeof GetPricesRequestSchema;
     output: typeof GetPricesResponseSchema;
+  },
+  /**
+   * GetReadTickets answers read tickets for a file's copy: at most
+   * MaxTicketsPerCopy (32), the range holding position first, then the next
+   * in position order (private-reads-design.md §10.3, §13.1). It answers a
+   * hot node under rule 5 and a kv-flagged key under the KV rule; a key that
+   * resolves with storage.kv off and is no hot node's gets the account
+   * refusal limit_kv, decided before any lookup, and anyone else NotFound. A
+   * position in none of the file's ranges is InvalidArgument, decided after
+   * the rule. Read-gated (§4.6).
+   *
+   * @generated from rpc layout.v1.LayoutService.GetReadTickets
+   */
+  getReadTickets: {
+    methodKind: "unary";
+    input: typeof GetReadTicketsRequestSchema;
+    output: typeof GetReadTicketsResponseSchema;
+  },
+  /**
+   * VerifyFile reads, from one provider's node with the layout's own binding,
+   * each chunk of a file that provider holds and checks it against the
+   * file's leaves (private-reads-design.md §10.8). Operator-gated; one runs
+   * at a time.
+   *
+   * @generated from rpc layout.v1.LayoutService.VerifyFile
+   */
+  verifyFile: {
+    methodKind: "unary";
+    input: typeof VerifyFileRequestSchema;
+    output: typeof VerifyFileResponseSchema;
+  },
+  /**
+   * SetFileVisibility makes a file of user's account public, an object's
+   * publish, or private again, and answers the state after the call
+   * (private-reads-design.md §5.2, §5.3). User-gated.
+   *
+   * @generated from rpc layout.v1.LayoutService.SetFileVisibility
+   */
+  setFileVisibility: {
+    methodKind: "unary";
+    input: typeof SetFileVisibilityRequestSchema;
+    output: typeof SetFileVisibilityResponseSchema;
+  },
+  /**
+   * EndReadGrants sets a file's grant cutoff: every read grant signed at or
+   * before it grants nothing for the file (private-reads-design.md §6.4).
+   * User-gated.
+   *
+   * @generated from rpc layout.v1.LayoutService.EndReadGrants
+   */
+  endReadGrants: {
+    methodKind: "unary";
+    input: typeof EndReadGrantsRequestSchema;
+    output: typeof EndReadGrantsResponseSchema;
   },
 }> = /*@__PURE__*/
   serviceDesc(file_layout_v1_layout, 0);

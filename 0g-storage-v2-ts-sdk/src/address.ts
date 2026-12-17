@@ -34,3 +34,26 @@ function validHost(h: string): boolean {
   }
   return /^[A-Za-z0-9._-]+$/.test(h);
 }
+
+// loopbackHost is whether a URL's hostname names this machine: localhost,
+// an IPv4 address in 127.0.0.0/8, or [::1]. Plaintext, and a signature sent
+// over it, goes to such a host alone.
+export function loopbackHost(hostname: string): boolean {
+  const h = hostname.toLowerCase();
+  return h === "localhost" || h === "[::1]" || (/^127\.\d+\.\d+\.\d+$/.test(h) && isIP(h) === 4);
+}
+
+// parseDialAddress reads a dial endpoint, host:port (config-conventions.md
+// §5): a name, an IPv4 address or a bracketed IPv6 one, and a port from 1 to
+// 65535; no scheme and no path. host comes back as a URL spells it. Anything
+// else is a UsageError naming option.
+export function parseDialAddress(option: string, addr: string): { host: string; port: number } {
+  const colon = addr.lastIndexOf(":");
+  const host = addr.slice(0, Math.max(colon, 0));
+  const port = addr.slice(colon + 1);
+  const n = colon > 0 && /^[0-9]+$/.test(port) ? Number(port) : NaN;
+  if (!(n >= 1 && n <= 65535) || !validHost(host)) {
+    throw new UsageError(`${option} ${JSON.stringify(addr)}: give host:port`);
+  }
+  return { host: host.toLowerCase(), port: n };
+}

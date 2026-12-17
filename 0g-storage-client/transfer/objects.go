@@ -98,9 +98,10 @@ type ObjectInfo struct {
 	List object.List
 }
 
-// ErrPieceMissing is an object read meeting a piece that is not stored: the
-// object's upload has not finished, or its delete has begun. Index is the
-// first piece of the range read that is missing, of Pieces.
+// ErrPieceMissing is an object read meeting a piece that is not stored, or
+// not readable: the object's upload has not finished, its delete has begun,
+// or the key or grant read with may not read the piece. Index is the first
+// piece of the range read that is missing, of Pieces.
 type ErrPieceMissing struct {
 	ObjectID, DataHash []byte
 	Index, Pieces      int
@@ -108,11 +109,19 @@ type ErrPieceMissing struct {
 }
 
 func (e ErrPieceMissing) Error() string {
-	return fmt.Sprintf("transfer: object %x: piece %d of %d (%x) is not stored: the object's upload has not finished, or it is being deleted",
+	return fmt.Sprintf("transfer: object %x: piece %d of %d (%x) is not stored: the object's upload has not finished, it is being deleted, or it is not readable with this key or grant",
 		e.ObjectID, e.Index, e.Pieces, e.DataHash)
 }
 
 func (e ErrPieceMissing) Unwrap() error { return e.err }
+
+// PieceOpener is a FileReader that opens an object's pieces with the
+// object's list, its stored bytes, which a hot ticket for a piece carries
+// so that the object's grant or publish opens it (private-reads-design.md
+// §6.3). ReadObject opens pieces through it when its reader is one.
+type PieceOpener interface {
+	OpenPiece(ctx context.Context, list, dataHash []byte) (File, error)
+}
 
 // ObjectByID reads the piece list of the object id, the list's data hash,
 // from files and checks it: a file larger than any list is refused before it
@@ -148,16 +157,23 @@ func ObjectByID(ctx context.Context, files FileReader, id []byte) (ObjectInfo, e
 // range of its file, which the reader verifies as it verifies any range. A
 // piece not stored fails the read with ErrPieceMissing; the pieces before
 // it may be in w. A range outside the object is an error, before any piece
-// is looked up.
+// is looked up. When files is a PieceOpener, each piece is opened with the
+// list's bytes, encoded once: Decode is strict and Encode its inverse, so
+// they are the stored list's, whose data hash is the object id.
 func ReadObject(ctx context.Context, files FileReader, o ObjectInfo, offset, length int64, w io.Writer) error {
 	spans, err := o.List.Spans(offset, length)
 	if err != nil {
 		return fmt.Errorf("transfer: object %x: %w", o.ID, err)
 	}
 	n := len(o.List.Pieces)
+	open := files.Open
+	if po, ok := files.(PieceOpener); ok {
+		list := o.List.Encode()
+		open = func(ctx context.Context, hash []byte) (File, error) { return po.OpenPiece(ctx, list, hash) }
+	}
 	for _, s := range spans {
 		hash := o.List.Pieces[s.Piece][:]
-		f, err := files.Open(ctx, hash)
+		f, err := open(ctx, hash)
 		if errors.Is(err, ErrNoSuchFile) {
 			return ErrPieceMissing{ObjectID: o.ID, DataHash: hash, Index: s.Piece, Pieces: n, err: err}
 		}
@@ -220,17 +236,27 @@ type ObjectDeletion struct {
 }
 
 // DeleteObject deletes the user's object id from files (relayer-design.md
-// §7.4): it reads the list, deletes every piece, then the list, each a
+// §7.4): it reads the list through lists, the hot reader (a keyed hot
+// download billed to the deleting account, so deleting an object needs a
+// relayer, like every read), then deletes every piece, then the list, each a
 // delete of its own, carrying its own Delete statement through a relayer. A
 // piece already gone counts as deleted. Erasure is whole: a failure leaves
 // the list, and running DeleteObject again finishes it; run again once the
 // list is gone, it reports the list's deletion. An object of which the user
 // holds no file is ErrNoSuchFile. A file that is not a piece list is
 // object.ErrNotObject, and nothing is deleted: the file API deletes files,
-// and never looks inside them.
-func DeleteObject(ctx context.Context, files Files, id []byte) (ObjectDeletion, error) {
-	o, err := ObjectByID(ctx, files, id)
+// and never looks inside them. A key with its read flag off reads no list,
+// its hot read answering as for no file; a one-row listing of the account
+// tells that from a list that is gone, and the listing's refusal (limit_read)
+// is returned with nothing deleted (private-reads-design.md §12.1).
+func DeleteObject(ctx context.Context, files Files, lists FileReader, id []byte) (ObjectDeletion, error) {
+	o, err := ObjectByID(ctx, lists, id)
 	if errors.Is(err, ErrNoSuchFile) {
+		// A key that may not read hears no file for a list that is there:
+		// deleting it would orphan every piece, stored and billed.
+		if _, lerr := files.ListFiles(ctx, 1, 0); lerr != nil {
+			return ObjectDeletion{}, fmt.Errorf("transfer: delete object %x: its list did not read, and the key may not list the account's files, so nothing is deleted: %w", id, lerr)
+		}
 		// The list is gone: deleted, after every piece, by an earlier run;
 		// or never completed, and no piece followed it. Its delete says
 		// which.

@@ -108,10 +108,10 @@ func (c *Client) Complete(ctx context.Context, size int64, dataHash []byte, file
 }
 
 // UploadFile uploads size bytes of r through the relayer (relayer-design.md
-// §5) and answers its file id and manifest: the chunk size, the size, each
-// chunk's position (its reservation's, or where it moved) and the hashes,
-// as transfer.UploadFile writes it. A dedup answers a manifest holding only
-// the data hash. It hashes r at the relayer's chunk size, begins, sends the
+// §5) and answers its file id and manifest: the chunk size, the size and the
+// hashes, as transfer.UploadFile writes it. A dedup answers the manifest the
+// client computed, marked Dedup. It hashes r at the relayer's chunk size,
+// begins, sends the
 // chunks not yet stored in parts of at most the relayer's largest part
 // (Options.PartBytes may cap them), one after another, and completes. Each
 // byte leaves the client once: the relayer writes it to every replica.
@@ -221,11 +221,8 @@ type upload struct {
 
 	begun   Begun
 	begunAt time.Time
-	// startPos is the upload's reservation's first position, which a dedup
-	// answer does not name.
-	startPos uint64
-	moved    map[int]uint64
-	stored   []bool
+	moved   map[int]uint64
+	stored  []bool
 	// progressed is whether a part stored a chunk since the last begin, and
 	// failingSince when a part first failed since one last did, which the
 	// wait for parts to store again runs from.
@@ -246,7 +243,8 @@ func (u *upload) run(ctx context.Context) (uint64, transfer.Manifest, error) {
 	completions, stale := 0, 0
 	for {
 		if u.begun.Dedup && dedup {
-			return u.begun.FileID, transfer.Manifest{DataHash: hex.EncodeToString(u.sum.DataHash[:])}, nil
+			return u.begun.FileID, transfer.Manifest{ChunkSize: u.chunkSize, FileSize: u.size,
+				DataHash: hex.EncodeToString(u.sum.DataHash[:]), ChunkHashes: datahash.Pack(u.sum.Leaves), Dedup: true}, nil
 		}
 		if u.begun.Dedup {
 			m, err := u.manifest()
@@ -327,9 +325,6 @@ func (u *upload) begin(ctx context.Context, resume bool) (relaywire.ChunkRanges,
 		return nil, fmt.Errorf("relayclient: upload: the relayer cut at %d bytes after /v1/info reported %d", b.ChunkSize, u.chunkSize)
 	}
 	u.begun, u.begunAt, u.progressed = b, time.Now(), false
-	if !b.Dedup || b.Completed {
-		u.startPos = b.StartPos
-	}
 	u.stored = make([]bool, len(u.sum.Leaves))
 	for i := range u.stored {
 		u.stored[i] = true
@@ -448,17 +443,11 @@ func (u *upload) record(w relaywire.Written) error {
 	return nil
 }
 
-// manifest is where the upload's chunks are, as transfer.UploadFile records
-// it: each at its reservation position, or where it moved.
+// manifest is the upload's chunking and hashes, as transfer.UploadFile
+// records it.
 func (u *upload) manifest() (transfer.Manifest, error) {
-	m := transfer.Manifest{ChunkSize: u.chunkSize, FileSize: u.size, Positions: make([]uint64, len(u.sum.Leaves)),
+	m := transfer.Manifest{ChunkSize: u.chunkSize, FileSize: u.size,
 		DataHash: hex.EncodeToString(u.sum.DataHash[:]), ChunkHashes: datahash.Pack(u.sum.Leaves)}
-	for i := range m.Positions {
-		m.Positions[i] = u.startPos + uint64(i)
-		if pos, ok := u.moved[i]; ok {
-			m.Positions[i] = pos
-		}
-	}
 	if err := m.Validate(); err != nil {
 		return transfer.Manifest{}, fmt.Errorf("relayclient: upload: %w", err)
 	}

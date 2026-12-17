@@ -64,7 +64,7 @@ func TestFileByHash_AnswersItsLeavesAsACopy(t *testing.T) {
 
 // rangeFile uploads a file of five 64-byte chunks and a 10-byte one through
 // c, serves it by hash, and answers its bytes and data hash.
-func rangeFile(t *testing.T, c *Client, srv *fakeLayout) ([]byte, Manifest, []byte) {
+func rangeFile(t *testing.T, c *Client, srv *fakeLayout) ([]byte, stored, []byte) {
 	t.Helper()
 	data := mkData(5*64 + 10)
 	m := clientUpload(t, c, data)
@@ -77,9 +77,9 @@ func rangeFile(t *testing.T, c *Client, srv *fakeLayout) ([]byte, Manifest, []by
 }
 
 // reads counts the Reads of each chunk's position on every unit.
-func reads(m Manifest, units []*fakeUnit) []int {
-	out := make([]int, len(m.Positions))
-	for i, pos := range m.Positions {
+func reads(m stored, units []*fakeUnit) []int {
+	out := make([]int, len(m.positions))
+	for i, pos := range m.positions {
 		for _, u := range units {
 			out[i] += u.countAt("Read", pos)
 		}
@@ -87,10 +87,20 @@ func reads(m Manifest, units []*fakeUnit) []int {
 	return out
 }
 
+// readRange writes bytes [offset, offset+length) of the stored file with
+// dataHash to w as a hot node reads them: FileByHash, then ReadRange.
+func readRange(ctx context.Context, c *Client, dataHash []byte, offset, length int64, w io.Writer) error {
+	f, err := c.FileByHash(ctx, dataHash)
+	if err != nil {
+		return err
+	}
+	return c.ReadRange(ctx, f, offset, length, w)
+}
+
 // A range reads the chunks it covers and no other, each whole, and writes
 // exactly its bytes: inside a chunk, a chunk at its edges, across an edge, to
 // the file's short end, its last byte, and nothing at all.
-func TestDownloadRange_ReadsTheChunksItCoversAndTrims(t *testing.T) {
+func TestReadRange_ReadsTheChunksItCoversAndTrims(t *testing.T) {
 	_, s0, s1 := newStripes()
 	conn, srv := startClusterConn(t, 64, s0, s1)
 	c := newTestClient(t, conn, insecureOpts)
@@ -113,11 +123,11 @@ func TestDownloadRange_ReadsTheChunksItCoversAndTrims(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			before := reads(m, units)
 			var got bytes.Buffer
-			if err := c.DownloadRange(context.Background(), hash, tc.offset, tc.length, &got); err != nil {
-				t.Fatalf("DownloadRange: %v", err)
+			if err := readRange(context.Background(), c, hash, tc.offset, tc.length, &got); err != nil {
+				t.Fatalf("read: %v", err)
 			}
 			if want := data[tc.offset : tc.offset+tc.length]; !bytes.Equal(got.Bytes(), want) {
-				t.Fatalf("DownloadRange wrote %d bytes, want the range's %d", got.Len(), len(want))
+				t.Fatalf("the read wrote %d bytes, want the range's %d", got.Len(), len(want))
 			}
 			after := reads(m, units)
 			read := map[int]bool{}
@@ -136,22 +146,22 @@ func TestDownloadRange_ReadsTheChunksItCoversAndTrims(t *testing.T) {
 // Each chunk a range covers is checked whole against its leaf: a byte
 // outside the range, inside a covered chunk, differing on every replica fails
 // the read. No byte of that chunk reaches the writer.
-func TestDownloadRange_ChecksEveryChunkItCoversWhole(t *testing.T) {
+func TestReadRange_ChecksEveryChunkItCoversWhole(t *testing.T) {
 	_, s0, s1 := newStripes()
 	conn, srv := startClusterConn(t, 64, s0, s1)
 	c := newTestClient(t, conn, insecureOpts)
 	_, m, hash := rangeFile(t, c, srv)
-	for _, u := range stripeOf(m.Positions[1], s0, s1) {
+	for _, u := range stripeOf(m.positions[1], s0, s1) {
 		u.mu.Lock()
-		u.store[m.Positions[1]][0] ^= 0xff // file byte 64, outside the range below
+		u.store[m.positions[1]][0] ^= 0xff // file byte 64, outside the range below
 		u.mu.Unlock()
 	}
 
 	var got bytes.Buffer
-	err := c.DownloadRange(context.Background(), hash, 70, 20, &got)
+	err := readRange(context.Background(), c, hash, 70, 20, &got)
 	var unavailable ErrChunkUnavailable
 	if !errors.As(err, &unavailable) || unavailable.Index != 1 {
-		t.Fatalf("DownloadRange = %v, want chunk 1 unavailable", err)
+		t.Fatalf("read = %v, want chunk 1 unavailable", err)
 	}
 	if got.Len() != 0 {
 		t.Errorf("%d bytes reached the writer, want none", got.Len())
@@ -159,7 +169,7 @@ func TestDownloadRange_ChecksEveryChunkItCoversWhole(t *testing.T) {
 }
 
 // A range not within the file is refused before any read.
-func TestDownloadRange_ARangeOutsideTheFileIsNotSatisfiable(t *testing.T) {
+func TestReadRange_ARangeOutsideTheFileIsNotSatisfiable(t *testing.T) {
 	_, s0, s1 := newStripes()
 	conn, srv := startClusterConn(t, 64, s0, s1)
 	c := newTestClient(t, conn, insecureOpts)
@@ -168,8 +178,8 @@ func TestDownloadRange_ARangeOutsideTheFileIsNotSatisfiable(t *testing.T) {
 	before := reads(m, units)
 
 	for _, r := range [][2]int64{{320, 11}, {-1, 5}, {0, 331}, {331, 0}, {10, -1}} {
-		if err := c.DownloadRange(context.Background(), hash, r[0], r[1], io.Discard); !errors.Is(err, ErrRangeNotSatisfiable) {
-			t.Errorf("DownloadRange(%d, %d) = %v, want ErrRangeNotSatisfiable", r[0], r[1], err)
+		if err := readRange(context.Background(), c, hash, r[0], r[1], io.Discard); !errors.Is(err, ErrRangeNotSatisfiable) {
+			t.Errorf("read(%d, %d) = %v, want ErrRangeNotSatisfiable", r[0], r[1], err)
 		}
 	}
 	after := reads(m, units)
@@ -180,9 +190,9 @@ func TestDownloadRange_ARangeOutsideTheFileIsNotSatisfiable(t *testing.T) {
 	}
 }
 
-// A server's downloads read the file by hash every time, never cached, and
+// A hot node's reads look the file up by hash every time, never cached, and
 // place it from the layout the Client holds: no GetLayout of their own.
-func TestDownloadRange_LooksTheFileUpEachTimeAndTheLayoutNever(t *testing.T) {
+func TestFileByHash_LooksTheFileUpEachTimeAndTheLayoutNever(t *testing.T) {
 	_, s0, s1 := newStripes()
 	conn, srv := startClusterConn(t, 64, s0, s1)
 	c := newTestClient(t, conn, insecureOpts)
@@ -190,8 +200,8 @@ func TestDownloadRange_LooksTheFileUpEachTimeAndTheLayoutNever(t *testing.T) {
 	layouts := srv.layoutCalls.Load()
 
 	for range 2 {
-		if err := c.DownloadRange(context.Background(), hash, 0, 64, io.Discard); err != nil {
-			t.Fatalf("DownloadRange: %v", err)
+		if err := readRange(context.Background(), c, hash, 0, 64, io.Discard); err != nil {
+			t.Fatalf("read: %v", err)
 		}
 	}
 	if got := srv.layoutCalls.Load(); got != layouts {
@@ -200,8 +210,8 @@ func TestDownloadRange_LooksTheFileUpEachTimeAndTheLayoutNever(t *testing.T) {
 	srv.mu.Lock()
 	srv.byHash = nil // the file is deleted
 	srv.mu.Unlock()
-	if err := c.DownloadRange(context.Background(), hash, 0, 64, io.Discard); err == nil {
-		t.Error("DownloadRange of a deleted file succeeded: its lookup was cached")
+	if err := readRange(context.Background(), c, hash, 0, 64, io.Discard); err == nil {
+		t.Error("a read of a deleted file succeeded: its lookup was cached")
 	}
 }
 

@@ -363,3 +363,44 @@ func TestBegin_AProbesOtherFailureIsBeginsError(t *testing.T) {
 		})
 	}
 }
+
+// headProbeAt runs a fresh Begin of three chunks whose answer reserves from
+// position 100 with capability, the head holding DATA there, and returns the
+// ticket the head's Read of 100 carried.
+func headProbeAt(t *testing.T, capability []byte) []byte {
+	t.Helper()
+	_, s0, s1 := newStripes()
+	conn, srv := startClusterConn(t, 64, s0, s1)
+	data := mkData(3 * 64)
+	storeChunk(s0, s1, data, 0, 100)
+	srv.setOnSubmit(func(*layoutv1.SubmitUploadRequest) (*layoutv1.SubmitUploadResponse, error) {
+		return &layoutv1.SubmitUploadResponse{FileId: 7, StartPos: 100, ChunkSize: 64, WriteCapability: capability}, nil
+	})
+	c := newTestClient(t, conn, insecureOpts)
+	if _, err := beginFor(t, c, nil, data, false, nil); err != nil {
+		t.Fatalf("Begin: %v", err)
+	}
+	head := stripeOf(100, s0, s1)[0]
+	if n := head.countAt("Read", 100); n != 1 {
+		t.Fatalf("head read position 100 %d times, want one probe", n)
+	}
+	if n := srv.completeCallCount(); n != 1 {
+		t.Errorf("complete calls = %d, want one: a head holding DATA asks the layout", n)
+	}
+	return head.ticketAt(100)
+}
+
+// A fresh upload's head probe reads its reservation with the reservation's
+// write capability, which a secure node admits for its writer.
+func TestBegin_AHeadProbeSendsTheReservationsCapability(t *testing.T) {
+	if got := headProbeAt(t, []byte("cap-begin")); string(got) != "cap-begin" {
+		t.Errorf("the head probe carried %q, want the reservation's capability cap-begin", got)
+	}
+}
+
+// An insecure layout grants no capability: the head probe sends no ticket.
+func TestBegin_AnInsecureHeadProbeSendsNoTicket(t *testing.T) {
+	if got := headProbeAt(t, nil); len(got) != 0 {
+		t.Errorf("the head probe carried %q, want no ticket", got)
+	}
+}

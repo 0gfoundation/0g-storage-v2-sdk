@@ -12,7 +12,9 @@ import (
 )
 
 // FileInfo is a stored file as the layout lists it by data hash, its chunk
-// hashes checked against that hash: what its ranges are read from.
+// hashes checked against that hash: what its ranges are read from, and, from a
+// layout that mints them, each copy's node read tickets, which ReadRange
+// sends.
 type FileInfo struct {
 	DataHash  []byte
 	FileSize  int64
@@ -21,8 +23,9 @@ type FileInfo struct {
 	// the same content.
 	FileIDs []uint64
 
-	leaves []datahash.Hash
-	copies [][]uint64 // each copy's positions, in chunk order
+	leaves  []datahash.Hash
+	copies  [][]uint64     // each copy's positions, in chunk order
+	tickets []*copyTickets // each copy's read tickets, nil for none
 }
 
 // Leaves are f's chunk hashes, one per chunk in order, checked against its
@@ -66,17 +69,20 @@ func (c *Client) FileByHash(ctx context.Context, dataHash []byte) (FileInfo, err
 		}
 		f.FileIDs = append(f.FileIDs, cp.FileId)
 		f.copies = append(f.copies, cp.Positions)
+		f.tickets = append(f.tickets, newCopyTickets(c, cp.FileId, dataHash, cp.Tickets))
 	}
 	return f, nil
 }
 
 // ReadRange writes bytes [offset, offset+length) of f, which FileByHash
-// answered, to w: the chunks the range covers are read as DownloadByHash reads
-// every chunk, each checked whole against its leaf before any of its bytes
-// reach w, and trimmed to the range. A FileInfo whose chunk hashes do not cover
-// its chunks (one FileByHash did not answer) is refused, and a range not within
-// the file is ErrRangeNotSatisfiable, both before any read. It places positions
-// from the layout the Client holds.
+// answered, to w: the chunks the range covers are read from f's copies, each
+// checked whole against its leaf before any of its bytes reach w, and trimmed
+// to the range. A chunk that fails on one replica is read from the next, then
+// from the same chunk of the next copy; one no replica of any copy can serve
+// fails with ErrChunkUnavailable. A FileInfo whose chunk hashes do not cover
+// its chunks (one FileByHash did not answer) is refused, and a range not
+// within the file is ErrRangeNotSatisfiable, both before any read. It places
+// positions from the layout the Client holds.
 func (c *Client) ReadRange(ctx context.Context, f FileInfo, offset, length int64, w io.Writer) error {
 	if err := c.pool.checkOpen(); err != nil {
 		return err
@@ -95,18 +101,8 @@ func (c *Client) ReadRange(ctx context.Context, f FileInfo, offset, length int64
 	if length > 0 {
 		hi = int((offset+length-1)/f.ChunkSize) + 1
 	}
-	return c.downloadChunks(ctx, f.copies, f.leaves, f.ChunkSize, f.FileSize, lo, hi,
+	return c.downloadChunks(ctx, f.copies, f.tickets, f.leaves, f.ChunkSize, f.FileSize, lo, hi,
 		&trimmed{w: w, skip: offset - int64(lo)*f.ChunkSize, n: length})
-}
-
-// DownloadRange writes bytes [offset, offset+length) of the stored file whose
-// data hash is dataHash to w: FileByHash, then ReadRange.
-func (c *Client) DownloadRange(ctx context.Context, dataHash []byte, offset, length int64, w io.Writer) error {
-	f, err := c.FileByHash(ctx, dataHash)
-	if err != nil {
-		return err
-	}
-	return c.ReadRange(ctx, f, offset, length, w)
 }
 
 // trimmed passes on to w the bytes written to it from the skip-th on, n of

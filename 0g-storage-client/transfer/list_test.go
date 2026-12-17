@@ -34,19 +34,19 @@ func listingLayout(page *layoutv1.ListFilesResponse, fails int) *fakeLayout {
 func listedPage() (*layoutv1.ListFilesResponse, Listing) {
 	a, b := bytes.Repeat([]byte{0xaa}, 32), bytes.Repeat([]byte{0xbb}, 32)
 	page := &layoutv1.ListFilesResponse{Files: []*layoutv1.ListedFile{
-		{FileId: 4109, DataHash: a, FileSize: 3000, AvailableAt: 1_793_354_400},
-		{FileId: 2051, DataHash: b, FileSize: 0, AvailableAt: 1_793_354_000},
+		{FileId: 4109, DataHash: a, FileSize: 3000, AvailableAt: 1_793_354_400, Public: true},
+		{FileId: 2051, DataHash: b, FileSize: 0, AvailableAt: 1_793_354_000, Public: true, Object: true},
 	}, NextBeforeFileId: 2051}
 	return page, Listing{Files: []ListedFile{
-		{FileID: 4109, DataHash: a, FileSize: 3000, AvailableAt: time.Unix(1_793_354_400, 0).UTC()},
-		{FileID: 2051, DataHash: b, FileSize: 0, AvailableAt: time.Unix(1_793_354_000, 0).UTC()},
+		{FileID: 4109, DataHash: a, FileSize: 3000, AvailableAt: time.Unix(1_793_354_400, 0).UTC(), Public: true},
+		{FileID: 2051, DataHash: b, FileSize: 0, AvailableAt: time.Unix(1_793_354_000, 0).UTC(), Public: true, Object: true},
 	}, Next: 2051}
 }
 
 // ListFiles asks the layout for a page of the user's files, below a file id
 // and at most a limit of them, rides out a layout restart, and reads the
-// page: each file's id, data hash, size and when it became available, and
-// the next page's bound.
+// page: each file's id, data hash, size, when it became available and its
+// visibility, and the next page's bound.
 func TestListFiles_SendsThePageAskedForAndReadsIt(t *testing.T) {
 	page, want := listedPage()
 	srv := listingLayout(page, 1)

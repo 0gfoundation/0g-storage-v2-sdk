@@ -3,6 +3,8 @@ package proto_test
 import (
 	"testing"
 
+	"google.golang.org/protobuf/reflect/protoreflect"
+
 	lv1 "github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-common/proto/gen/layoutv1"
 )
 
@@ -93,6 +95,18 @@ func TestLayoutRefusalReasonEnumValues(t *testing.T) {
 		// A refusal on account grounds: the client acts on its account reason
 		// (storage-accounts-design.md §6, §10.2).
 		"REFUSAL_REASON_ACCOUNT": 21,
+		// A read grant's refusals: the relayer's 401 (private-reads-design.md §6.2).
+		"REFUSAL_REASON_READ_GRANT_INVALID": 22,
+		"REFUSAL_REASON_READ_GRANT_EXPIRED": 23,
+		// An outside reader's owner cannot pay: the relayer's 402, no account
+		// detail (§7.4).
+		"REFUSAL_REASON_OWNER_CANNOT_PAY": 24,
+		// The owner's outside admissions busy: the relayer's 503 with
+		// Retry-After, which a client retries (§7.3).
+		"REFUSAL_REASON_HOT_BUSY": 25,
+		// A key's KV reads past their rate: the instance retries it after its
+		// backoff (private-reads-design.md §11.2).
+		"REFUSAL_REASON_KV_READ_RATE": 26,
 	}
 	for name, num := range want {
 		got, ok := lv1.RefusalReason_value[name]
@@ -115,7 +129,7 @@ func TestLayoutRefusalReasonEnumValues(t *testing.T) {
 // refusal carries.
 func TestLayoutRefusalFields(t *testing.T) {
 	pinFields(t, &lv1.Refusal{}, map[string]int32{
-		"reason": 1, "retry": 2, "account_reason": 3, "resets_at": 4, "console_url": 5,
+		"reason": 1, "retry": 2, "account_reason": 3, "resets_at": 4, "console_url": 5, "changed_at": 6,
 	})
 }
 
@@ -134,7 +148,7 @@ func TestRelayerFields(t *testing.T) {
 	pinFields(t, &lv1.SubmitUploadRequest{}, map[string]int32{"user": 1, "file_size": 2, "data_hash": 3, "chunk_hashes": 4, "kv": 5, "authorization": 6})
 	pinFields(t, &lv1.NextTokensRequest{}, map[string]int32{"count": 1, "file_id": 2, "authorization": 3})
 	pinFields(t, &lv1.CompleteUploadRequest{}, map[string]int32{"file_id": 1, "positions": 2, "authorization": 3})
-	pinFields(t, &lv1.GetFileResponse{}, map[string]int32{"user": 1, "file_size": 2, "data_hash": 3, "status": 4, "positions": 5, "chunk_hashes": 6, "start_pos": 7})
+	pinFields(t, &lv1.GetFileResponse{}, map[string]int32{"user": 1, "file_size": 2, "data_hash": 3, "status": 4, "positions": 5, "chunk_hashes": 6, "start_pos": 7, "submitted_at": 8, "available_at": 9})
 	pinFields(t, &lv1.GetLayoutResponse{}, map[string]int32{"epoch": 1, "r": 2, "chunk_size": 3, "segments": 4, "max_file_size": 5})
 }
 
@@ -143,7 +157,8 @@ func TestRelayerFields(t *testing.T) {
 // relayer carries the key's List statement (storage-accounts-design.md §6).
 func TestListFilesFields(t *testing.T) {
 	pinFields(t, &lv1.ListFilesRequest{}, map[string]int32{"user": 1, "limit": 2, "before_file_id": 3, "authorization": 4})
-	pinFields(t, &lv1.ListedFile{}, map[string]int32{"file_id": 1, "data_hash": 2, "file_size": 3, "available_at": 4})
+	pinFields(t, &lv1.ListedFile{}, map[string]int32{"file_id": 1, "data_hash": 2, "file_size": 3, "available_at": 4,
+		"public": 5, "object": 6})
 	pinFields(t, &lv1.ListFilesResponse{}, map[string]int32{"files": 1, "next_before_file_id": 2})
 }
 
@@ -151,15 +166,32 @@ func TestListFilesFields(t *testing.T) {
 // clients and the layout each read the others' fields by number
 // (hot-storage-design.md §5, §6, §7.4, §8.1).
 func TestHotFields(t *testing.T) {
-	pinFields(t, &lv1.AuthorizeHotDownloadRequest{}, map[string]int32{"data_hash": 1, "authorization": 2, "avoid_provider_ids": 3})
+	pinFields(t, &lv1.AuthorizeHotDownloadRequest{}, map[string]int32{"data_hash": 1, "authorization": 2, "avoid_provider_ids": 3,
+		"grant": 4, "object_list": 5, "owner_account_id": 6})
 	pinFields(t, &lv1.AuthorizeHotDownloadResponse{}, map[string]int32{"provider_id": 2, "url": 3, "file_size": 4,
-		"chunk_size": 5, "expires_at": 6, "ticket_id": 7, "account_id": 8, "principal_id": 9, "key_id": 10,
-		"max_bytes": 11, "nonce": 12})
+		"chunk_size": 5, "expires_at": 6, "ticket_id": 7, "max_bytes": 11, "nonce": 12, "reader": 13, "signature": 14})
 	pinFields(t, &lv1.HotTicketUsage{}, map[string]int32{"ticket_id": 1, "cumulative_bytes": 2})
-	pinFields(t, &lv1.ReportHotUsageRequest{}, map[string]int32{"url": 1, "max_streams": 2, "streams": 3, "free_disk_bytes": 4, "usage": 5})
+	pinFields(t, &lv1.ReportHotUsageRequest{}, map[string]int32{"url": 1, "max_downloads": 2, "downloads": 3, "free_disk_bytes": 4, "usage": 5,
+		"now": 6})
 	pinFields(t, &lv1.ReportHotUsageResponse{}, map[string]int32{"deleted_data_hashes": 1, "refused_lines": 2})
 	pinFields(t, &lv1.FilesAvailableRequest{}, map[string]int32{"data_hashes": 1})
 	pinFields(t, &lv1.FilesAvailableResponse{}, map[string]int32{"available": 1})
+}
+
+// The ids left the hot ticket's answer for good (private-reads-design.md
+// §13.1): their numbers and names are reserved, so no later field reuses them.
+func TestHotResponseReservesTheIDs(t *testing.T) {
+	d := (&lv1.AuthorizeHotDownloadResponse{}).ProtoReflect().Descriptor()
+	for _, n := range []protoreflect.FieldNumber{8, 9, 10} {
+		if !d.ReservedRanges().Has(n) || d.Fields().ByNumber(n) != nil {
+			t.Errorf("field %d is not reserved", n)
+		}
+	}
+	for _, name := range []protoreflect.Name{"account_id", "principal_id", "key_id"} {
+		if !d.ReservedNames().Has(name) {
+			t.Errorf("name %s is not reserved", name)
+		}
+	}
 }
 
 // Standing is signed and names the account it shows (storage-accounts-design.md
@@ -192,4 +224,54 @@ func TestGetPricesFields(t *testing.T) {
 	pinFields(t, &lv1.GetPricesResponse{}, map[string]int32{
 		"window_start": 1, "storage_micros_per_tib_hour": 2, "hot_micros_per_gib": 3, "replicas": 4,
 	})
+}
+
+// The read grant a relayer carries is wire contract: the relayer writes it and
+// the layout reads it by number (private-reads-design.md §6.1, §13.1).
+func TestReadGrantFields(t *testing.T) {
+	pinFields(t, &lv1.ReadGrant{}, map[string]int32{"data_hash": 1, "signed_at": 2, "expires_at": 3, "signature": 4, "object": 5})
+}
+
+// The read ticket a hot node or a KV instance presents is wire contract: the
+// layout, the hot nodes, the KV instance and the SDKs read it by number
+// (private-reads-design.md §10.2, §13.1).
+func TestReadTicketFields(t *testing.T) {
+	pinFields(t, &lv1.ReadTicket{}, map[string]int32{"start_pos": 1, "count": 2, "token": 3, "expires_at": 4})
+}
+
+// A lookup's copy carries the read tickets a hot node reads it with: the
+// layout, the hot nodes and transfer read them by number
+// (private-reads-design.md §10.3, §13.1).
+func TestFileCopyFields(t *testing.T) {
+	pinFields(t, &lv1.FileCopy{}, map[string]int32{"file_id": 1, "positions": 2, "tickets": 3})
+}
+
+// GetReadTickets' messages are wire contract: the hot nodes, the KV instance
+// and the layout read them by number (private-reads-design.md §10.3, §13.1).
+func TestGetReadTicketsFields(t *testing.T) {
+	pinFields(t, &lv1.GetReadTicketsRequest{}, map[string]int32{"file_id": 1, "data_hash": 2, "position": 3})
+	pinFields(t, &lv1.GetReadTicketsResponse{}, map[string]int32{"tickets": 1})
+}
+
+// VerifyFile's messages are wire contract: layoutctl and soak read the answer
+// by number (private-reads-design.md §10.8).
+func TestVerifyFileFields(t *testing.T) {
+	pinFields(t, &lv1.VerifyFileRequest{}, map[string]int32{"file_id": 1, "provider_id": 2})
+	pinFields(t, &lv1.VerifyFileResponse{}, map[string]int32{"chunks": 1, "bad": 2})
+}
+
+// SetFileVisibility's messages are wire contract: the relayer, the SDKs and
+// the layout read them by number (private-reads-design.md §5.2, §13.1).
+func TestVisibilityFields(t *testing.T) {
+	pinFields(t, &lv1.SetFileVisibilityRequest{}, map[string]int32{
+		"user": 1, "data_hash": 2, "public": 3, "object": 4, "authorization": 5,
+	})
+	pinFields(t, &lv1.SetFileVisibilityResponse{}, map[string]int32{"file_id": 1, "public": 2, "object": 3, "account_id": 4})
+}
+
+// EndReadGrants' messages are wire contract: the relayer, the SDKs and the
+// layout read them by number (private-reads-design.md §6.4, §13.1).
+func TestEndReadGrantsFields(t *testing.T) {
+	pinFields(t, &lv1.EndReadGrantsRequest{}, map[string]int32{"user": 1, "data_hash": 2, "authorization": 3})
+	pinFields(t, &lv1.EndReadGrantsResponse{}, map[string]int32{"file_id": 1, "grants_cutoff": 2})
 }

@@ -2,6 +2,7 @@ import { MAX_CHUNK_SIZE } from "./layout.js";
 import { getAddress, isAddress } from "ethers";
 import { Agent, fetch, type Response } from "undici";
 import type { Deletion, Listing } from "./client.js";
+import { loopbackHost } from "./address.js";
 import { toHex } from "./datahash.js";
 import { RelayerError, StorageError, UsageError, isRelayerTransient, type ChunkRange, type RelayerAnswer } from "./errors.js";
 import { NAME, VERSION, sign, type Domain, type Statement } from "./relayauth.js";
@@ -28,7 +29,7 @@ export function relayerURL(s: string): URL {
 // confidential is whether what is sent to u stays between this machine and
 // u's host: https://, or http:// for a loopback host.
 function confidential(u: URL): boolean {
-  const loopback = u.hostname === "localhost" || u.hostname === "[::1]" || /^127\.\d+\.\d+\.\d+$/.test(u.hostname);
+  const loopback = loopbackHost(u.hostname);
   return u.protocol === "https:" || (u.protocol === "http:" && loopback);
 }
 
@@ -86,7 +87,7 @@ export interface Written {
 // §3.2): the hot node's URL to GET, the ticket in it, which the SDK treats
 // as opaque and never shows; the node's provider id, which a later request
 // avoids when the node fails; the file's size; the bytes the ticket allows
-// read, its cap, over every stream on it; the chunk size; and when the
+// read, its cap, over every download on it; the chunk size; and when the
 // ticket expires.
 export interface HotTicket {
   url: string;
@@ -97,9 +98,54 @@ export interface HotTicket {
   expiresAt: Date;
 }
 
+// HotAsk is what a hot ticket request's body carries (private-reads-design.md
+// §8.1): the providers whose nodes failed the download, which the layout
+// skips for a ticket the reader's own account pays for; a read grant, its
+// 152-character encoding (§6.1); an object's piece list, for a piece read
+// under the object's grant or publish (§6.3); and the account to read from
+// (§4.3). Each is left out when empty.
+export interface HotAsk {
+  avoid: bigint[];
+  grant?: string | undefined;
+  objectList?: Uint8Array | undefined;
+  owner?: string | undefined;
+}
+
+// Visibility is a file's visibility after a change (private-reads-design.md
+// §5.2): its id, whether anyone may download it, and as an object's list,
+// and the account it belongs to, which a public link names as the owner.
+export interface Visibility {
+  fileId: bigint;
+  public: boolean;
+  object: boolean;
+  accountId: string;
+}
+
+// GrantsEnded is a file's grant cutoff after EndReadGrants
+// (private-reads-design.md §6.4): every grant signed at or before it reads
+// nothing more of the file. answeredAt is the answer's Date, the relayer's
+// clock, when it carried one.
+export interface GrantsEnded {
+  fileId: bigint;
+  grantsCutoff: Date;
+  answeredAt?: Date;
+}
+
+// FileStatement is a request's statement on one file (hash, its hex), on
+// the file's clock: at, the signedAt it takes once and re-sends on every
+// retry, prev the file's last before it, and resignedAt when it was signed
+// once more past a refusal's changedAt.
+interface FileStatement {
+  hash: string;
+  at: bigint;
+  prev: bigint;
+  resignedAt?: number;
+}
+
 // Request is one request to the relayer: statement, when given, is what the
 // request is signed with for a signedAt; lagging marks a delete, which the
-// layout refuses as signed before its file when the signing clock lags.
+// layout refuses as signed before its file when the signing clock lags;
+// file a statement on one file, signed on its clock.
 interface Request {
   method: string;
   path: string;
@@ -107,6 +153,9 @@ interface Request {
   headers?: Record<string, string>;
   statement?: (signedAt: bigint) => Statement;
   lagging?: boolean;
+  file?: FileStatement;
+  // onDate is told a success's Date, unix ms, undefined without one.
+  onDate?: (date: number | undefined) => void;
   signal?: AbortSignal | undefined;
 }
 
@@ -123,6 +172,9 @@ export class RelayerClient {
   private readonly agent: Agent;
   private readonly hotAgent: Agent;
   private skewMs = 0;
+  // Each file's last signedAt, by its hash's hex: a file's statements are
+  // signed strictly increasing (private-reads-design.md §5.3).
+  private readonly lastSigned = new Map<string, bigint>();
   // The domain /v1/info last named, and whether it was found the client's.
   private seenDomain: RelayerDomain | undefined;
   private domainChecked = false;
@@ -136,6 +188,12 @@ export class RelayerClient {
   ) {
     this.agent = new Agent({ headersTimeout: tuning.relayerTimeoutMs, bodyTimeout: tuning.relayerTimeoutMs });
     this.hotAgent = new Agent({ headersTimeout: tuning.hotHeaderTimeoutMs, bodyTimeout: tuning.relayerBodyIdleMs });
+  }
+
+  // signingDomain is the domain the client signs under, its own
+  // configuration's, which a share's grant is signed under too.
+  get signingDomain(): Domain {
+    return this.domain;
   }
 
   // info is GET /v1/info. The domain it names is kept for checkDomain.
@@ -171,11 +229,11 @@ export class RelayerClient {
     this.domainChecked = true;
   }
 
-  // signing is what a begin, a delete, a hot ticket or a standing needs
-  // before it is sent: the user's key, and a relayer of the client's own
-  // domain.
+  // signing is what a begin, a delete, a signed hot ticket or a standing
+  // needs before it is sent: the user's key, and a relayer of the client's
+  // own domain.
   private async signing(signal?: AbortSignal): Promise<void> {
-    if (!this.key) throw new UsageError("a relayed upload, delete, hot download, standing or listing needs userKey");
+    if (!this.key) throw new UsageError("a relayed upload, delete, standing, listing, visibility change or share needs userKey");
     await this.checkDomain(signal);
   }
 
@@ -238,7 +296,8 @@ export class RelayerClient {
       files: a.files.map((v) => {
         const f = record(v);
         if (typeof f.dataHash !== "string" || !/^[0-9a-f]{64}$/.test(f.dataHash)) throw malformed(`${JSON.stringify(f.dataHash)} is not a data hash`);
-        return { fileId: decimal(f.fileId), dataHash: f.dataHash, size: BigInt(int(f.fileSize)), availableAt: new Date(int(f.availableAt) * 1000) };
+        if (typeof f.public !== "boolean" || typeof f.object !== "boolean") throw malformed("want public and object, booleans");
+        return { fileId: decimal(f.fileId), dataHash: f.dataHash, size: BigInt(int(f.fileSize)), availableAt: new Date(int(f.availableAt) * 1000), public: f.public, object: f.object };
       }),
       ...(a.next !== undefined && { next: decimal(a.next) }),
     };
@@ -255,44 +314,83 @@ export class RelayerClient {
     return { fileId: decimal(a.fileId), deletedAt: new Date(int(a.deletedAt) * 1000), deletedNow: a.deletedNow === true, erasing: BigInt(int(a.erasing)) };
   }
 
-  // fileInfo is GET /v1/files/{dataHash}/info: the size of the available
-  // file with dataHash, and the chunks it is cut into, by which a download
-  // checks it against its data hash (relayer-design.md §6.3). An answer
-  // naming a chunk size the protocol never uses is malformed: the check
-  // buffers a chunk.
-  async fileInfo(dataHash: Uint8Array, signal?: AbortSignal): Promise<{ fileSize: bigint; chunkSize: bigint }> {
-    const a = record(await this.retrying(() => this.request({ method: "GET", path: `v1/files/${toHex(dataHash)}/info`, signal }), signal));
-    const chunkSize = BigInt(int(a.chunkSize));
-    if (chunkSize <= 0n || chunkSize > BigInt(MAX_CHUNK_SIZE)) throw malformed(`a ${chunkSize}-byte chunk`);
-    return { fileSize: BigInt(int(a.fileSize)), chunkSize };
+  // publish is PUT /v1/files/{dataHash}/public, signed as a Publish, or with
+  // object as a PublishObject, which opens the pieces the list names too
+  // (private-reads-design.md §5.2, §6.3, §8.4): the signer's file with
+  // dataHash becomes downloadable by anyone, billed to its account.
+  async publish(dataHash: Uint8Array, object: boolean, signal?: AbortSignal): Promise<Visibility> {
+    return this.visibility("PUT", dataHash, object ? "PublishObject" : "Publish", object ? "?object=true" : "", signal);
   }
 
-  // stream is GET /v1/files/{dataHash}: the response streaming the file,
-  // unread, from byte from, a Range unless from is 0, against etag, an
-  // If-Match, when given. The request is made again while its answer may
-  // pass, as every request is.
-  async stream(dataHash: Uint8Array, from: bigint, etag: string | undefined, signal?: AbortSignal): Promise<Response> {
-    const headers: Record<string, string> = {};
-    if (from > 0n) headers.range = `bytes=${from}-`;
-    if (etag !== undefined) headers["if-match"] = etag;
-    return this.retrying(() => this.answer("GET", `v1/files/${toHex(dataHash)}`, headers, undefined, signal), signal);
+  // unpublish is DELETE /v1/files/{dataHash}/public, signed as an
+  // Unpublish: the file is private again.
+  async unpublish(dataHash: Uint8Array, signal?: AbortSignal): Promise<Visibility> {
+    return this.visibility("DELETE", dataHash, "Unpublish", "", signal);
   }
 
-  // hotTicket is POST /v1/hot/{dataHash}, signed as the user's HotDownload
-  // (hot-storage-design.md §3.2): a ticket to read the file with dataHash
-  // from the hot node of a provider not in avoid. NO_HOT_NODE is thrown at
-  // once, though it says retry: the relayer has no node left to offer
-  // (§11.1). A ticket naming a chunk size the protocol never uses, one
+  // visibility sends kind's statement on dataHash as method, query after the
+  // path, and reads the visibility it answers.
+  private async visibility(method: string, dataHash: Uint8Array, kind: "Publish" | "PublishObject" | "Unpublish", query: string, signal?: AbortSignal): Promise<Visibility> {
+    await this.signing(signal);
+    const r = this.fileRequest(method, `v1/files/${toHex(dataHash)}/public${query}`, kind, dataHash, signal);
+    const a = record(await this.retrying(() => this.request(r), signal));
+    if (typeof a.public !== "boolean" || typeof a.object !== "boolean" || typeof a.accountId !== "string") {
+      throw malformed("want public and object, booleans, and accountId, a string");
+    }
+    return { fileId: decimal(a.fileId), public: a.public, object: a.object, accountId: a.accountId };
+  }
+
+  // endGrants is DELETE /v1/files/{dataHash}/grants, signed as an
+  // EndReadGrants (private-reads-design.md §6.4, §8.4): every grant signed
+  // for the signer's file with dataHash so far reads nothing more. The
+  // cutoff is the statement's signedAt, capped at the layout's clock.
+  async endGrants(dataHash: Uint8Array, signal?: AbortSignal): Promise<GrantsEnded> {
+    await this.signing(signal);
+    let date: number | undefined;
+    const r = { ...this.fileRequest("DELETE", `v1/files/${toHex(dataHash)}/grants`, "EndReadGrants", dataHash, signal), onDate: (d: number | undefined) => { date = d; } };
+    const a = record(await this.retrying(() => this.request(r), signal));
+    return { fileId: decimal(a.fileId), grantsCutoff: new Date(int(a.grantsCutoff) * 1000), ...(date !== undefined && { answeredAt: new Date(date) }) };
+  }
+
+  // fileRequest is a request signing kind's statement on file, on the
+  // file's clock. It is made once and retried as it is, so every retry
+  // re-sends the signedAt it took.
+  private fileRequest(method: string, path: string, kind: "Publish" | "PublishObject" | "Unpublish" | "EndReadGrants", file: Uint8Array, signal?: AbortSignal): Request {
+    return {
+      method, path, signal, lagging: true, file: { hash: toHex(file), at: 0n, prev: 0n },
+      statement: (signedAt) => ({ kind, dataHash: file, signedAt }),
+    };
+  }
+
+  // link is the relayer's link route for hash (private-reads-design.md
+  // §8.2), the hash in lower-case hex without 0x, with query's parameters,
+  // escaped.
+  link(hash: Uint8Array, query: Record<string, string>): string {
+    const u = new URL(`v1/files/${toHex(hash)}`, this.base);
+    u.search = new URLSearchParams(query).toString();
+    return u.toString();
+  }
+
+  // hotTicket is POST /v1/hot/{dataHash} (hot-storage-design.md §3.2),
+  // signed as the user's HotDownload when the client has a key, anonymous
+  // otherwise, with no x-0g-* header (private-reads-design.md §8.1): a
+  // ticket to read the file with dataHash from the hot node of a provider
+  // not in ask.avoid, the body carrying ask. NO_HOT_NODE is thrown at once,
+  // though it says retry, for the download to judge (§12.1). A ticket naming a chunk size the protocol never uses, one
   // capped below its file's bytes, which no read of the whole file could
   // finish, or a URL that is not https:// nor http:// for a loopback host,
   // is malformed: whoever sees the ticket in it can bill the user.
-  async hotTicket(dataHash: Uint8Array, avoid: bigint[], signal?: AbortSignal): Promise<HotTicket> {
-    await this.signing(signal);
-    const body = JSON.stringify(avoid.length > 0 ? { avoid: avoid.map(String) } : {});
+  async hotTicket(dataHash: Uint8Array, ask: HotAsk, signal?: AbortSignal): Promise<HotTicket> {
+    if (this.key) await this.signing(signal);
+    const { avoid, grant, objectList, owner } = ask;
+    const body = JSON.stringify({
+      ...(avoid.length > 0 && { avoid: avoid.map(String) }), ...(grant && { grant }),
+      ...(objectList && objectList.length > 0 && { objectList: Buffer.from(objectList).toString("base64") }), ...(owner && { owner }),
+    });
     const passes = (e: unknown) => isRelayerTransient(e) && (e as RelayerError).answer.reason !== "NO_HOT_NODE";
     const a = record(await this.retrying(() => this.request({
       method: "POST", path: `v1/hot/${toHex(dataHash)}`, body, headers: JSON_BODY, signal,
-      statement: (signedAt) => ({ kind: "HotDownload", dataHash, signedAt }),
+      ...(this.key && { statement: (signedAt: bigint): Statement => ({ kind: "HotDownload", dataHash, signedAt }) }),
     }), signal, passes));
     const chunkSize = BigInt(int(a.chunkSize));
     if (chunkSize <= 0n || chunkSize > BigInt(MAX_CHUNK_SIZE)) throw malformed(`a ticket for ${chunkSize}-byte chunks`);
@@ -386,28 +484,86 @@ export class RelayerClient {
   // request makes one request and answers its JSON. A statement refused as
   // stale corrects the signing clock from the answer's Date and, when that
   // changes signedAt, is signed and sent once more; so is a delete's refused
-  // as signed before its file, when the correction moves signedAt later.
+  // as signed before its file, when the correction moves signedAt later. A
+  // file's statement takes its signedAt on the file's clock once; a
+  // corrected one replaces it there. Refused AUTHORIZATION_MISMATCH with the
+  // file's changedAt, it is signed once more, at once, past it, and that
+  // re-sign, refused AUTHORIZATION_EXPIRED as ahead of the window, is sent
+  // again unchanged, backing off, until accepted or controlPlaneWaitMs ends
+  // (private-reads-design.md §5.3, §12.1).
   private async request(r: Request): Promise<unknown> {
+    let backoff = this.tuning.controlPlaneBackoffMs;
     for (let again = false; ; again = true) {
       const headers: Record<string, string> = { ...r.headers };
       let signedAt: bigint | undefined;
+      const fs = r.file;
       if (r.statement) {
         if (!this.key) throw new UsageError("a relayed upload or delete needs userKey");
         signedAt = this.signedAt();
+        if (fs) {
+          if (fs.at === 0n) [fs.at, fs.prev] = this.fileSignedAt(fs.hash, 0n);
+          signedAt = fs.at;
+        }
         headers["x-0g-signature"] = "0x" + toHex(sign(this.domain, r.statement(signedAt), this.key));
         headers["x-0g-signed-at"] = signedAt.toString();
       }
       try {
-        return await this.send(r.method, r.path, headers, r.body, r.signal);
+        return await this.send(r.method, r.path, headers, r.body, r.signal, r.onDate);
       } catch (e) {
-        if (again || signedAt === undefined || !(e instanceof RelayerError) || e.date === undefined) throw e;
+        if (signedAt === undefined || !(e instanceof RelayerError)) throw e;
         const reason = e.answer.reason;
+        if (fs && reason === "AUTHORIZATION_MISMATCH" && e.answer.changedAt !== undefined && fs.resignedAt === undefined) {
+          // Signed once more, at once, past the file's changedAt (§5.3).
+          this.correct(e.date);
+          [fs.at, fs.prev] = this.fileSignedAt(fs.hash, BigInt(e.answer.changedAt) + 1n);
+          fs.resignedAt = Date.now();
+          continue;
+        }
+        if (fs?.resignedAt !== undefined) {
+          // That re-sign, refused as ahead of the window, is sent again
+          // unchanged, backing off, until the window reaches it.
+          if (reason !== "AUTHORIZATION_EXPIRED" || Date.now() - fs.resignedAt + backoff > this.tuning.controlPlaneWaitMs) throw e;
+          await sleep(backoff, r.signal);
+          backoff = Math.min(2 * backoff, this.tuning.controlPlaneMaxBackoffMs);
+          continue;
+        }
+        if (again || e.date === undefined) throw e;
         if (reason !== "AUTHORIZATION_EXPIRED" && !(reason === "AUTHORIZATION_MISMATCH" && r.lagging)) throw e;
-        this.skewMs = e.date - this.now();
+        this.correct(e.date);
         const resigned = this.signedAt();
         if (reason === "AUTHORIZATION_EXPIRED" ? resigned === signedAt : resigned <= signedAt) throw e;
+        if (fs) {
+          // The refused signedAt was never applied: the corrected clock,
+          // which may be behind it, replaces it on the file's clock.
+          const s = resigned > fs.prev + 1n ? resigned : fs.prev + 1n;
+          this.fileReSign(fs.hash, fs.at, s);
+          fs.at = s;
+        }
       }
     }
+  }
+
+  // correct sets the signing clock to the relayer's, by an answer's Date.
+  private correct(date: number | undefined): void {
+    if (date !== undefined) this.skewMs = date - this.now();
+  }
+
+  // fileSignedAt takes a signedAt for a statement on file: the signing
+  // clock, past the file's last and at least floor. It answers it and the
+  // file's last before it, and records it as the last.
+  private fileSignedAt(file: string, floor: bigint): [bigint, bigint] {
+    const prev = this.lastSigned.get(file) ?? 0n;
+    const s = [this.signedAt(), prev + 1n, floor].reduce((a, b) => (a > b ? a : b));
+    this.lastSigned.set(file, s);
+    return [s, prev];
+  }
+
+  // fileReSign replaces old, a signedAt on file refused and never applied,
+  // with s: the file's last becomes s while it is still old, else the later
+  // of the two, as another call has signed since.
+  private fileReSign(file: string, old: bigint, s: bigint): void {
+    const last = this.lastSigned.get(file) ?? 0n;
+    this.lastSigned.set(file, last === old || s > last ? s : last);
   }
 
   // signedAt is the signing clock's unix seconds.
@@ -422,9 +578,12 @@ export class RelayerClient {
   }
 
   // send sends one request and answers its JSON, or throws as answer does;
-  // a success whose body could not be read, or is not JSON, as status 0.
-  private async send(method: string, path: string, headers: Record<string, string>, body: string | Uint8Array | undefined, signal?: AbortSignal): Promise<unknown> {
+  // a success whose body could not be read, or is not JSON, as status 0. A
+  // success's Date goes to onDate.
+  private async send(method: string, path: string, headers: Record<string, string>, body: string | Uint8Array | undefined, signal?: AbortSignal,
+    onDate?: (date: number | undefined) => void): Promise<unknown> {
     const res = await this.answer(method, path, headers, body, signal);
+    onDate?.(dateOf(res));
     let text: string;
     try {
       text = await res.text();
@@ -461,8 +620,7 @@ export class RelayerClient {
       signal?.throwIfAborted();
       throw via.who ? RelayerError.unreachable(e, `the ${via.who}`) : RelayerError.unreachable(e);
     }
-    const date = Date.parse(res.headers.get("date") ?? "");
-    const when = Number.isNaN(date) ? undefined : date;
+    const when = dateOf(res);
     const named = (message: string) => (via.who ? `${via.who}: ${message}` : message);
     if (res.status >= 300 && res.status < 400) {
       const message = named(`redirected to ${JSON.stringify(res.headers.get("location"))}: not followed, as the request's signature would go with it`);
@@ -501,7 +659,14 @@ function answerOf(status: number, text: string): RelayerAnswer {
     ...(a.stored !== undefined && { stored: ranges(a.stored) }),
     ...(a.moved !== undefined && { moved: movedOf(a.moved) }),
     ...(a.missing !== undefined && { missing: ranges(a.missing) }),
+    ...(a.changedAt !== undefined && { changedAt: int(a.changedAt) }),
   };
+}
+
+// dateOf is res's Date, unix ms; undefined without one.
+function dateOf(res: Response): number | undefined {
+  const date = Date.parse(res.headers.get("date") ?? "");
+  return Number.isNaN(date) ? undefined : date;
 }
 
 // retryAfterMs reads a Retry-After of whole seconds; 0 when absent.

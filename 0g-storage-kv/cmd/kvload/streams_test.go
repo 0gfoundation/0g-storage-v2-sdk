@@ -13,18 +13,28 @@ import (
 	"google.golang.org/grpc/status"
 )
 
+// sdkClient is an SDK client of i, unsigned, as an open instance takes.
+func sdkClient(t *testing.T, i *kvexample.Instance) *sdk.Client {
+	t.Helper()
+	c, err := sdk.New(i.Conn())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
+
 // stream creates a stream named name through the tool and makes the
 // instance's operator its writer; it returns the stream's id as printed.
 // The grant goes through the SDK: kvtest's fake layout names a principal by
 // its address, which grant refuses.
 func stream(t *testing.T, i *kvexample.Instance, name string) string {
 	t.Helper()
-	id := strings.TrimSpace(mustKvload(t, "create-stream", "-instance", i.Addr(), "-name", name))
+	id := strings.TrimSpace(mustKvload(t, "create-stream", "-insecure", "-instance", i.Addr(), "-name", name))
 	s, err := parseStream(id)
 	if err != nil {
 		t.Fatalf("create-stream printed %q: %v", id, err)
 	}
-	if _, err := sdk.New(i.Conn()).GrantWriter(context.Background(), s, operator(t, i)); err != nil {
+	if _, err := sdkClient(t, i).GrantWriter(context.Background(), s, operator(t, i)); err != nil {
 		t.Fatalf("granting the operator: %v", err)
 	}
 	return id
@@ -43,15 +53,15 @@ func TestCreateStreamAndGrant(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	out := mustKvload(t, "grant", "-instance", i.Addr(), "-stream", id, "-writer", writerPrincipal)
+	out := mustKvload(t, "grant", "-insecure", "-instance", i.Addr(), "-stream", id, "-writer", writerPrincipal)
 	if want := writerPrincipal + " writes " + id; strings.TrimSpace(out) != want {
 		t.Fatalf("grant printed %q, want %q", out, want)
 	}
-	info, err := sdk.New(i.Conn()).GetStream(context.Background(), s)
+	info, err := sdkClient(t, i).GetStream(context.Background(), s)
 	if err != nil || !slices.Contains(info.GetWriters(), writerPrincipal) {
 		t.Fatalf("GetStream = %v, %v; want %s among the writers", info, err, writerPrincipal)
 	}
-	if code, _, errOut := kvload(t, "create-stream", "-instance", i.Addr(), "-name", "s"); code != 1 || !strings.Contains(errOut, "AlreadyExists") {
+	if code, _, errOut := kvload(t, "create-stream", "-insecure", "-instance", i.Addr(), "-name", "s"); code != 1 || !strings.Contains(errOut, "AlreadyExists") {
 		t.Fatalf("a second create-stream: exit %d, %q; want 1 naming AlreadyExists", code, errOut)
 	}
 }
@@ -65,38 +75,38 @@ func TestCap(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	mustKvload(t, "grant", "-instance", i.Addr(), "-stream", id, "-writer", w)
+	mustKvload(t, "grant", "-insecure", "-instance", i.Addr(), "-stream", id, "-writer", w)
 	caps := func() []*kvv1.WriterCap {
 		t.Helper()
-		info, err := sdk.New(i.Conn()).GetStream(context.Background(), s)
+		info, err := sdkClient(t, i).GetStream(context.Background(), s)
 		if err != nil {
 			t.Fatal(err)
 		}
 		return info.GetWriterCaps()
 	}
-	if out := mustKvload(t, "cap", "-instance", i.Addr(), "-stream", id, "-writer", w, "-bytes-per-day", "4096"); out != w+" may write 4096 bytes a day to "+id+"\n" {
+	if out := mustKvload(t, "cap", "-insecure", "-instance", i.Addr(), "-stream", id, "-writer", w, "-bytes-per-day", "4096"); out != w+" may write 4096 bytes a day to "+id+"\n" {
 		t.Fatalf("cap = %q", out)
 	}
 	if c := caps(); len(c) != 1 || c[0].GetPrincipalId() != w || c[0].GetMaxRecordBytesPerDay() != 4096 {
 		t.Fatalf("caps after cap = %v, want %s at 4096", c, w)
 	}
-	if out := mustKvload(t, "cap", "-instance", i.Addr(), "-stream", id, "-writer", w, "-clear"); out != w+" writes "+id+" uncapped\n" {
+	if out := mustKvload(t, "cap", "-insecure", "-instance", i.Addr(), "-stream", id, "-writer", w, "-clear"); out != w+" writes "+id+" uncapped\n" {
 		t.Fatalf("cap -clear = %q", out)
 	}
 	if c := caps(); len(c) != 0 {
 		t.Fatalf("caps after cap -clear = %v, want none", c)
 	}
 	// A 0 cap admits none: a cap, unlike -clear.
-	if out := mustKvload(t, "cap", "-instance", i.Addr(), "-stream", id, "-writer", w, "-bytes-per-day", "0"); out != w+" may write 0 bytes a day to "+id+"\n" {
+	if out := mustKvload(t, "cap", "-insecure", "-instance", i.Addr(), "-stream", id, "-writer", w, "-bytes-per-day", "0"); out != w+" may write 0 bytes a day to "+id+"\n" {
 		t.Fatalf("cap -bytes-per-day 0 = %q", out)
 	}
 	if c := caps(); len(c) != 1 || c[0].GetPrincipalId() != w || c[0].GetMaxRecordBytesPerDay() != 0 {
 		t.Fatalf("caps after cap -bytes-per-day 0 = %v, want %s at 0", c, w)
 	}
-	if code, _, _ := kvload(t, "cap", "-instance", i.Addr(), "-stream", id, "-writer", w); code != exitUsage {
+	if code, _, _ := kvload(t, "cap", "-insecure", "-instance", i.Addr(), "-stream", id, "-writer", w); code != exitUsage {
 		t.Fatalf("cap with neither = %d, want %d", code, exitUsage)
 	}
-	if code, _, _ := kvload(t, "cap", "-instance", i.Addr(), "-stream", id, "-writer", w, "-bytes-per-day", "1", "-clear"); code != exitUsage {
+	if code, _, _ := kvload(t, "cap", "-insecure", "-instance", i.Addr(), "-stream", id, "-writer", w, "-bytes-per-day", "1", "-clear"); code != exitUsage {
 		t.Fatalf("cap with both = %d, want %d", code, exitUsage)
 	}
 }
@@ -111,16 +121,16 @@ func TestDrop(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if out := mustKvload(t, "drop", "-instance", i.Addr(), "-stream", id); out != "dropped "+id+"\n" {
+	if out := mustKvload(t, "drop", "-insecure", "-instance", i.Addr(), "-stream", id); out != "dropped "+id+"\n" {
 		t.Fatalf("drop printed %q, want %q", out, "dropped "+id+"\n")
 	}
-	switch info, err := sdk.New(i.Conn()).GetStream(context.Background(), s); {
+	switch info, err := sdkClient(t, i).GetStream(context.Background(), s); {
 	case err != nil && status.Code(err) != codes.NotFound:
 		t.Fatalf("after drop, GetStream: %v; want the stream dropped or NotFound", err)
 	case err == nil && info.GetState() != kvv1.StreamState_STREAM_STATE_DROPPED:
 		t.Fatalf("after drop, GetStream = %v; want the stream dropped or NotFound", info)
 	}
-	if code, _, _ := kvload(t, "drop", "-instance", i.Addr(), "-stream", strings.Repeat("ee", 16)); code != exitFailed {
+	if code, _, _ := kvload(t, "drop", "-insecure", "-instance", i.Addr(), "-stream", strings.Repeat("ee", 16)); code != exitFailed {
 		t.Fatalf("dropping an unknown stream exited %d, want %d", code, exitFailed)
 	}
 }

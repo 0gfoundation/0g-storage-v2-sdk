@@ -16,10 +16,11 @@ export interface Served {
   close(): Promise<void>;
 }
 
-// serve runs a gRPC server on 127.0.0.1 for one service: TLS presenting
-// identity when given (asking for, not requiring, a client certificate, as
-// the Go and Rust servers do), plaintext h2c otherwise.
-export async function serve(routes: Parameters<typeof connectNodeAdapter>[0]["routes"], identity?: Identity): Promise<Served> {
+// serve runs a gRPC server on host (127.0.0.1 unless told) for one
+// service: TLS presenting identity when given (asking for, not requiring, a
+// client certificate, as the Go and Rust servers do), plaintext h2c
+// otherwise.
+export async function serve(routes: Parameters<typeof connectNodeAdapter>[0]["routes"], identity?: Identity, host = "127.0.0.1"): Promise<Served> {
   const handler = connectNodeAdapter({ routes });
   const clientCerts: Uint8Array[] = [];
   let connections = 0;
@@ -32,10 +33,10 @@ export async function serve(routes: Parameters<typeof connectNodeAdapter>[0]["ro
   });
   const sessions = new Set<http2.ServerHttp2Session>();
   server.on("session", (s) => { sessions.add(s); s.on("close", () => sessions.delete(s)); });
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  await new Promise<void>((resolve) => server.listen(0, host, resolve));
   const { port } = server.address() as AddressInfo;
   return {
-    endpoint: `127.0.0.1:${port}`,
+    endpoint: `${host.includes(":") ? `[${host}]` : host}:${port}`,
     clientCerts,
     connections: () => connections,
     close: () => new Promise<void>((resolve) => {

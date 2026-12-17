@@ -1,12 +1,14 @@
 package relaywire
 
 import (
+	"bytes"
 	"encoding/json"
 	"strings"
 	"testing"
 
 	"github.com/ethereum/go-ethereum/common"
 
+	"github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-common/object"
 	"github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-common/relayauth"
 )
 
@@ -60,10 +62,14 @@ func TestWritten(t *testing.T) {
 }
 
 // A listing's next is present, a decimal, while more may follow, and absent
-// on the last page.
+// on the last page; each file says whether it is public, and as an object.
 func TestListing(t *testing.T) {
-	page := Listing{Files: []ListedFile{{FileID: 9, DataHash: Hash(common.HexToHash("0x01")), FileSize: 10, AvailableAt: 1_700_000_000}}, Next: 9}
-	if got := mustJSON(t, page); got != `{"files":[{"fileId":"9","dataHash":"`+strings.Repeat("0", 63)+`1","fileSize":10,"availableAt":1700000000}],"next":"9"}` {
+	page := Listing{Files: []ListedFile{
+		{FileID: 9, DataHash: Hash(common.HexToHash("0x01")), FileSize: 10, AvailableAt: 1_700_000_000},
+		{FileID: 8, DataHash: Hash(common.HexToHash("0x02")), FileSize: 20, AvailableAt: 1_600_000_000, Public: true, Object: true},
+	}, Next: 8}
+	if got := mustJSON(t, page); got != `{"files":[{"fileId":"9","dataHash":"`+strings.Repeat("0", 63)+`1","fileSize":10,"availableAt":1700000000,"public":false,"object":false},`+
+		`{"fileId":"8","dataHash":"`+strings.Repeat("0", 63)+`2","fileSize":20,"availableAt":1600000000,"public":true,"object":true}],"next":"8"}` {
 		t.Errorf("a page = %s", got)
 	}
 	if got := mustJSON(t, Listing{Files: []ListedFile{}}); got != `{"files":[]}` {
@@ -78,7 +84,7 @@ func TestListing(t *testing.T) {
 // A refusal carries code, reason, message and retry; stored and moved only
 // when set, empty ones as [], as a part that ended early answers; missing
 // only on INCOMPLETE; an account's reason, resets_at and console only on an
-// account refusal.
+// account refusal; changedAt only on a visibility change out of order.
 func TestErrorBody(t *testing.T) {
 	if got := mustJSON(t, Error{Code: "InvalidArgument", Message: "no body"}); got != `{"code":"InvalidArgument","reason":"","message":"no body","retry":false}` {
 		t.Errorf("a plain refusal = %s", got)
@@ -94,6 +100,10 @@ func TestErrorBody(t *testing.T) {
 	if got := mustJSON(t, account); !strings.HasSuffix(got, `"retry":false,"accountReason":"no_funds","resetsAt":1767225600,"consoleUrl":"https://console.example"}`) {
 		t.Errorf("an account refusal = %s, want its account reason, resets_at and console", got)
 	}
+	mismatch := Error{Code: "Unauthenticated", Reason: "AUTHORIZATION_MISMATCH", Message: "re-sign", ChangedAt: 1766000600}
+	if got := mustJSON(t, mismatch); got != `{"code":"Unauthenticated","reason":"AUTHORIZATION_MISMATCH","message":"re-sign","retry":false,"changedAt":1766000600}` {
+		t.Errorf("a visibility change out of order = %s, want its changedAt", got)
+	}
 }
 
 // A refusal is read only whole: an answer without code, reason, message or
@@ -107,6 +117,12 @@ func TestErrorBodyRead(t *testing.T) {
 	if err := json.Unmarshal([]byte(`{"code":"FailedPrecondition","reason":"ACCOUNT","message":"m","retry":false,"accountReason":"key_budget","resetsAt":1767225600,"consoleUrl":"https://console.example"}`), &e); err != nil ||
 		e.AccountReason != "key_budget" || e.ResetsAt != 1767225600 || e.ConsoleURL != "https://console.example" {
 		t.Errorf("read an account refusal %+v, %v", e, err)
+	}
+	if err := json.Unmarshal([]byte(`{"code":"Unauthenticated","reason":"AUTHORIZATION_MISMATCH","message":"m","retry":false,"changedAt":1766000600}`), &e); err != nil || e.ChangedAt != 1766000600 {
+		t.Errorf("read a mismatch %+v, %v; want changedAt 1766000600", e, err)
+	}
+	if err := json.Unmarshal([]byte(`{"code":"Unauthenticated","reason":"AUTHORIZATION_MISMATCH","message":"m","retry":false}`), &e); err != nil || e.ChangedAt != 0 {
+		t.Errorf("read a mismatch without changedAt as %+v, %v; want 0", e, err)
 	}
 	for _, bad := range []string{`{"code":"Unknown","reason":"","message":"x"}`, `{"reason":"","message":"x","retry":true}`, `{"message":"Bad Gateway"}`, `[]`} {
 		if err := json.Unmarshal([]byte(bad), &e); err == nil {
@@ -162,8 +178,10 @@ func TestDomainIs(t *testing.T) {
 	}
 }
 
-// A hot ticket's request names the providers to avoid as decimals, and
-// leaves the list out when there are none.
+// A hot ticket's request names the providers to avoid as decimals, and may
+// carry a grant, an object's list (standard base64, as encoding/json writes
+// bytes) and the owner to read from; each is left out when empty
+// (private-reads-design.md §8.1).
 func TestHotRequest(t *testing.T) {
 	if got := mustJSON(t, HotRequest{}); got != `{}` {
 		t.Errorf("HotRequest{} = %s, want {}", got)
@@ -171,9 +189,50 @@ func TestHotRequest(t *testing.T) {
 	if got := mustJSON(t, HotRequest{Avoid: []Decimal{3, 1 << 60}}); got != `{"avoid":["3","1152921504606846976"]}` {
 		t.Errorf("an avoid list = %s", got)
 	}
-	var req HotRequest
-	if err := json.Unmarshal([]byte(`{"avoid":["7"]}`), &req); err != nil || len(req.Avoid) != 1 || req.Avoid[0] != 7 {
-		t.Errorf("an avoid list decoded as %+v, %v", req, err)
+	grant := strings.Repeat("A", 152)
+	req := HotRequest{Avoid: []Decimal{7}, Grant: grant, ObjectList: []byte{0xfb, 0xff}, Owner: "0b1c6a43-5f0e-4f4e-9d36-6c2f8a4b1e01"}
+	want := `{"avoid":["7"],"grant":"` + grant + `","objectList":"+/8=","owner":"0b1c6a43-5f0e-4f4e-9d36-6c2f8a4b1e01"}`
+	if got := mustJSON(t, req); got != want {
+		t.Errorf("a full request = %s, want %s", got, want)
+	}
+	var back HotRequest
+	if err := json.Unmarshal([]byte(want), &back); err != nil || back.Grant != grant || !bytes.Equal(back.ObjectList, req.ObjectList) ||
+		back.Owner != req.Owner || len(back.Avoid) != 1 || back.Avoid[0] != 7 {
+		t.Errorf("decoded %+v, %v", back, err)
+	}
+}
+
+// The body's cap fits the widest request: 64 avoided ids at their widest, a
+// grant, a list of MaxListSize bytes and an owner's id (§8.1).
+func TestHotRequestLimitFitsAFullList(t *testing.T) {
+	if HotRequestLimit != 430_844 {
+		t.Fatalf("HotRequestLimit = %d, want 430844", HotRequestLimit)
+	}
+	avoid := make([]Decimal, 64)
+	for i := range avoid {
+		avoid[i] = Decimal(^uint64(0) - uint64(i))
+	}
+	widest := HotRequest{Avoid: avoid, Grant: strings.Repeat("A", 152), ObjectList: make([]byte, object.MaxListSize), Owner: strings.Repeat("a", 36)}
+	if n := len(mustJSON(t, widest)); n > HotRequestLimit {
+		t.Errorf("the widest request is %d bytes, past HotRequestLimit %d", n, HotRequestLimit)
+	}
+}
+
+// A visibility change answers the file, its two bits and its account; ended
+// links answer the file and the new cutoff, unix seconds (§8.4).
+func TestVisibility(t *testing.T) {
+	v := Visibility{FileID: 12, Public: true, AccountID: "acct-1"}
+	want := `{"fileId":"12","public":true,"object":false,"accountId":"acct-1"}`
+	if got := mustJSON(t, v); got != want {
+		t.Errorf("Visibility = %s, want %s", got, want)
+	}
+	var back Visibility
+	if err := json.Unmarshal([]byte(want), &back); err != nil || back != v {
+		t.Errorf("decoded %+v, %v; want %+v", back, err, v)
+	}
+	g := GrantsEnded{FileID: 12, GrantsCutoff: 1766000000}
+	if got := mustJSON(t, g); got != `{"fileId":"12","grantsCutoff":1766000000}` {
+		t.Errorf("GrantsEnded = %s", got)
 	}
 }
 

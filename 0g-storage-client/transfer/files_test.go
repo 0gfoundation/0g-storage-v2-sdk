@@ -14,29 +14,8 @@ import (
 	layoutv1 "github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-common/proto/gen/layoutv1"
 )
 
-// Open finds a stored file by its hash: its size, and verified reads of its
-// ranges. A hash no available file has is ErrNoSuchFile.
-func TestOpen_IsTheStoredFileWithTheHash(t *testing.T) {
-	_, s0, s1 := newStripes()
-	conn, srv := startClusterConn(t, 64, s0, s1)
-	c := newTestClient(t, conn, insecureOpts)
-	data, _, hash := rangeFile(t, c, srv)
-
-	f, err := c.Open(context.Background(), hash)
-	if err != nil {
-		t.Fatalf("Open: %v", err)
-	}
-	if f.Size() != int64(len(data)) {
-		t.Fatalf("Size = %d, want %d", f.Size(), len(data))
-	}
-	var got bytes.Buffer
-	if err := f.ReadRange(context.Background(), 60, 10, &got); err != nil || !bytes.Equal(got.Bytes(), data[60:70]) {
-		t.Fatalf("ReadRange(60, 10) = %d bytes, %v; want the range's bytes", got.Len(), err)
-	}
-	if _, err := c.Open(context.Background(), bytes.Repeat([]byte{0xab}, 32)); !errors.Is(err, ErrNoSuchFile) {
-		t.Fatalf("Open of a hash no file has = %v, want ErrNoSuchFile", err)
-	}
-}
+// A Client's files are a Files: uploads and deletes, no reads.
+var _ Files = userFiles{}
 
 // A user's Files upload a file that must hash to the data hash given: bytes
 // that hash otherwise are ErrChanged, refused before SubmitUpload, so nothing

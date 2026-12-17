@@ -3,7 +3,6 @@ package relayclient
 import (
 	"bytes"
 	"context"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -13,77 +12,13 @@ import (
 
 	"github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-client/transfer"
 	"github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-common/datahash"
-	"github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-common/relaywire"
 )
 
-// Open is GET /v1/files/{dataHash}/info: the available file with dataHash,
-// whose ranges the relayer streams. A file the relayer does not serve is
-// transfer.ErrNoSuchFile.
-func (c *Client) Open(ctx context.Context, dataHash []byte) (transfer.File, error) {
-	return c.open(ctx, dataHash)
-}
-
-func (c *Client) open(ctx context.Context, dataHash []byte) (*file, error) {
-	path := "v1/files/" + hex.EncodeToString(dataHash)
-	var info relaywire.FileInfo
-	err := c.retrying(ctx, func() error { return c.do(ctx, request{method: http.MethodGet, path: path + "/info"}, &info) })
-	var e *Error
-	if errors.As(err, &e) && e.Status == http.StatusNotFound {
-		return nil, fmt.Errorf("%w: %w", transfer.ErrNoSuchFile, err)
-	}
-	if err != nil {
-		return nil, err
-	}
-	if info.ChunkSize <= 0 || info.FileSize < 0 {
-		return nil, fmt.Errorf("relayclient: the relayer's info on %x names a %d-byte file of %d-byte chunks", dataHash, info.FileSize, info.ChunkSize)
-	}
-	return &file{c: c, hash: dataHash, path: path, info: info}, nil
-}
-
-// Download writes the file with dataHash to w as the relayer streams it
-// (GET /v1/files/{dataHash}), each chunk checked by the relayer against its
-// leaf, and checks what it wrote against dataHash as it goes: a file of
-// other bytes, or of another length, is an error once its last byte is
-// written. A stream cut short is resumed where it was cut, with Range and
-// If-Match naming the first answer's ETag, so that the rest is of the same
-// content (relayer-design.md §6.3); a resume finding other content fails.
-// Each request is made again while it may pass, and a stream resumed while
-// resumes bring bytes, until none came for Options.Wait. The caller keeps
-// nothing of a failed download (the CLI writes beside its target and renames
-// on success).
-func (c *Client) Download(ctx context.Context, dataHash []byte, w io.Writer) error {
-	f, err := c.open(ctx, dataHash)
-	if err != nil {
-		return err
-	}
-	return f.ReadRange(ctx, 0, f.info.FileSize, w)
-}
-
-// file is a file the relayer serves, as its info describes it.
-type file struct {
-	c    *Client
-	hash []byte
-	path string
-	info relaywire.FileInfo
-}
-
-func (f *file) Size() int64 { return f.info.FileSize }
-
-// ReadRange writes bytes [offset, offset+length) of the file to w as the
-// relayer streams them, a Range asked unless the range is the whole file,
-// which is checked against the data hash as Download checks it; a part of
-// it the relayer alone checks, chunk by chunk. A stream cut short resumes
-// as Download's does, for the rest of the range. A range not within the
-// file is transfer.ErrRangeNotSatisfiable, before anything is asked.
-func (f *file) ReadRange(ctx context.Context, offset, length int64, w io.Writer) error {
-	r := &resumes{opts: f.c.opts, get: f.c.relayed(f.path), byteAt: time.Now()}
-	return f.c.read(ctx, f.hash, f.info.FileSize, f.info.ChunkSize, offset, length, w, r, "the relayer")
-}
-
-// streams are where a read's streams come from: next makes the next one's
-// request; after one fails, having brought got bytes, failed answers the
-// pause before the rest is asked for, or the error the read fails with.
-type streams interface {
+// sources are where a read's bytes come from, hot nodes on tickets
+// (hotFile): next makes the next request; after one fails, having brought
+// got bytes, failed answers the pause before the rest is asked for, or the
+// error the read fails with.
+type sources interface {
 	next() getter
 	failed(ctx context.Context, err error, s *stream, got int64) (time.Duration, error)
 }
@@ -92,51 +27,13 @@ type streams interface {
 // the caller closes, or an *Error.
 type getter func(ctx context.Context, header map[string]string) (*http.Response, error)
 
-// relayed is the getter of the file at path on the relayer, each request
-// made again while it may pass.
-func (c *Client) relayed(path string) getter {
-	return func(ctx context.Context, header map[string]string) (resp *http.Response, err error) {
-		err = c.retrying(ctx, func() (err error) {
-			resp, err = c.send(ctx, http.MethodGet, path, nil, header)
-			return err
-		})
-		return resp, err
-	}
-}
-
-// resumes are the relayer's streams: a cut one is resumed after a backoff
-// while resumes bring bytes, until none came for Options.Wait (byteAt is
-// when the last byte, or the first request, came); any other failure is
-// final.
-type resumes struct {
-	opts   Options
-	get    getter
-	cuts   int
-	byteAt time.Time
-}
-
-func (r *resumes) next() getter { return r.get }
-
-func (r *resumes) failed(_ context.Context, err error, s *stream, got int64) (time.Duration, error) {
-	if got > 0 {
-		r.byteAt, r.cuts = time.Now(), 0
-	}
-	pause := r.opts.backoff(r.cuts)
-	r.cuts++
-	// Without an ETag a resume could not ask for the same content.
-	if !s.cut || s.etag == "" || time.Since(r.byteAt)+pause > r.opts.Wait {
-		return 0, err
-	}
-	return pause, nil
-}
-
 // read writes bytes [offset, offset+length) of the file with hash, of size
 // bytes cut into chunkSize-byte chunks, to w, stream by stream as src gives
 // them: each resumes, against the first answer's ETag, where the last
 // stopped. A range not within the file is transfer.ErrRangeNotSatisfiable,
 // before anything is asked. The whole file is checked against hash as it
 // is written, a part of it by from, its sender, alone.
-func (c *Client) read(ctx context.Context, hash []byte, size, chunkSize, offset, length int64, w io.Writer, src streams, from string) error {
+func (c *Client) read(ctx context.Context, hash []byte, size, chunkSize, offset, length int64, w io.Writer, src sources, from string) error {
 	if offset < 0 || length < 0 || offset > size || length > size-offset {
 		return fmt.Errorf("%w: %d bytes from byte %d of a %d-byte file", transfer.ErrRangeNotSatisfiable, length, offset, size)
 	}

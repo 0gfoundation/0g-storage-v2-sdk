@@ -194,7 +194,7 @@ func TestFakeControlsPanicOnMistakes(t *testing.T) {
 		"a flag of 2":                       func() { f.SetLimit(LevelKey, k, "kv", 2) },
 		"a quantity below 0":                func() { f.SetLimit(LevelKey, k, "bytes", -1) },
 		"a quantity past its ceiling":       func() { f.SetLimit(LevelKey, k, "bytes", 1<<40+1) },
-		"a rate past its ceiling":           func() { f.SetLimit(LevelKey, k, "hot_tickets_per_minute", 601) },
+		"a rate past its ceiling":           func() { f.SetLimit(LevelKey, k, "hot_tickets_per_minute", 6001) },
 		"a limit at another product's key":  func() { f.SetLimit(LevelKey, compute, "kv", 0) },
 	} {
 		if !panics(control) {
@@ -228,7 +228,7 @@ func TestFakeKeepsAnEventPerChange(t *testing.T) {
 		{func() { o.f.ExpireKey(o.k, o.f.now()) }, account.KindKey, o.k},
 		{func() { o.f.SetLimit(LevelAccount, o.a, "kv", 1) }, account.KindAccount, o.a},
 		{func() { o.f.SetLimit(LevelPrincipal, o.p, "hot_tickets_per_minute", 0) }, account.KindPrincipal, o.p},
-		{func() { o.f.SetLimit(LevelKey, o.k, "hot_tickets_per_minute", 600) }, account.KindKey, o.k},
+		{func() { o.f.SetLimit(LevelKey, o.k, "hot_tickets_per_minute", 6000) }, account.KindKey, o.k},
 		{func() { o.f.SetProductLimits(nil) }, account.KindProduct, "storage"},
 	} {
 		head := o.f.Head()
@@ -274,8 +274,8 @@ func TestFakeKeyLookup(t *testing.T) {
 		if got.Principal != wantPrincipal || got.Account != wantAccount {
 			t.Errorf("%s: %+v of %+v, want %+v of %+v", address, got.Principal, got.Account, wantPrincipal, wantAccount)
 		}
-		wantFlags := map[string]bool{"upload": false, "delete": true, "hot": true, "kv": true}
-		wantLimits := map[string]account.Bounds{"hot_tickets_per_minute": {Account: 600, Principal: 60, Key: 600}}
+		wantFlags := map[string]bool{"upload": false, "delete": true, "hot": true, "kv": true, "read": true, "publish": true}
+		wantLimits := map[string]account.Bounds{"hot_tickets_per_minute": {Account: 6000, Principal: 60, Key: 6000}}
 		if !maps.Equal(got.Flags, wantFlags) || !maps.Equal(got.Limits, wantLimits) {
 			t.Errorf("%s: flags %v, limits %v; want %v, %v", address, got.Flags, got.Limits, wantFlags, wantLimits)
 		}
@@ -302,7 +302,7 @@ func TestFakeKeyLookup(t *testing.T) {
 	if status != http.StatusOK || got.Key == nil {
 		t.Fatalf("a billing manager's key lookup: %d, key %+v; want 200 and its key", status, got.Key)
 	}
-	off := map[string]bool{"upload": false, "delete": false, "hot": false, "kv": false}
+	off := map[string]bool{"upload": false, "delete": false, "hot": false, "kv": false, "read": false, "publish": false}
 	if !got.Key.Revoked || got.Principal.Role != "billing" || !maps.Equal(got.Flags, off) || !got.Account.EmailBound ||
 		got.Cursor != o.f.Head() {
 		t.Errorf("a billing manager's key: revoked %v, role %q, flags %v, email bound %v, cursor %d; want true, billing, %v, true, %d",
@@ -506,8 +506,8 @@ func TestFakePrincipalAndAccountLookups(t *testing.T) {
 	}
 	b := principals.Principals[0]
 	wantPrincipal := account.Principal{ID: svc, Kind: "service", Status: "active"}
-	wantFlags := map[string]bool{"upload": true, "delete": true, "hot": true, "kv": false}
-	wantBounds := map[string]account.Bounds{"hot_tickets_per_minute": {Account: 600, Principal: 600, Key: 600}}
+	wantFlags := map[string]bool{"upload": true, "delete": true, "hot": true, "kv": false, "read": true, "publish": true}
+	wantBounds := map[string]account.Bounds{"hot_tickets_per_minute": {Account: 6000, Principal: 6000, Key: 6000}}
 	wantEntry := account.VerdictEntry{AccountID: o.a, PrincipalID: svc}
 	if b.Key != nil || b.Principal != wantPrincipal || b.Account.ID != o.a || !maps.Equal(b.Flags, wantFlags) ||
 		!maps.Equal(b.Limits, wantBounds) || b.Verdict.VerdictEntry != wantEntry {
@@ -523,7 +523,7 @@ func TestFakePrincipalAndAccountLookups(t *testing.T) {
 	}
 	e := accounts.Accounts[0]
 	wantAccount := account.Account{ID: o.a, Kind: "org", Status: "active"}
-	wantLimits := map[string]int64{"hot_tickets_per_minute": 600}
+	wantLimits := map[string]int64{"hot_tickets_per_minute": 6000}
 	if e.Account != wantAccount || !maps.Equal(e.Flags, wantFlags) || !maps.Equal(e.Limits, wantLimits) ||
 		e.Verdict.VerdictEntry != (account.VerdictEntry{AccountID: o.a}) {
 		t.Errorf("the account's entry: %+v; want %+v, flags %v, limits %v, its own verdict", e, wantAccount, wantFlags, wantLimits)

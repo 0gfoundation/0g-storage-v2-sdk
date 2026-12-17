@@ -113,6 +113,46 @@
       "status": "080e1214726566757365643a206e6f2d686f742d6e6f64651a2d0a25747970652e676f6f676c65617069732e636f6d2f6c61796f75742e76312e5265667573616c120408141001"
     },
     {
+      "name": "read-grant-invalid",
+      "code": 7,
+      "message": "refused: read-grant-invalid",
+      "reason": "REFUSAL_REASON_READ_GRANT_INVALID",
+      "retry": false,
+      "status": "0807121b726566757365643a20726561642d6772616e742d696e76616c69641a2b0a25747970652e676f6f676c65617069732e636f6d2f6c61796f75742e76312e5265667573616c12020816"
+    },
+    {
+      "name": "read-grant-expired",
+      "code": 7,
+      "message": "refused: read-grant-expired",
+      "reason": "REFUSAL_REASON_READ_GRANT_EXPIRED",
+      "retry": false,
+      "status": "0807121b726566757365643a20726561642d6772616e742d657870697265641a2b0a25747970652e676f6f676c65617069732e636f6d2f6c61796f75742e76312e5265667573616c12020817"
+    },
+    {
+      "name": "owner-cannot-pay",
+      "code": 9,
+      "message": "refused: owner-cannot-pay",
+      "reason": "REFUSAL_REASON_OWNER_CANNOT_PAY",
+      "retry": false,
+      "status": "08091219726566757365643a206f776e65722d63616e6e6f742d7061791a2b0a25747970652e676f6f676c65617069732e636f6d2f6c61796f75742e76312e5265667573616c12020818"
+    },
+    {
+      "name": "hot-busy",
+      "code": 14,
+      "message": "refused: hot-busy",
+      "reason": "REFUSAL_REASON_HOT_BUSY",
+      "retry": true,
+      "status": "080e1211726566757365643a20686f742d627573791a2d0a25747970652e676f6f676c65617069732e636f6d2f6c61796f75742e76312e5265667573616c120408191001"
+    },
+    {
+      "name": "kv-read-rate",
+      "code": 8,
+      "message": "refused: kv-read-rate",
+      "reason": "REFUSAL_REASON_KV_READ_RATE",
+      "retry": true,
+      "status": "08081215726566757365643a206b762d726561642d726174651a2d0a25747970652e676f6f676c65617069732e636f6d2f6c61796f75742e76312e5265667573616c1204081a1001"
+    },
+    {
       "name": "account-no-funds",
       "code": 9,
       "message": "refused: account-no-funds",
@@ -153,6 +193,41 @@
       "console_url": "https://console.example",
       "retry": false,
       "status": "0808121b726566757365643a206163636f756e742d7772697465722d6361701a560a25747970652e676f6f676c65617069732e636f6d2f6c61796f75742e76312e5265667573616c122d08151a0a7772697465725f636170208092aec9062a1768747470733a2f2f636f6e736f6c652e6578616d706c65"
+    },
+    {
+      "name": "account-lookup-rate",
+      "code": 8,
+      "message": "refused: account-lookup-rate",
+      "reason": "REFUSAL_REASON_ACCOUNT",
+      "account_reason": "lookup_rate",
+      "console_url": "https://console.example",
+      "retry": true,
+      "status": "0808121c726566757365643a206163636f756e742d6c6f6f6b75702d726174651a530a25747970652e676f6f676c65617069732e636f6d2f6c61796f75742e76312e5265667573616c122a081510011a0b6c6f6f6b75705f726174652a1768747470733a2f2f636f6e736f6c652e6578616d706c65"
+    },
+    {
+      "name": "kv-call-expired",
+      "code": 16,
+      "message": "signature expired; correct the clock from date",
+      "reason": "REFUSAL_REASON_AUTHORIZATION_EXPIRED",
+      "retry": false,
+      "status": "0810122e7369676e617475726520657870697265643b20636f72726563742074686520636c6f636b2066726f6d20646174651a2b0a25747970652e676f6f676c65617069732e636f6d2f6c61796f75742e76312e5265667573616c12020812"
+    },
+    {
+      "name": "kv-call-mismatch",
+      "code": 16,
+      "message": "signed for another instance; see x-0g-instance",
+      "reason": "REFUSAL_REASON_AUTHORIZATION_MISMATCH",
+      "retry": false,
+      "status": "0810122e7369676e656420666f7220616e6f7468657220696e7374616e63653b2073656520782d30672d696e7374616e63651a2b0a25747970652e676f6f676c65617069732e636f6d2f6c61796f75742e76312e5265667573616c12020813"
+    },
+    {
+      "name": "authorization-mismatch-changed-at",
+      "code": 7,
+      "message": "refused: authorization-mismatch-changed-at",
+      "reason": "REFUSAL_REASON_AUTHORIZATION_MISMATCH",
+      "changed_at": 1766000600,
+      "retry": false,
+      "status": "0807122a726566757365643a20617574686f72697a6174696f6e2d6d69736d617463682d6368616e6765642d61741a310a25747970652e676f6f676c65617069732e636f6d2f6c61796f75742e76312e5265667573616c1208081330d88f8cca06"
     }
   ]
 }

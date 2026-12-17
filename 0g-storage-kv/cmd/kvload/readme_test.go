@@ -86,3 +86,30 @@ func releaseOfSiblings(t *testing.T) string {
 	}
 	return string(m[1])
 }
+
+// TestTheGuideDialsAndSigns pins the guide to the SDK's and kvload's
+// transport (kv-remote-access-design.md §10, §14): TLS by default, so a
+// local open instance is reached with -insecure and sdk.WithInsecure; a
+// guarded one with a storage key, the instance's operator address and,
+// for a private CA, its roots; and no hand-built plaintext connection.
+func TestTheGuideDialsAndSigns(t *testing.T) {
+	b, err := os.ReadFile("../../README.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	guide := string(b)
+	for _, want := range []string{
+		"./kvload put -insecure", "sdk.Dial(\"127.0.0.1:7600\", sdk.WithInsecure())",
+		"sdk.WithKey(", "sdk.WithRootCAs(", "-user-key", "KVLOAD_USER_KEY", "-operator", "-operators", "-ca", "-chain-id",
+		"## Reach an instance from other hosts", "sdk.InstanceMismatchError", "sdk.DomainMismatchError",
+	} {
+		if !strings.Contains(guide, want) {
+			t.Errorf("the guide never says %q", want)
+		}
+	}
+	for _, gone := range []string{"grpc.NewClient", "insecure.NewCredentials", "sdk.New(conn)", "The API is unauthenticated"} {
+		if strings.Contains(guide, gone) {
+			t.Errorf("the guide still says %q", gone)
+		}
+	}
+}

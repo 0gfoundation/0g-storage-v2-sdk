@@ -87,6 +87,35 @@ func TestDeleteOfNoSuchFileExitsOne(t *testing.T) {
 	}
 }
 
+// delete -object reads the object's list through the relayer's hot reader,
+// so with no relayer, -relayer "" or a -layout of its own and no -relayer,
+// it is the usage error 2, before any of the object's files is deleted; delete -hash still
+// goes direct.
+func TestDeleteObjectNeedsARelayer(t *testing.T) {
+	l := &deleteLayout{resp: &layoutv1.DeleteFileResponse{FileId: 7, DeletedNow: true}}
+	addr := serveFakeLayout(t, l)
+	key, _ := testKeyHex(t)
+	path := keyFile(t, key, 0o600)
+	id := strings.Repeat("ab", 32)
+	for name, args := range map[string][]string{
+		"-relayer \"\"":        {"-relayer", "", "-layout", addr, "-insecure-transport"},
+		"a -layout of its own": {"-layout", addr, "-insecure-transport"},
+	} {
+		var stdout, stderr strings.Builder
+		code := runDelete(append(args, "-object", id, "-user-key", path), &stdout, &stderr)
+		if code != 2 || !strings.Contains(stderr.String(), "-object reads the object's list, which needs a relayer") {
+			t.Errorf("%s: exit %d, stderr %q; want the usage error 2 naming the relayer", name, code, stderr.String())
+		}
+	}
+	if len(l.reqs) != 0 {
+		t.Fatalf("the layout saw %d deletes, want none", len(l.reqs))
+	}
+	var stdout, stderr strings.Builder
+	if code := runDelete([]string{"-layout", addr, "-insecure-transport", "-hash", id, "-user-key", path}, &stdout, &stderr); code != 0 || len(l.reqs) != 1 {
+		t.Fatalf("delete -hash direct: exit %d, stderr %q, %d deletes; want it deleted directly", code, stderr.String(), len(l.reqs))
+	}
+}
+
 // A delete needs a well-formed hash and a key, refused before any dial.
 func TestDeleteUsageErrors(t *testing.T) {
 	t.Setenv("CLIENT_USER_KEY", "")

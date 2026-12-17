@@ -2,17 +2,25 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/hex"
+	"errors"
 	"flag"
+	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/crypto"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
+	"github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-client/internal/relayfake"
 	"github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-client/transfer"
 	"github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-common/layoutaddr"
 	layoutv1 "github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-common/proto/gen/layoutv1"
@@ -82,28 +90,6 @@ func TestDataPathFlags(t *testing.T) {
 	}
 }
 
-// -unreachable-cooldown reaches the transfer.Options of download; left unset
-// it stays zero, which selects the transfer default, and a negative value,
-// which turns the memory off, passes as it is.
-func TestReadFlags(t *testing.T) {
-	for args, want := range map[string]time.Duration{"": 0, "5s": 5 * time.Second, "-1s": -time.Second} {
-		fs := flag.NewFlagSet("download", flag.ContinueOnError)
-		rf := addReadFlags(fs)
-		var argv []string
-		if args != "" {
-			argv = []string{"-unreachable-cooldown", args}
-		}
-		if err := fs.Parse(argv); err != nil {
-			t.Fatalf("parse %q: %v", args, err)
-		}
-		var opts transfer.Options
-		rf.apply(&opts)
-		if opts.UnreachableCooldown != want {
-			t.Errorf("-unreachable-cooldown %q gave %v, want %v", args, opts.UnreachableCooldown, want)
-		}
-	}
-}
-
 func TestDefaultManifestPath(t *testing.T) {
 	cases := []struct {
 		file string
@@ -126,10 +112,10 @@ func TestIsDedupManifest(t *testing.T) {
 		m    transfer.Manifest
 		want bool
 	}{
-		{"zero value (dedup)", transfer.Manifest{}, true},
-		{"data hash only (dedup)", transfer.Manifest{DataHash: strings.Repeat("ab", 32)}, true},
-		{"empty file, real chunk size", transfer.Manifest{ChunkSize: 64, FileSize: 0, Positions: nil}, false},
-		{"normal upload", transfer.Manifest{ChunkSize: 64, FileSize: 320, Positions: []uint64{0, 1, 2, 3, 4}}, false},
+		{"marked dedup", transfer.Manifest{Dedup: true}, true},
+		{"a dedup's full manifest", transfer.Manifest{ChunkSize: 64, FileSize: 320, DataHash: strings.Repeat("ab", 32), Dedup: true}, true},
+		{"a complete manifest is no dedup", transfer.Manifest{ChunkSize: 64, FileSize: 320, DataHash: strings.Repeat("ab", 32)}, false},
+		{"empty file, real chunk size", transfer.Manifest{ChunkSize: 64, FileSize: 0}, false},
 	}
 	for _, c := range cases {
 		if got := isDedupManifest(c.m); got != c.want {
@@ -144,20 +130,20 @@ func TestDescribeUploadFileOutcome(t *testing.T) {
 	hash := strings.Repeat("ab", 32)
 
 	t.Run("dedup", func(t *testing.T) {
-		got := describeUploadFileOutcome(42, transfer.Manifest{DataHash: hash}, nil)
+		got := describeUploadFileOutcome(42, transfer.Manifest{DataHash: hash, Dedup: true}, nil)
 		if !strings.Contains(got, "fileId=42") || !strings.Contains(got, "dedup") || !strings.Contains(got, "dataHash="+hash) {
 			t.Errorf("describeUploadFileOutcome = %q, want fileId=42, dedup and the data hash", got)
 		}
 	})
 
 	t.Run("available", func(t *testing.T) {
-		m := transfer.Manifest{ChunkSize: 64, FileSize: 320, Positions: []uint64{0, 1, 2, 3, 4}, DataHash: hash}
+		m := transfer.Manifest{ChunkSize: 64, FileSize: 320, DataHash: hash}
 		got := describeUploadFileOutcome(7, m, nil)
 		if !strings.Contains(got, "fileId=7") || !strings.Contains(got, "available") {
 			t.Errorf("describeUploadFileOutcome = %q, want fileId=7 and available", got)
 		}
-		if !strings.Contains(got, "[0 1 2 3 4]") {
-			t.Errorf("describeUploadFileOutcome = %q, want the positions listed", got)
+		if !strings.Contains(got, "chunks=5 dataHash=") || strings.Contains(got, "positions") {
+			t.Errorf("describeUploadFileOutcome = %q, want the chunk count and no positions", got)
 		}
 		if !strings.Contains(got, "dataHash="+hash) {
 			t.Errorf("describeUploadFileOutcome = %q, want the data hash", got)
@@ -172,7 +158,7 @@ func TestDescribeUploadFileOutcome(t *testing.T) {
 				{Position: 4, Endpoint: "10.0.0.2:1", Unreachable: true},
 			},
 		}
-		m := transfer.Manifest{ChunkSize: 64, FileSize: 320, Positions: []uint64{0, 1, 2, 3, 4}, DataHash: hash}
+		m := transfer.Manifest{ChunkSize: 64, FileSize: 320, DataHash: hash}
 		got := describeUploadFileOutcome(9, m, err)
 		if !strings.Contains(got, "fileId=9") || !strings.Contains(got, "not yet available") {
 			t.Errorf("describeUploadFileOutcome = %q, want fileId=9 and not yet available", got)
@@ -260,7 +246,7 @@ func TestFileStatusTakesExactlyOneOfFileAndHash(t *testing.T) {
 		"both":    {"-layout", "127.0.0.1:1", "-file", "7", "-hash", hash},
 	} {
 		var stderr strings.Builder
-		if code := runFileStatus(args, &stderr); code != 2 {
+		if code := runFileStatus(args, io.Discard, &stderr); code != 2 {
 			t.Errorf("%s: exit %d, want the usage error 2", name, code)
 		}
 		if !strings.Contains(stderr.String(), "-hash") {
@@ -269,11 +255,62 @@ func TestFileStatusTakesExactlyOneOfFileAndHash(t *testing.T) {
 	}
 }
 
+// file-status asks as the account (private-reads-design.md §12.4): without a
+// key it is the usage error 2, naming -user-key, before any dial.
+func TestFileStatusNeedsTheUserKey(t *testing.T) {
+	t.Setenv("CLIENT_USER_KEY", "")
+	var stdout, stderr strings.Builder
+	if code := runFileStatus([]string{"-file", "12", "-layout", "127.0.0.1:1"}, &stdout, &stderr); code != 2 {
+		t.Fatalf("file-status without a key = exit %d, want 2", code)
+	}
+	if !strings.Contains(stderr.String(), "a user key is required") || !strings.Contains(stderr.String(), "-user-key") {
+		t.Fatalf("stderr = %q, want the key's usage error", stderr.String())
+	}
+}
+
+// statusLayout answers every lookup with err, and counts the lookups.
+type statusLayout struct {
+	layoutv1.UnimplementedLayoutServiceServer
+	err     error
+	lookups atomic.Int32
+}
+
+func (l *statusLayout) GetFile(context.Context, *layoutv1.GetFileRequest) (*layoutv1.GetFileResponse, error) {
+	l.lookups.Add(1)
+	return nil, l.err
+}
+
+func (l *statusLayout) GetFileByHash(context.Context, *layoutv1.GetFileByHashRequest) (*layoutv1.GetFileByHashResponse, error) {
+	l.lookups.Add(1)
+	return nil, l.err
+}
+
+// A lookup answers only the key's own account's files, so its NotFound says
+// so, naming -user-key, and exits 1, by id and by hash alike.
+func TestFileStatusNotFoundNamesTheKey(t *testing.T) {
+	key, _ := testKeyHex(t)
+	path := keyFile(t, key, 0o600)
+	l := &statusLayout{err: status.Error(codes.NotFound, "not found")}
+	addr := serveFakeLayout(t, l)
+	for what, arg := range map[string][]string{"id": {"-file", "12"}, "hash": {"-hash", strings.Repeat("ab", 32)}} {
+		var stdout, stderr strings.Builder
+		code := runFileStatus(append([]string{"-layout", addr, "-insecure-transport", "-user-key", path}, arg...), &stdout, &stderr)
+		want := "client: file-status: your account holds no file with this " + what +
+			" (a lookup answers only your account's files: check -user-key)\n"
+		if code != 1 || stdout.String() != "" || stderr.String() != want {
+			t.Errorf("by %s: exit %d, stdout %q, stderr %q; want 1 and %q", what, code, stdout.String(), stderr.String(), want)
+		}
+	}
+	if n := l.lookups.Load(); n != 2 {
+		t.Fatalf("the layout saw %d lookups, want 2", n)
+	}
+}
+
 // A malformed hash is a usage error, not a lookup that cannot match.
 func TestFileStatusRejectsMalformedHash(t *testing.T) {
 	for _, bad := range []string{"zz", strings.Repeat("ab", 31), "0x" + strings.Repeat("ab", 33)} {
 		var stderr strings.Builder
-		if code := runFileStatus([]string{"-layout", "127.0.0.1:1", "-hash", bad}, &stderr); code != 2 {
+		if code := runFileStatus([]string{"-layout", "127.0.0.1:1", "-hash", bad}, io.Discard, &stderr); code != 2 {
 			t.Errorf("-hash %q: exit %d, want the usage error 2", bad, code)
 		}
 	}
@@ -281,20 +318,38 @@ func TestFileStatusRejectsMalformedHash(t *testing.T) {
 
 func TestDescribeFileStatus(t *testing.T) {
 	resp := &layoutv1.GetFileResponse{
-		User:      "0xabc",
-		FileSize:  320,
-		DataHash:  []byte{0xde, 0xad, 0xbe, 0xef},
-		Status:    layoutv1.FileStatus_FILE_STATUS_AVAILABLE,
-		Positions: []uint64{0, 1, 2, 3, 4},
+		User:        "0xabc",
+		FileSize:    320,
+		DataHash:    []byte{0xde, 0xad, 0xbe, 0xef},
+		Status:      layoutv1.FileStatus_FILE_STATUS_AVAILABLE,
+		SubmittedAt: 1_700_000_000,
+		AvailableAt: 1_700_000_042,
 	}
 	got := describeFileStatus(7, resp)
-	for _, want := range []string{"fileId=7", "user=0xabc", "size=320", "positions=5", "hash=deadbeef"} {
+	if strings.Contains(got, "positions") {
+		t.Errorf("describeFileStatus = %q, want no positions: they read nothing without a ticket", got)
+	}
+	for _, want := range []string{"fileId=7 user=0xabc size=320 status=FILE_STATUS_AVAILABLE hash=deadbeef",
+		"submittedAt=2023-11-14T22:13:20Z", "availableAt=2023-11-14T22:14:02Z"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("describeFileStatus = %q, want it to contain %q", got, want)
 		}
 	}
 	if !strings.Contains(got, "AVAILABLE") {
 		t.Errorf("describeFileStatus = %q, want the status name", got)
+	}
+}
+
+// A pending file has begun its upload and not finished it: the time it began,
+// and a dash for the time it became available.
+func TestDescribeFileStatusOfAPendingFile(t *testing.T) {
+	got := describeFileStatus(8, &layoutv1.GetFileResponse{
+		User: "0xabc", FileSize: 320, Status: layoutv1.FileStatus_FILE_STATUS_PENDING, SubmittedAt: 1_700_000_000,
+	})
+	for _, want := range []string{"status=FILE_STATUS_PENDING", "submittedAt=2023-11-14T22:13:20Z", "availableAt=-"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("describeFileStatus = %q, want it to contain %q", got, want)
+		}
 	}
 }
 
@@ -425,23 +480,56 @@ func TestUploadRequiresAUserKey(t *testing.T) {
 	}
 }
 
-// download reads either a manifest or a data hash, never both and never
-// neither; a hash that is not 32 bytes of hex is refused before any dial.
+// download reads either a file by its data hash or an object by its id,
+// never both and never neither; a hash that is not 32 bytes of hex is
+// refused before anything is asked of the relayer.
 func TestDownloadNeedsExactlyOneSource(t *testing.T) {
+	f := relayfake.New(t)
+	k, _ := testKeyHex(t)
+	key := keyFile(t, k, 0o600)
 	hash := strings.Repeat("ab", 32)
 	for name, args := range map[string][]string{
-		"both":         {"-manifest", "m.json", "-hash", hash},
+		"both":         {"-hash", hash, "-object", hash},
 		"neither":      {},
 		"short hash":   {"-hash", "abcd"},
 		"non-hex hash": {"-hash", strings.Repeat("zz", 32)},
 	} {
 		var stderr strings.Builder
-		code := runDownload(append([]string{"-layout", "127.0.0.1:1", "-insecure-transport", "-out", filepath.Join(t.TempDir(), "out")}, args...), &stderr)
+		code := runDownload(append(append(relayerArgs(f), "-user-key", key, "-out", filepath.Join(t.TempDir(), "out")), args...), &stderr)
 		if code != 2 {
 			t.Errorf("%s: exit code %d, want 2", name, code)
 		}
 		if !strings.Contains(stderr.String(), "client download") {
 			t.Errorf("%s: stderr = %q, want a download usage error", name, stderr.String())
+		}
+	}
+	if got := f.Calls(); len(got) != 0 {
+		t.Fatalf("calls %v; want nothing asked of the relayer", got)
+	}
+}
+
+// Every flag of a download that read storage nodes directly or by a
+// manifest, or chose the hot path, is gone: each is a usage error, exit 2,
+// naming it.
+func TestDownloadRemovedFlagsAreUsageErrors(t *testing.T) {
+	if flag := os.Getenv("ZG_DOWNLOAD_FLAG"); flag != "" {
+		// The child: the flag is no flag of download's, which exits 2 naming it.
+		args := []string{flag}
+		if v := os.Getenv("ZG_DOWNLOAD_VALUE"); v != "" {
+			args = append(args, v)
+		}
+		os.Exit(runDownload(append(args, "-hash", strings.Repeat("ab", 32), "-out", filepath.Join(t.TempDir(), "out")), os.Stderr))
+	}
+	for _, c := range []struct{ flag, value string }{
+		{"-hot", ""}, {"-manifest", "m.json"}, {"-layout", "127.0.0.1:1"}, {"-service-address", "0x00"}, {"-insecure-transport", ""},
+		{"-rpc-timeout", "1s"}, {"-min-transfer-rate", "1"}, {"-unreachable-cooldown", "1s"},
+	} {
+		child := exec.Command(os.Args[0], "-test.run=^TestDownloadRemovedFlagsAreUsageErrors$")
+		child.Env = append(os.Environ(), "ZG_DOWNLOAD_FLAG="+c.flag, "ZG_DOWNLOAD_VALUE="+c.value)
+		out, err := child.CombinedOutput()
+		var exit *exec.ExitError
+		if !errors.As(err, &exit) || exit.ExitCode() != 2 || !strings.Contains(string(out), "flag provided but not defined: "+c.flag) {
+			t.Errorf("download %s: %v, output %q; want exit 2, %s an unknown flag", c.flag, err, out, c.flag)
 		}
 	}
 }

@@ -108,7 +108,8 @@ func (c *Client) Begin(ctx context.Context) (*Txn, error) { return c.begin(ctx, 
 // begin starts a transaction at a snapshot of at least minCommit, or at the
 // layout's last when fresh.
 func (c *Client) begin(ctx context.Context, minCommit uint64, fresh bool) (*Txn, error) {
-	r, err := c.c.Begin(ctx, &kvinstancev1.BeginRequest{MinCommit: minCommit, Fresh: fresh})
+	r := new(kvinstancev1.BeginResponse)
+	err := c.unary(ctx, kvinstancev1.Instance_Begin_FullMethodName, &kvinstancev1.BeginRequest{MinCommit: minCommit, Fresh: fresh}, r)
 	if err != nil {
 		return nil, err
 	}

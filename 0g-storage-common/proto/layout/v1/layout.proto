@@ -17,20 +17,32 @@ option go_package = "github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-common
 // whose user-context binding recovers to an address on the [auth] relayers
 // list, the billed user's signed statement in authorization
 // (relayer-design.md §3): a relayer carries what the user signed and is
-// refused every KV call. AuthorizeHotDownload comes from a relayer alone,
-// carrying the downloader's HotDownload statement: only a relayer signs the
-// ticket it asks for. GetStanding and ListFiles show the user's account
+// refused every KV call. AuthorizeHotDownload is relayer-gated
+// (private-reads-design.md §13.1): it comes from a listed relayer alone,
+// carrying the reader's HotDownload statement, or none for an anonymous
+// reader, whose client address the relayer names in zg-client-ip; the
+// layout signs the ticket it answers and the relayer checks that signature
+// before handing the ticket out. GetStanding and ListFiles show the user's account
 // (storage-accounts-design.md §6), so they too require a user-context binding
 // that controls user, or from a relayer the user's Standing or List
-// statement. GetLayout, GetFile, GetFileByHash, GetReconfigStatus,
-// FilesAvailable and GetPrices are open reads.
+// statement. GetLayout, GetReconfigStatus and GetPrices are open reads;
+// FilesAvailable answers a [hot] node's binding alone, checked in its
+// handler (private-reads-design.md §9.3). GetFile, GetFileByHash and
+// GetReadTickets need a user-context binding, Unauthenticated without one,
+// and their handlers apply the read rule (private-reads-design.md §4.6);
+// VerifyFile is operator-gated, like the admin RPCs. SetFileVisibility and
+// EndReadGrants change who may read a user's file, so they require a
+// user-context binding that controls user (private-reads-design.md §13.1),
+// or from a relayer the user's Publish, PublishObject, Unpublish or
+// EndReadGrants statement.
 // AnnounceNode is gated by its own handler: the node's cert binding must
 // recover to the announced provider's on-chain operator. So is
 // ReportHotUsage: the hot node's binding must recover to a key on the
 // layout's [hot] nodes list (hot-storage-design.md §8.1). With [auth]
 // insecure = true (dev only) there are no bindings: a user-gated call's
 // signer is the one the request names, unproven, still resolved through the
-// account service, and the operator-gated calls pass unchecked.
+// account service, the operator-gated calls pass unchecked, and a read-gated
+// call passes with no binding.
 //
 // The transactional-KV calls are a separate service, kv.v1.KVService
 // (kv/v1/kv.proto), which the layout serves beside this one; only the kv block
@@ -49,11 +61,18 @@ service LayoutService {
   // CompleteUpload marks an upload's positions as written and probes availability.
   rpc CompleteUpload(CompleteUploadRequest) returns (CompleteUploadResponse);
 
-  // GetFile returns metadata and status for a previously submitted file.
+  // GetFile returns metadata and status for a previously submitted file: to
+  // a key with storage.read on, its own account's file (metadata, status,
+  // upload times and chunk hashes, no positions); to a listed relayer, its
+  // upload metadata (relayer-design.md §3.5); NotFound to anyone else, and
+  // for a KV record (private-reads-design.md §4.6, §8.5). Read-gated.
   rpc GetFile(GetFileRequest) returns (GetFileResponse);
 
-  // GetFileByHash finds AVAILABLE files by data hash, across users: the chunk
-  // hashes once, and up to four copies to read from. Ungated: reads are open.
+  // GetFileByHash finds AVAILABLE files by data hash, the chunk hashes once:
+  // to a key with storage.read on, its own account's copy (the file id
+  // alone); to a listed hot node holding a live hot ticket for the content,
+  // up to four copies with positions and read tickets; NotFound to anyone
+  // else (private-reads-design.md §4.6). Read-gated.
   rpc GetFileByHash(GetFileByHashRequest) returns (GetFileByHashResponse);
 
   // ListFiles lists the AVAILABLE files of user's account, newest first:
@@ -131,11 +150,28 @@ service LayoutService {
   // having the node replaced. A hold is durable; until = 0 releases it.
   rpc HoldReplacement(HoldReplacementRequest) returns (HoldReplacementResponse);
 
-  // AuthorizeHotDownload authorizes a hot download for the user the call is
-  // made for (hot-storage-design.md §5): the file is available, the user's
-  // verdict does not stop it, a live hot node is picked and the ticket
-  // recorded.
-  // On the relayer branch it carries the user's HotDownload statement.
+  // AuthorizeHotDownload authorizes a hot download for the reader the call
+  // is made for (hot-storage-design.md §5) by the read rule
+  // (private-reads-design.md §4.3). An object_list carried must decode as a
+  // piece list, else InvalidArgument; a grant carried then passes its token
+  // checks, naming data_hash, or the list's object id when a list is sent,
+  // before any lookup, else READ_GRANT_INVALID or READ_GRANT_EXPIRED (§6.2).
+  // The candidates: the reader's own account's copy, when its key's read
+  // flag is on; then the copy the grant grants, its signer's account's, its
+  // ticket expiring with the grant, or, with a list, the piece's file of the
+  // account whose list a ReadObject grant grants, else of each account that
+  // published the list as an object, when the file passes the piece checks
+  // (§6.3); then the public copies, the reader's own account's first, at
+  // most MaxPublicCandidates, or owner_account_id's alone; none is NotFound,
+  // as for a hash no file has (§4.4). The first
+  // copy admitted is billed to its owner: a reader of the owning account
+  // under its own principal and key, its verdict weighed; anyone else on the
+  // owner's account line, OWNER_CANNOT_PAY when the owner refuses, HOT_BUSY
+  // past the outside admissions in flight (§7). A live hot node is picked
+  // and the ticket recorded and signed.
+  // A relayer carries the reader's HotDownload statement; a call carrying
+  // none is an anonymous reader's, which names its client's address in
+  // zg-client-ip (InvalidArgument without one).
   rpc AuthorizeHotDownload(AuthorizeHotDownloadRequest) returns (AuthorizeHotDownloadResponse);
 
   // GetStanding answers the signing key's standing from its cached verdict
@@ -146,13 +182,40 @@ service LayoutService {
   // answers the data hashes deleted since its previous report (§7.4).
   rpc ReportHotUsage(ReportHotUsageRequest) returns (ReportHotUsageResponse);
 
-  // FilesAvailable answers, per data hash, whether any available file has it.
+  // FilesAvailable answers a [hot] node, per data hash, whether any available
+  // file has it; anyone else is PermissionDenied, code-only.
   rpc FilesAvailable(FilesAvailableRequest) returns (FilesAvailableResponse);
 
   // GetPrices answers the prices in effect to anyone, without a key
   // (storage-accounts-design.md §13): Unavailable, account reason no_price,
   // until a storage and a hot price are recorded.
   rpc GetPrices(GetPricesRequest) returns (GetPricesResponse);
+
+  // GetReadTickets answers read tickets for a file's copy: at most
+  // MaxTicketsPerCopy (32), the range holding position first, then the next
+  // in position order (private-reads-design.md §10.3, §13.1). It answers a
+  // hot node under rule 5 and a kv-flagged key under the KV rule; a key that
+  // resolves with storage.kv off and is no hot node's gets the account
+  // refusal limit_kv, decided before any lookup, and anyone else NotFound. A
+  // position in none of the file's ranges is InvalidArgument, decided after
+  // the rule. Read-gated (§4.6).
+  rpc GetReadTickets(GetReadTicketsRequest) returns (GetReadTicketsResponse);
+
+  // VerifyFile reads, from one provider's node with the layout's own binding,
+  // each chunk of a file that provider holds and checks it against the
+  // file's leaves (private-reads-design.md §10.8). Operator-gated; one runs
+  // at a time.
+  rpc VerifyFile(VerifyFileRequest) returns (VerifyFileResponse);
+
+  // SetFileVisibility makes a file of user's account public, an object's
+  // publish, or private again, and answers the state after the call
+  // (private-reads-design.md §5.2, §5.3). User-gated.
+  rpc SetFileVisibility(SetFileVisibilityRequest) returns (SetFileVisibilityResponse);
+
+  // EndReadGrants sets a file's grant cutoff: every read grant signed at or
+  // before it grants nothing for the file (private-reads-design.md §6.4).
+  // User-gated.
+  rpc EndReadGrants(EndReadGrantsRequest) returns (EndReadGrantsResponse);
 }
 
 // GetLayoutRequest is empty (no parameters needed for the current layout).
@@ -260,20 +323,40 @@ enum RefusalReason {
   REFUSAL_REASON_AUTHORIZATION_INVALID = 17;
   // A relayer's authorization was signed outside the layout's [auth]
   // signature_window_secs, or, for NextTokens and CompleteUpload, outside the
-  // upload's lifetime.
+  // upload's lifetime; or a KV instance's signed call outside its
+  // signature_window_secs (kv-remote-access-design.md §4.4), the answer's
+  // date being the instance's clock.
   REFUSAL_REASON_AUTHORIZATION_EXPIRED = 18;
   // A relayer's authorization does not match the call: another user, data
-  // hash or size, or a Delete signed before the file was submitted.
+  // hash or size, or a Delete signed before the file was submitted; or a KV
+  // instance's signed call names another instance, which the answer's
+  // x-0g-instance names (kv-remote-access-design.md §4.4).
   REFUSAL_REASON_AUTHORIZATION_MISMATCH = 19;
   // AuthorizeHotDownload: no live hot node is left once those avoided and
   // those at capacity are skipped (hot-storage-design.md §6). Retried: nodes
-  // free streams, and a node that died returns or is replaced, with no one
-  // acting on the request.
+  // finish downloads, and a node that died returns or is replaced, with no
+  // one acting on the request.
   REFUSAL_REASON_NO_HOT_NODE = 20;
   // A refusal on account grounds: the signing key, its account, or the
   // verdict that applies (storage-accounts-design.md §6, §10.2). The
   // Refusal names why in account_reason and carries console_url.
   REFUSAL_REASON_ACCOUNT = 21;
+  // A read grant that does not decode, recover or name the content, or
+  // whose times break the layout's bounds (private-reads-design.md §6.2).
+  REFUSAL_REASON_READ_GRANT_INVALID = 22;
+  // A read grant past its expires_at on the layout's clock (§6.2).
+  REFUSAL_REASON_READ_GRANT_EXPIRED = 23;
+  // The file's owner cannot pay for a reader from outside its account now;
+  // no account detail is shown (§7.4).
+  REFUSAL_REASON_OWNER_CANNOT_PAY = 24;
+  // The file's owner has too many outside downloads being admitted, or one
+  // could not be admitted just now (§7.3). Retried: admissions finish with
+  // no one acting.
+  REFUSAL_REASON_HOT_BUSY = 25;
+  // A key's KVSync and GetReadTickets calls under the KV rule past [read]
+  // kv_calls_per_sec (private-reads-design.md §11.2). Retried: the key's
+  // rate refills with no one acting.
+  REFUSAL_REASON_KV_READ_RATE = 26;
 }
 
 // Refusal is the detail every refusal for a reason carries in its status
@@ -294,7 +377,8 @@ message Refusal {
   // key_revoked (revoked or expired), key_not_storage or account_inactive
   // for a signing key the layout does not take; account_unavailable (the
   // account service out of reach) or lookup_rate (a client's key lookups
-  // past their rate, every cache miss counted); at admission
+  // past their rate, every cache miss counted, or a LookupKey's misses past
+  // the asking key's or its account's rate); at admission
   // (storage-accounts-design.md §10), email_required (no owner or billing
   // manager holds an email login), runway (the payer's balance does not
   // cover its storage, the growth included), no_price (no price in effect),
@@ -313,6 +397,12 @@ message Refusal {
   // an email: the layout's [account] console_url, set on every account
   // refusal.
   string console_url = 5;
+  // changed_at is set on a SetFileVisibility refused
+  // AUTHORIZATION_MISMATCH (private-reads-design.md §5.3): max(the
+  // visibility row's changed_at, the file's submitted_at − 1), in Unix
+  // seconds, so one statement signed again at max(now, changed_at + 1)
+  // passes. 0 on every other refusal.
+  int64 changed_at = 6;
 }
 
 // FileStatus describes the availability of a submitted file.
@@ -368,13 +458,38 @@ message SubmitUploadRequest {
 // RelayAuthorization is a user's signed statement, carried by a listed
 // relayer (relayer-design.md §3). The RPC says which statement it is:
 // DeleteFile's is a Delete, AuthorizeHotDownload's a HotDownload
-// (hot-storage-design.md §3.1), GetStanding's a Standing and ListFiles's a
-// List (storage-accounts-design.md §6), every other one an Upload.
+// (hot-storage-design.md §3.1), which may be absent: an anonymous reader's
+// (private-reads-design.md §13.1), GetStanding's a Standing and ListFiles's a
+// List (storage-accounts-design.md §6), SetFileVisibility's a Publish,
+// PublishObject or Unpublish (private-reads-design.md §5.2), EndReadGrants's
+// an EndReadGrants (§6.4), every other one an Upload. A read grant never
+// travels as one (§6.1).
 message RelayAuthorization {
   bytes data_hash = 1;  // 32 bytes; empty for Standing and List
   uint64 file_size = 2; // Upload statements; 0 for every other kind
   uint64 signed_at = 3; // unix seconds
   bytes signature = 4;  // 65 bytes, R ‖ S ‖ V, V in {0, 1}
+}
+
+// ReadGrant is a Read or ReadObject statement (private-reads-design.md §6):
+// whoever presents it may download data_hash (for an object, its list and
+// pieces) until expires_at, on its signer's account's rights and bill.
+message ReadGrant {
+  bytes  data_hash  = 1;  // 32 bytes: the file's, or the object id
+  uint64 signed_at  = 2;  // unix seconds
+  uint64 expires_at = 3;  // unix seconds
+  bytes  signature  = 4;  // 65 bytes, R ‖ S ‖ V, V in {0, 1}
+  bool   object     = 5;  // a ReadObject statement
+}
+
+// ReadTicket lets the reader the token names, a hot node or a KV instance,
+// read [start_pos, start_pos + count) on a storage node until expires_at;
+// the fields repeat the token's so a reader need not parse it.
+message ReadTicket {
+  uint64 start_pos  = 1;
+  uint64 count      = 2;
+  bytes  token      = 3;  // 134 bytes
+  uint64 expires_at = 4;  // unix seconds
 }
 
 // KVRecordSpec marks an upload as a KV record (transactional-kv-design.md
@@ -457,6 +572,11 @@ message GetFileResponse {
   // start_pos is the first position of the file's reservation, for a pending
   // file and an available one alike.
   uint64 start_pos = 7;
+  // submitted_at is unix seconds, the layout's clock: when the upload began.
+  int64 submitted_at = 8;
+  // available_at is unix seconds, the layout's clock: when the layout found
+  // every copy stored; 0 while the file is pending.
+  int64 available_at = 9;
 }
 
 // GetFileByHashRequest names the content to find by its data hash.
@@ -469,6 +589,11 @@ message GetFileByHashRequest {
 message FileCopy {
   uint64 file_id = 1;
   repeated uint64 positions = 2;
+  // tickets are read tickets for the copy's ranges, naming the caller, set
+  // for a hot node caller only (private-reads-design.md §10.3): at most
+  // MaxTicketsPerCopy (32), the reservation first, then the runs in position
+  // order. A copy with more ranges is read further through GetReadTickets.
+  repeated ReadTicket tickets = 3;
 }
 
 // GetFileByHashResponse describes the content once and lists copies to read
@@ -501,6 +626,12 @@ message ListedFile {
   int64 file_size = 3;
   // available_at is unix seconds, when the layout found every copy stored.
   int64 available_at = 4;
+  // public is whether anyone may download the file, billed to its account
+  // (private-reads-design.md §5.1).
+  bool public = 5;
+  // object is whether the publish also opens the pieces of the object list
+  // the file is (private-reads-design.md §6.3); set only with public.
+  bool object = 6;
 }
 
 // ListFilesResponse is one page, newest first. next_before_file_id is the
@@ -721,37 +852,57 @@ message HoldReplacementResponse {
 }
 
 // AuthorizeHotDownloadRequest asks for a ticket to a paid download of
-// data_hash (hot-storage-design.md §3.2), billed to the signer of
-// authorization, the HotDownload statement a relayer carries; the layout
-// refuses a direct call.
+// data_hash (hot-storage-design.md §3.2) for the reader the call is made
+// for: the signer of authorization, or with none an anonymous reader. Only a
+// listed relayer may ask (private-reads-design.md §13.1); the layout refuses
+// a direct call.
 message AuthorizeHotDownloadRequest {
   bytes data_hash = 1;                    // 32 bytes
-  RelayAuthorization authorization = 2;   // a HotDownload statement; file_size 0
+  // authorization is the reader's HotDownload statement, file_size 0; none:
+  // an anonymous reader (private-reads-design.md §13.1).
+  RelayAuthorization authorization = 2;
   // avoid_provider_ids are hot nodes the client failed on (§3.5), skipped
-  // in the ranking as nodes at capacity are.
+  // in the ranking as nodes at capacity are; ignored for an outside reader,
+  // whose ticket another account pays for (private-reads-design.md §8.1).
   repeated uint64 avoid_provider_ids = 3;
+  // grant is a Read or ReadObject grant the reader presents
+  // (private-reads-design.md §6): it grants its signer's account's file of
+  // data_hash while the signer holds read and publish, the file was
+  // submitted by signed_at plus the signature window, and its links were
+  // not ended since (§6.2).
+  ReadGrant grant = 4;
+  // object_list is an object's list file, carried to read one of its pieces
+  // under a ReadObject grant or an object publish (private-reads-design.md
+  // §6.3).
+  bytes object_list = 5;
+  // owner_account_id narrows the public and object-publish candidates to
+  // that account's: a public link's ?owner= (private-reads-design.md §4.3).
+  string owner_account_id = 6;
 }
 
-// AuthorizeHotDownloadResponse is the ticket the layout recorded, for the
-// relayer to sign (§4.1), and where to use it.
+// AuthorizeHotDownloadResponse is the ticket the layout recorded and signed
+// (private-reads-design.md §4.5, §9.1), and where to use it. The bill line's
+// account, principal and key stay in the ticket's row; no reader needs them.
 message AuthorizeHotDownloadResponse {
+  reserved 8, 9, 10;
+  reserved "account_id", "principal_id", "key_id";
   uint64 provider_id = 2;
   string url = 3;          // the node's base URL, https://host[:port]
   uint64 file_size = 4;
   uint64 chunk_size = 5;
   uint64 expires_at = 6;   // unix seconds
   bytes ticket_id = 7;     // the ticket's EIP-712 digest, hotticket.ID
-  // account_id, principal_id and key_id are the account service's ids of
-  // the account the download bills, the signer's principal and its key
-  // (storage-accounts-design.md §13).
-  string account_id = 8;
-  string principal_id = 9;
-  string key_id = 10;
   // max_bytes is the ticket's byte cap: file_size × [hot] ticket_reads.
   uint64 max_bytes = 11;
   // nonce is the ticket's nonce, drawn by the layout: each authorization a
   // ticket of its own.
   uint64 nonce = 12;
+  // reader is the 32 bytes the ticket admits, by which a hot node caps its
+  // downloads (private-reads-design.md §9.1).
+  bytes reader = 13;
+  // signature is the layout identity key's over ticket_id, 65 bytes,
+  // R ‖ S ‖ V, V in {0, 1} (private-reads-design.md §9.1).
+  bytes signature = 14;
 }
 
 // GetStandingRequest names whose standing is asked.
@@ -824,10 +975,11 @@ message HotTicketUsage {
 // ticket.
 message ReportHotUsageRequest {
   string url = 1;                // the node's base URL, https://host[:port]
-  uint32 max_streams = 2;
-  uint32 streams = 3;            // concurrent streams now
+  uint32 max_downloads = 2;
+  uint32 downloads = 3;          // downloads being served now
   uint64 free_disk_bytes = 4;
   repeated HotTicketUsage usage = 5;
+  uint64 now = 6;                // the node's clock, unix seconds (private-reads-design.md §9.4)
 }
 
 // ReportHotUsageResponse answers a report: the data hashes deleted, or
@@ -848,8 +1000,77 @@ message FilesAvailableRequest {
   repeated bytes data_hashes = 1;   // 32 bytes each
 }
 
-// FilesAvailableResponse answers whether any available file has each hash:
-// what GetFileByHash tells anyone, batched (§7.4).
+// FilesAvailableResponse answers whether any available file has each hash,
+// to a [hot] node alone (§7.4).
 message FilesAvailableResponse {
   repeated bool available = 1;   // one per hash, in order
+}
+
+// GetReadTicketsRequest names a file's copy and the position to ticket from
+// (private-reads-design.md §10.3, §13.1): a copy of content a hot node
+// serves, or a KV record.
+message GetReadTicketsRequest {
+  uint64 file_id = 1;   // the copy
+  bytes data_hash = 2;  // 32 bytes: the copy's content; rule 5 grants a hot node by it (§9.2), and a KV instance sends its record's (§11.3)
+  uint64 position = 3;  // the answer starts with the range holding it
+}
+
+// GetReadTicketsResponse holds at most MaxTicketsPerCopy (32) read tickets
+// naming the caller: the range holding position first, then the next in
+// position order.
+message GetReadTicketsResponse {
+  repeated ReadTicket tickets = 1;
+}
+
+// VerifyFileRequest names a file and the provider whose chunks of it the
+// layout reads (private-reads-design.md §10.8).
+message VerifyFileRequest {
+  uint64 file_id = 1;
+  uint64 provider_id = 2;  // a provider in the current layout; InvalidArgument otherwise
+}
+
+// VerifyFileResponse is how many of the file's chunks the provider holds were
+// checked against the file's leaves, 0 when it holds none, and the indexes of
+// those that failed: at most 32.
+message VerifyFileResponse {
+  uint64 chunks = 1;
+  repeated uint64 bad = 2;
+}
+
+// SetFileVisibilityRequest makes user's account's live file with data_hash
+// public, an object's publish, or private again (private-reads-design.md
+// §5.2).
+message SetFileVisibilityRequest {
+  string user = 1;      // the signing key's address
+  bytes data_hash = 2;  // 32 bytes
+  bool public = 3;
+  bool object = 4;      // only with public: the pieces of the object list the file is open too (§6.3)
+  // authorization is user's Publish, PublishObject or Unpublish statement,
+  // from a relayer only (§5.3).
+  RelayAuthorization authorization = 5;
+}
+
+// SetFileVisibilityResponse is the file's visibility after the call, and the
+// account a public link bills (§8.2).
+message SetFileVisibilityResponse {
+  uint64 file_id = 1;
+  bool public = 2;
+  bool object = 3;
+  string account_id = 4;
+}
+
+// EndReadGrantsRequest ends every read grant signed so far for user's
+// account's live file with data_hash (private-reads-design.md §6.4).
+message EndReadGrantsRequest {
+  string user = 1;      // the signing key's address
+  bytes data_hash = 2;  // 32 bytes
+  // authorization is user's EndReadGrants statement, from a relayer only.
+  RelayAuthorization authorization = 3;
+}
+
+// EndReadGrantsResponse is the file's grant cutoff after the call: a grant
+// signed at or before it grants nothing for the file.
+message EndReadGrantsResponse {
+  uint64 file_id = 1;
+  int64 grants_cutoff = 2;  // unix seconds
 }

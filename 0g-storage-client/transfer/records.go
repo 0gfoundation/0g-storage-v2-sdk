@@ -15,5 +15,6 @@ import (
 // Stage 4's adversarial committer and orphan scenarios use it; the instance
 // is Rust and has its own client.
 func (c *Client) UploadRecord(ctx context.Context, user string, r io.ReadSeeker, size int64, kv *layoutv1.KVRecordSpec) (uint64, Manifest, error) {
-	return c.upload(ctx, user, r, size, kv, nil)
+	fileID, m, _, err := c.upload(ctx, user, r, size, kv, nil)
+	return fileID, m, err
 }

@@ -52,3 +52,62 @@ func TestHelpShowsBalanceOnTheAccountModel(t *testing.T) {
 		}
 	}
 }
+
+// download's help names one way to download, through a relayer, the key
+// optional, and no flag of the paths it no longer has.
+func TestHelpNamesOneDownload(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	run([]string{"-h"}, strings.NewReader(""), &stdout, &stderr)
+	help := stderr.String()
+	if !strings.Contains(help, "client download    (-hash <hex> | -object <id>) [-user-key <path>] [-grant <grant>] [-owner <account id>] [-relayer <url>] -out <path>\n") {
+		t.Errorf("client -h lacks download's one usage line:\n%s", help)
+	}
+	for _, gone := range []string{"-hot", "-unreachable-cooldown", "-manifest <path> |", "Reads (download)", "Data path (upload, download)"} {
+		if strings.Contains(help, gone) {
+			t.Errorf("client -h still names %q:\n%s", gone, help)
+		}
+	}
+}
+
+// share is a verb: client share runs it, and the help names its usage line
+// and that it goes through a relayer.
+func TestHelpNamesShare(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	run([]string{"-h"}, strings.NewReader(""), &stdout, &stderr)
+	help := stderr.String()
+	for _, want := range []string{
+		"client share       -hash <hex> [-object] [-expires <duration>] -user-key <path> [-relayer <url>]\n",
+		"Relayer (upload, download, delete, list, balance, share, publish, unpublish, end-links):\n",
+	} {
+		if !strings.Contains(help, want) {
+			t.Errorf("client -h lacks %q:\n%s", want, help)
+		}
+	}
+	stderr.Reset()
+	if code := run([]string{"share"}, strings.NewReader(""), &stdout, &stderr); code != 2 || !strings.Contains(stderr.String(), "usage: client share") {
+		t.Fatalf("client share: exit %d, stderr %q; want share's usage error", code, stderr.String())
+	}
+}
+
+// publish, unpublish and end-links are verbs: client <verb> runs each, and
+// the help names their usage lines.
+func TestHelpNamesTheVisibilityVerbs(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	run([]string{"-h"}, strings.NewReader(""), &stdout, &stderr)
+	help := stderr.String()
+	for _, want := range []string{
+		"client publish     -hash <hex> [-object] -user-key <path> [-relayer <url>]\n",
+		"client unpublish   -hash <hex> -user-key <path> [-relayer <url>]\n",
+		"client end-links   -hash <hex> -user-key <path> [-relayer <url>]\n",
+	} {
+		if !strings.Contains(help, want) {
+			t.Errorf("client -h lacks %q:\n%s", want, help)
+		}
+	}
+	for _, verb := range []string{"publish", "unpublish", "end-links"} {
+		stderr.Reset()
+		if code := run([]string{verb}, strings.NewReader(""), &stdout, &stderr); code != 2 || !strings.Contains(stderr.String(), "usage: client "+verb) {
+			t.Errorf("client %s: exit %d, stderr %q; want its usage error", verb, code, stderr.String())
+		}
+	}
+}

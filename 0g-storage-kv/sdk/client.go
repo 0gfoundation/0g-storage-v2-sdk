@@ -14,16 +14,27 @@ import (
 
 	"github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-common/kvkeys"
 	kvinstancev1 "github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-common/proto/gen/kvinstancev1"
+	"github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-kv/sdk/internal/callsign"
 )
 
 // Client talks to one instance.
 type Client struct {
-	c kvinstancev1.InstanceClient
+	conn   grpc.ClientConnInterface
+	c      kvinstancev1.InstanceClient
+	signer *callsign.Signer // nil: an open instance's client, which signs nothing
+	close  func() error     // Dial's connection; nil for New's
 }
 
-// New is a client of the instance at conn.
-func New(conn grpc.ClientConnInterface) *Client {
-	return &Client{c: kvinstancev1.NewInstanceClient(conn)}
+func newClient(conn grpc.ClientConnInterface, signer *callsign.Signer, close func() error) *Client {
+	return &Client{conn: conn, c: kvinstancev1.NewInstanceClient(conn), signer: signer, close: close}
+}
+
+// Close closes the connection Dial made; on New's client it closes nothing.
+func (c *Client) Close() error {
+	if c.close == nil {
+		return nil
+	}
+	return c.close()
 }
 
 // StreamID is the id of creator's stream name: keccak256(creator ‖ name)[:16].
@@ -89,11 +100,18 @@ func (c *Client) GetTo(ctx context.Context, stream [16]byte, key []byte, w io.Wr
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	st, err := c.c.Get(ctx, &kvinstancev1.GetRequest{Stream: stream[:], Key: key, At: o.at, Fresh: o.fresh})
-	if err != nil {
-		return Meta{}, err
-	}
-	first, err := st.Recv()
+	// The first part comes within the signed attempt: a refusal ends the
+	// stream before it, and an expiry is signed again.
+	req := &kvinstancev1.GetRequest{Stream: stream[:], Key: key, At: o.at, Fresh: o.fresh}
+	var st kvinstancev1.Instance_GetClient
+	var first *kvinstancev1.GetPart
+	err := c.signed(ctx, kvinstancev1.Instance_Get_FullMethodName, req, func(ctx context.Context, opts ...grpc.CallOption) (err error) {
+		if st, err = c.c.Get(ctx, req, opts...); err != nil {
+			return err
+		}
+		first, err = st.Recv()
+		return err
+	})
 	if err != nil {
 		return Meta{}, err
 	}

@@ -13,7 +13,7 @@ import (
 // error: it makes p hold a live connection to node.
 func readFrom(t *testing.T, p *fileOp, node layout.NodeRef) {
 	t.Helper()
-	if _, _, err := readOneReplica(context.Background(), p, 1, node, 0, 0); err != nil {
+	if _, _, err := readOneReplica(context.Background(), p, 1, node, 0, 0, nil); err != nil {
 		t.Fatalf("read from %s: %v", node.Endpoint, err)
 	}
 }

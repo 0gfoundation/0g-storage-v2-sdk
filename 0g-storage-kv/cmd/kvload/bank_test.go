@@ -42,7 +42,7 @@ type bankSummary struct {
 // report lines.
 func bankRun(t *testing.T, i *kvexample.Instance, id string, args ...string) (int, bankSummary, string) {
 	t.Helper()
-	args = append([]string{"bank", "-instances", i.Addr() + "," + i.Addr(), "-stream", id}, args...)
+	args = append([]string{"bank", "-insecure", "-instances", i.Addr() + "," + i.Addr(), "-stream", id}, args...)
 	code, out, log := kvload(t, args...)
 	var s bankSummary
 	if err := json.Unmarshal([]byte(out), &s); err != nil {
