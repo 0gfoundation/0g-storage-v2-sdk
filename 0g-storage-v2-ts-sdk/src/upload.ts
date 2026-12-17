@@ -5,16 +5,21 @@ import {
 import type { Env } from "./env.js";
 import { FileStatus, type ProbeFailure as WireProbeFailure } from "./gen/layout/v1/layout_pb.js";
 import { EntryState } from "./gen/storage/v1/storage_pb.js";
-import { MAX_CHUNKS_PER_FILE } from "./layout.js";
+import { MAX_CHUNKS_PER_FILE, type NodeRef } from "./layout.js";
 import { retryControlPlane, sleep } from "./retry.js";
 import type { Source } from "./source.js";
 import { rpcDeadlineMs } from "./tuning.js";
 import { Grants, NotCommitted, chainWrite } from "./write.js";
 
+// UploadResult is a stored upload: public and, through a relayer, the
+// file's public link (private-reads-design.md §8.2) once a public upload
+// published it.
 export interface UploadResult {
   fileId: bigint;
   dataHash: string;
   dedup: boolean;
+  public?: true;
+  url?: string;
 }
 
 // UploadProgress is reported after each chunk is stored: the file's id (known
@@ -28,6 +33,9 @@ export interface UploadProgress {
 export interface UploadOptions {
   onProgress?: (p: UploadProgress) => void;
   signal?: AbortSignal;
+  // public publishes the file once it is stored, or found stored already
+  // (StorageClient.setPublic).
+  public?: boolean;
 }
 
 // uploadFile uploads src for user: hash it, SubmitUpload, write each chunk
@@ -65,7 +73,7 @@ export async function uploadFile(env: Env, user: string, src: Source, opts: Uplo
   grants.add(resp.startPos, BigInt(n), resp.writeCapability);
   let stored: boolean[] | undefined;
   try {
-    stored = await storedChunks(env, fileId, resp.startPos, n, chunkSize, signal);
+    stored = await storedChunks(env, grants, fileId, resp.startPos, n, chunkSize, signal);
   } catch (e) {
     signal?.throwIfAborted();
     process.emitWarning(`upload of file ${fileId}: rewriting all ${n} chunks: could not learn which are stored: ${(e as Error).message}`);
@@ -120,8 +128,10 @@ export function checkHashed(dataHash: Uint8Array, want: Uint8Array | undefined):
 // uploadChunk commits chunk i, first at initial. A chunk not committed
 // leaves its position to the layout and is written at a fresh one from
 // NextTokens, up to reTokenAttempts positions in all, after a backoff when a
-// replica could not be reached and at once when it refused. All share the
-// chunk's one retry window. Re-tokens are taken in turn: a chunk that
+// replica could not be reached and at once when it refused. The first
+// attempt but the last whose chain holds a replica in the write cooldown
+// skips its write and re-tokens at once. All share the chunk's one retry
+// window. Re-tokens are taken in turn: a chunk that
 // re-tokens holds its upload's turn until it commits or gives up, so its
 // fresh positions are consecutive, as with one chunk in flight, and walk the
 // stripes; a node full or down costs it that stripe, not every attempt,
@@ -133,14 +143,24 @@ async function uploadChunk(env: Env, grants: Grants, turn: Turn, fileId: bigint,
   let pos = initial;
   let last: NotCommitted | undefined;
   let release: (() => void) | undefined;
+  let skipped = false;
   try {
     for (let attempt = 1; attempt <= t.reTokenAttempts; attempt++) {
-      try {
-        await chainWrite(env, grants, pos, chunk, until, signal);
-        return pos;
-      } catch (e) {
-        if (!(e instanceof NotCommitted)) throw e;
-        last = e;
+      // A chunk gave up on a replica of this chain lately: re-token at once
+      // rather than wait it out, once, and not on the last attempt; the
+      // later attempts write as ever.
+      const cooling = !skipped && attempt < t.reTokenAttempts ? await coolingChain(env, pos, signal) : undefined;
+      if (cooling) {
+        skipped = true;
+        last = new NotCommitted(pos, cooling.endpoint, writeCooldown);
+      } else {
+        try {
+          await chainWrite(env, grants, pos, chunk, until, signal);
+          return pos;
+        } catch (e) {
+          if (!(e instanceof NotCommitted)) throw e;
+          last = e;
+        }
       }
       signal?.throwIfAborted();
       if (attempt === t.reTokenAttempts) break;
@@ -159,6 +179,23 @@ async function uploadChunk(env: Env, grants: Grants, turn: Turn, fileId: bigint,
     release?.();
   }
   throw new StorageError(`chunk ${i}: not committed after ${t.reTokenAttempts} attempts (last position ${pos}): ${last!.message}`, { cause: last });
+}
+
+// writeCooldown is why a chunk did not write a position whose chain holds a
+// replica in the write cooldown, re-tokening at once instead. No retry lifts
+// it, so the re-token has no pause before it.
+const writeCooldown = new StorageError("a chunk gave up on this replica within the cooldown");
+
+// coolingChain is the replica of pos's chain in the write cooldown, if any.
+// A position that cannot be resolved has none: its write meets the error.
+async function coolingChain(env: Env, pos: bigint, signal?: AbortSignal): Promise<NodeRef | undefined> {
+  let replicas: NodeRef[];
+  try {
+    ({ replicas } = await env.placement.resolve(pos, signal));
+  } catch {
+    return undefined;
+  }
+  return env.writeCooldown.cooled(replicas);
 }
 
 // Turn is held by one chunk of an upload at a time, in the order they ask:
@@ -196,15 +233,16 @@ function abortable(p: Promise<void>, signal?: AbortSignal): Promise<void> {
 
 // storedChunks tells a resumed upload which of its n chunks, reserved from
 // start, are stored already. A reservation whose first position is EMPTY on
-// its head is fresh: nothing is. Otherwise CompleteUpload over the whole
-// reservation names the positions not yet on every replica; the rest are.
-async function storedChunks(env: Env, fileId: bigint, start: bigint, n: number, chunkSize: bigint, signal?: AbortSignal): Promise<boolean[] | undefined> {
+// its head, read with the reservation's capability, is fresh: nothing is.
+// Otherwise CompleteUpload over the whole reservation names the positions not
+// yet on every replica; the rest are.
+async function storedChunks(env: Env, grants: Grants, fileId: bigint, start: bigint, n: number, chunkSize: bigint, signal?: AbortSignal): Promise<boolean[] | undefined> {
   if (n === 0) return undefined;
   const t = env.tuning;
   const { epoch, replicas } = await env.placement.resolve(start, signal);
   const head = replicas[0];
   if (!head) throw new StorageError(`position ${start}: no replicas`);
-  const read = () => env.transport.read(head, { epoch, position: start }, Date.now() + rpcDeadlineMs(t, Number(chunkSize)), signal);
+  const read = () => env.transport.read(head, { epoch, position: start, ticket: grants.for(start) }, Date.now() + rpcDeadlineMs(t, Number(chunkSize)), signal);
   let first;
   for (let retries = 0; ; retries++) {
     try {

@@ -33,7 +33,7 @@ func TestClient_DialsAPrivateEndpointInPlaceOfTheLayouts(t *testing.T) {
 	c := newTestClient(t, conn, opts)
 
 	m := clientUpload(t, c, mkData(4*64))
-	for _, pos := range m.Positions {
+	for _, pos := range m.positions {
 		if _, ok := s0[0].stored(pos); pos%2 == 0 && !ok {
 			t.Errorf("stripe 0's pos %d is not on its head, dialed at its private endpoint", pos)
 		}
@@ -59,8 +59,8 @@ func TestClient_KeepsItsOwnPrivateEndpoints(t *testing.T) {
 	endpoints[1] = "127.0.0.1:1"
 
 	m := clientUpload(t, c, mkData(4*64))
-	if want := []uint64{0, 1, 2, 3}; !reflect.DeepEqual(m.Positions, want) {
-		t.Errorf("positions = %v, want %v: stripe 0's head dialed where NewClient was told", m.Positions, want)
+	if want := []uint64{0, 1, 2, 3}; !reflect.DeepEqual(m.positions, want) {
+		t.Errorf("positions = %v, want %v: stripe 0's head dialed where NewClient was told", m.positions, want)
 	}
 	if got := s0[0].dials.Load(); got != 1 {
 		t.Errorf("the head was dialed %d times, want once", got)

@@ -51,8 +51,9 @@ const ClientIPMetadata = "zg-client-ip"
 // address's /64, which one host can hold whole, taking fresh addresses from
 // it at will to spread its count over; any other string as it is (an IPv4
 // address, an IPv4-mapped IPv6 one, a string that is no address). The
-// relayer's daily free allowance (hot-storage-design.md §10) and the
-// layout's lookups per client (storage-accounts-design.md §6) count by it.
+// relayer's per-address request and begin rates (private-reads-design.md
+// §14) and the layout's lookups per client (storage-accounts-design.md §6)
+// count by it.
 func ClientKey(ip string) string {
 	a, err := netip.ParseAddr(ip)
 	if err != nil || !a.Is6() || a.Is4In6() {

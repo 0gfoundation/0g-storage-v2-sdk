@@ -5,7 +5,8 @@
 // checks each chunk against its leaf, probes a completion with the moved
 // map it is given, and records every call. Hooks plan a part's answer and a
 // completion's. Hot nodes, each its own server, serve stored files on the
-// tickets the fake hands out, as the relayer's downloads serve them.
+// tickets the fake hands out; the fake itself serves no file, as the
+// relayer serves none.
 package relayfake
 
 import (
@@ -65,6 +66,9 @@ type Refusal struct {
 	AccountReason string
 	ResetsAt      int64
 	ConsoleURL    string
+	// ChangedAt is an AUTHORIZATION_MISMATCH's changedAt, unix seconds; 0
+	// sends none.
+	ChangedAt int64
 }
 
 // PartPlan is how the fake answers a part: it stores the part's first Store
@@ -79,15 +83,15 @@ type PartPlan struct {
 	HangUp bool
 }
 
-// DownloadPlan is how the fake answers a download: it sends the file's
-// bytes before CutAt, an offset, then cuts the connection, as a relayer
-// whose read fails mid-stream does, or with Stall sends nothing more until
+// DownloadPlan is how a hot node answers a download: it sends the file's
+// bytes before CutAt, an offset, then cuts the connection, as a node whose
+// read fails mid-stream does, or with Stall sends nothing more until
 // its client goes (a Stall at or before the first byte asked sends the
 // headers alone); it names ETag in place of the content's, and with
 // IgnoreIfMatch serves whatever If-Match names. Extra follows the file's
 // bytes, counted in their Content-Length, or sent chunked, without one.
 // Overstate adds to the Content-Length bytes the fake never sends. Flip
-// flips the first byte the answer sends, as a faulty relayer might.
+// flips the first byte the answer sends, as a faulty node might.
 // CutLast cuts the connection after the last byte, before a chunked
 // answer's end. Refuse answers a refusal in place of the bytes, HangUp
 // hangs up with no answer, as a dead hot node does, and Mute answers
@@ -107,18 +111,57 @@ type DownloadPlan struct {
 	Flip          bool
 }
 
-// Asked is what a download asked for: its Range and If-Match, of the
-// relayer (Provider 0) or of the hot node of a provider id.
+// Asked is what a download asked for: its Range and If-Match, of the hot
+// node of a provider id.
 type Asked struct {
 	Provider       uint64
 	Range, IfMatch string
 }
 
-// TicketAsk is what a hot ticket request asked for: the user who signed it,
-// and the providers whose hot nodes it avoids.
+// TicketAsk is what a hot ticket request carried: its signer (zero when
+// Anonymous, sent with neither signature header), the providers whose hot
+// nodes it avoids, its body's grant, owner and object list, and when the
+// fake received it.
 type TicketAsk struct {
-	User  common.Address
-	Avoid []uint64
+	User       common.Address
+	Anonymous  bool
+	Avoid      []uint64
+	Grant      string
+	Owner      string
+	ObjectList []byte
+	At         time.Time
+}
+
+// FileVisibility is one upload's visibility row as the fake keeps it:
+// whether it is public, and as an object; when it last changed and its
+// grant cutoff, unix seconds, 0 for never and none.
+type FileVisibility struct {
+	Public, Object bool
+	ChangedAt      int64
+	GrantsCutoff   int64
+}
+
+// VisibilityAsk is one signed visibility request: its statement's kind,
+// signer, signedAt and hash.
+type VisibilityAsk struct {
+	Kind     relayauth.Kind
+	User     common.Address
+	SignedAt uint64
+	Hash     common.Hash
+}
+
+// VisibilityPlan answers a visibility request: with Applied the change is
+// made as the fake makes it, then Refuse answered, as a reply lost after
+// the layout applied it; without, Refuse is answered with nothing changed.
+type VisibilityPlan struct {
+	Refuse  *Refusal
+	Applied bool
+}
+
+// AccountID is the account id the fake gives user's account, which it does
+// not otherwise know: a UUID ending in the address's last 12 hex digits.
+func AccountID(user common.Address) string {
+	return "00000000-0000-4000-8000-" + hex.EncodeToString(user[14:])
 }
 
 // ListAsk is what a listing asked for: the user who signed it, and its
@@ -130,8 +173,8 @@ type ListAsk struct {
 
 // HotNode is a hot node the fake hands tickets for: its provider id and its
 // own server, which serves a stored file to a GET carrying one of its
-// tickets for that file, as the relayer's download serves it, OnHotGet
-// planning each answer; any other ticket is refused 401 TICKET_INVALID.
+// tickets for that file, OnHotGet planning each answer; any other ticket is
+// refused 401 TICKET_INVALID.
 type HotNode struct {
 	ProviderID uint64
 	srv        *httptest.Server
@@ -176,16 +219,26 @@ type Relayer struct {
 	OnWritten  func(w *relaywire.Written)
 	OnPart     func(u *Upload, from, n int) *PartPlan
 	OnComplete func(u *Upload) *Refusal
-	OnDownload func(u *Upload) *DownloadPlan
-	// OnTicket may refuse a hot ticket request for u, which avoids the hot
-	// nodes of avoid's providers; nil hands a ticket for the first hot node
-	// added that is not avoided, or refuses 503 NO_HOT_NODE when none is
-	// left.
-	OnTicket func(u *Upload, avoid []uint64) *Refusal
+	// OnTicket may refuse a hot ticket request for u, as ask carried it;
+	// nil hands a ticket. The fake keeps no read rule: it serves any stored
+	// file to anyone, signed or not, and tests refuse through OnTicket.
+	OnTicket func(u *Upload, ask TicketAsk) *Refusal
+	// OnPick names the provider a ticket is for, even one ask avoids, as the
+	// layout does for an outside reader; a provider no hot node is is 503
+	// NO_HOT_NODE. Nil, or 0, names the first hot node added that is not
+	// avoided, or refuses 503 NO_HOT_NODE when none is left.
+	OnPick func(u *Upload, ask TicketAsk, now time.Time) uint64
+	// OnRequest sees every request to the fake first, headers included.
+	OnRequest func(req *http.Request)
+	// OnVisibility may plan the answer to a visibility request of kind for
+	// u; nil, or a nil plan, answers as the relayer does (§5.3).
+	OnVisibility func(u *Upload, kind relayauth.Kind) *VisibilityPlan
+	// AccountOf names user's account in a visibility answer; nil is
+	// AccountID.
+	AccountOf func(user common.Address) string
 	// OnTicketed may change a ticket's answer before it is sent.
 	OnTicketed func(a *relaywire.HotTicket)
-	// OnHotGet plans a hot node's answer to a GET of u, as OnDownload plans
-	// the relayer's.
+	// OnHotGet plans a hot node's answer to a GET of u.
 	OnHotGet func(u *Upload, provider uint64) *DownloadPlan
 	// Standings are what GET /v1/standing answers, by the signer of its
 	// Standing statement; another signer serves, unlimited by a budget.
@@ -213,11 +266,13 @@ type Relayer struct {
 	tickets   map[string]ticket
 	ticketed  []TicketAsk
 	listed    []ListAsk
+	vis       map[uint64]*FileVisibility
+	visAsked  []VisibilityAsk
 }
 
 // New starts a fake relayer of 4-byte chunks, stopped when t ends.
 func New(t testing.TB) *Relayer {
-	r := &Relayer{ChunkSize: 4, MaxFileSize: 1 << 30, MaxPartBytes: 256 << 20, tickets: map[string]ticket{}}
+	r := &Relayer{ChunkSize: 4, MaxFileSize: 1 << 30, MaxPartBytes: 256 << 20, tickets: map[string]ticket{}, vis: map[uint64]*FileVisibility{}}
 	r.srv = httptest.NewServer(http.HandlerFunc(r.serve))
 	t.Cleanup(r.srv.Close)
 	return r
@@ -251,12 +306,37 @@ func (r *Relayer) ListAsks() []ListAsk {
 	return slices.Clone(r.listed)
 }
 
+// Visibility is the visibility row of file id: the zero row, private, when
+// it has none.
+func (r *Relayer) Visibility(id uint64) FileVisibility {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if v := r.vis[id]; v != nil {
+		return *v
+	}
+	return FileVisibility{}
+}
+
+// SetVisibility sets file id's visibility row, a test's starting state.
+func (r *Relayer) SetVisibility(id uint64, v FileVisibility) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.vis[id] = &v
+}
+
+// VisibilityAsks are the signed visibility requests, in order.
+func (r *Relayer) VisibilityAsks() []VisibilityAsk {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.visAsked)
+}
+
 // URL is the fake's base URL, http:// on loopback.
 func (r *Relayer) URL() string { return r.srv.URL }
 
 // Calls are the calls made so far: "info", "begin", "part <from>",
-// "complete", "file info", "download", "delete", "list", "ticket",
-// "standing", "prices".
+// "complete", "delete", "list", "ticket", "standing", "prices", "publish",
+// "unpublish", "end grants".
 func (r *Relayer) Calls() []string { r.mu.Lock(); defer r.mu.Unlock(); return slices.Clone(r.calls) }
 
 // Begins are what each begin asked for.
@@ -313,7 +393,7 @@ func (r *Relayer) answer(w http.ResponseWriter, status int, v any, header map[st
 // refuse answers f; a part that ended early carries what it wrote.
 func (r *Relayer) refuse(w http.ResponseWriter, f Refusal, wrote *relaywire.Written) {
 	body := relaywire.Error{Code: f.Code, Reason: f.Reason, Message: "refused: " + f.Reason + f.Code, Retry: f.Retry, Missing: f.Missing,
-		AccountReason: f.AccountReason, ResetsAt: f.ResetsAt, ConsoleURL: f.ConsoleURL}
+		AccountReason: f.AccountReason, ResetsAt: f.ResetsAt, ConsoleURL: f.ConsoleURL, ChangedAt: f.ChangedAt}
 	if wrote != nil {
 		body.Stored, body.Moved = wrote.Stored, wrote.Moved
 	}
@@ -325,8 +405,12 @@ func (r *Relayer) refuse(w http.ResponseWriter, f Refusal, wrote *relaywire.Writ
 }
 
 // signer recovers who signed the request's statement s, or refuses it as
-// stale and answers false.
+// stale and answers false. No X-0G-Signature is AUTHORIZATION_MISSING.
 func (r *Relayer) signer(w http.ResponseWriter, req *http.Request, s func(signedAt uint64) relayauth.Statement) (common.Address, bool) {
+	if req.Header.Get("X-0G-Signature") == "" {
+		r.refuse(w, Refusal{Status: 401, Code: "PermissionDenied", Reason: "AUTHORIZATION_MISSING"}, nil)
+		return common.Address{}, false
+	}
 	at, err := strconv.ParseUint(req.Header.Get("X-0G-Signed-At"), 10, 64)
 	sig, herr := hex.DecodeString(strings.TrimPrefix(req.Header.Get("X-0G-Signature"), "0x"))
 	if err != nil || herr != nil {
@@ -349,6 +433,9 @@ func (r *Relayer) serve(w http.ResponseWriter, req *http.Request) {
 	body, _ := io.ReadAll(req.Body)
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.OnRequest != nil {
+		r.OnRequest(req)
+	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/info", func(w http.ResponseWriter, _ *http.Request) {
 		r.calls = append(r.calls, "info")
@@ -358,12 +445,16 @@ func (r *Relayer) serve(w http.ResponseWriter, req *http.Request) {
 	mux.HandleFunc("POST /v1/uploads", func(w http.ResponseWriter, req *http.Request) { r.begin(w, req, body) })
 	mux.HandleFunc("PUT /v1/uploads/{fileId}/chunks/{from}", func(w http.ResponseWriter, req *http.Request) { r.part(w, req, body) })
 	mux.HandleFunc("POST /v1/uploads/{fileId}/complete", func(w http.ResponseWriter, req *http.Request) { r.complete(w, req, body) })
-	mux.HandleFunc("GET /v1/files/{hash}/info", r.fileInfo)
-	mux.HandleFunc("GET /v1/files/{hash}", r.download)
 	mux.HandleFunc("DELETE /v1/files/{hash}", r.remove)
 	mux.HandleFunc("GET /v1/files", r.list)
+	mux.HandleFunc("PUT /v1/files/{hash}/public", r.visibility)
+	mux.HandleFunc("DELETE /v1/files/{hash}/public", r.visibility)
+	mux.HandleFunc("DELETE /v1/files/{hash}/grants", r.endGrants)
 	mux.HandleFunc("POST /v1/hot/{hash}", func(w http.ResponseWriter, req *http.Request) { r.ticket(w, req, body) })
 	mux.HandleFunc("GET /v1/standing", r.standing)
+	// A route the relayer does not have is its JSON 404, as the free
+	// download and a file's info are.
+	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) { r.refuse(w, Refusal{Status: 404, Code: "NotFound"}, nil) })
 	mux.HandleFunc("GET /v1/prices", func(w http.ResponseWriter, _ *http.Request) {
 		r.calls = append(r.calls, "prices")
 		if f := r.PricesRefuse; f != nil {
@@ -607,36 +698,9 @@ func (r *Relayer) stored(hash string) *Upload {
 	return nil
 }
 
-func (r *Relayer) fileInfo(w http.ResponseWriter, req *http.Request) {
-	r.calls = append(r.calls, "file info")
-	u := r.stored(req.PathValue("hash"))
-	if u == nil {
-		r.refuse(w, Refusal{Status: 404, Code: "NotFound"}, nil)
-		return
-	}
-	r.answer(w, 200, relaywire.FileInfo{FileSize: u.Size, ChunkSize: r.ChunkSize, Chunks: len(u.Leaves),
-		FileIDs: []relaywire.Decimal{relaywire.Decimal(u.FileID)}}, nil)
-}
-
-// download serves a stored file, or one byte Range of it, against an
-// If-Match naming its ETag, as the relayer serves one.
-func (r *Relayer) download(w http.ResponseWriter, req *http.Request) {
-	r.calls = append(r.calls, "download")
-	r.asked = append(r.asked, Asked{Range: req.Header.Get("Range"), IfMatch: req.Header.Get("If-Match")})
-	u := r.stored(req.PathValue("hash"))
-	if u == nil {
-		r.refuse(w, Refusal{Status: 404, Code: "NotFound"}, nil)
-		return
-	}
-	var plan *DownloadPlan
-	if r.OnDownload != nil {
-		plan = r.OnDownload(u)
-	}
-	r.serveFile(w, req, u, plan)
-}
-
-// ticket answers POST /v1/hot/{hash} signed as a HotDownload with a ticket
-// for the first hot node not avoided, as the relayer answers one.
+// ticket answers POST /v1/hot/{hash}, signed as a HotDownload or, with
+// neither signature header, anonymous, with a ticket for the hot node OnPick
+// names, else the first not avoided, as the relayer answers one.
 func (r *Relayer) ticket(w http.ResponseWriter, req *http.Request, body []byte) {
 	r.calls = append(r.calls, "ticket")
 	hash := common.HexToHash(req.PathValue("hash"))
@@ -645,42 +709,50 @@ func (r *Relayer) ticket(w http.ResponseWriter, req *http.Request, body []byte) 
 		r.refuse(w, Refusal{Status: 400, Code: "InvalidArgument"}, nil)
 		return
 	}
-	user, ok := r.signer(w, req, func(at uint64) relayauth.Statement {
-		return relayauth.Statement{Kind: relayauth.HotDownload, DataHash: hash, SignedAt: at}
-	})
-	if !ok {
-		return
+	a := TicketAsk{Anonymous: true, Grant: b.Grant, Owner: b.Owner, ObjectList: b.ObjectList, At: r.now()}
+	if req.Header.Values("X-0G-Signature") != nil || req.Header.Values("X-0G-Signed-At") != nil {
+		user, ok := r.signer(w, req, func(at uint64) relayauth.Statement {
+			return relayauth.Statement{Kind: relayauth.HotDownload, DataHash: hash, SignedAt: at}
+		})
+		if !ok {
+			return
+		}
+		a.User, a.Anonymous = user, false
 	}
-	var avoid []uint64
 	for _, id := range b.Avoid {
-		avoid = append(avoid, uint64(id))
+		a.Avoid = append(a.Avoid, uint64(id))
 	}
-	r.ticketed = append(r.ticketed, TicketAsk{User: user, Avoid: avoid})
+	r.ticketed = append(r.ticketed, a)
 	u := r.stored(req.PathValue("hash"))
 	if u == nil {
 		r.refuse(w, Refusal{Status: 404, Code: "NotFound"}, nil)
 		return
 	}
 	if r.OnTicket != nil {
-		if f := r.OnTicket(u, avoid); f != nil {
+		if f := r.OnTicket(u, a); f != nil {
 			r.refuse(w, *f, nil)
 			return
 		}
 	}
-	i := slices.IndexFunc(r.hot, func(n *HotNode) bool { return !slices.Contains(avoid, n.ProviderID) })
+	i := slices.IndexFunc(r.hot, func(n *HotNode) bool { return !slices.Contains(a.Avoid, n.ProviderID) })
+	if r.OnPick != nil {
+		if p := r.OnPick(u, a, a.At); p != 0 {
+			i = slices.IndexFunc(r.hot, func(n *HotNode) bool { return n.ProviderID == p })
+		}
+	}
 	if i < 0 {
 		r.refuse(w, Refusal{Status: 503, Code: "Unavailable", Reason: "NO_HOT_NODE", Retry: true, RetryAfter: 1}, nil)
 		return
 	}
 	n := r.hot[i]
 	t := fmt.Sprintf("ticket-%d", len(r.tickets)+1)
-	r.tickets[t] = ticket{user: user, hash: hash, provider: n.ProviderID}
-	a := relaywire.HotTicket{URL: n.URL() + "/v1/files/" + req.PathValue("hash") + "?ticket=" + t, Ticket: t,
+	r.tickets[t] = ticket{user: a.User, hash: hash, provider: n.ProviderID}
+	ht := relaywire.HotTicket{URL: n.URL() + "/v1/files/" + req.PathValue("hash") + "?ticket=" + t, Ticket: t,
 		ProviderID: relaywire.Decimal(n.ProviderID), FileSize: u.Size, MaxBytes: 2 * u.Size, ChunkSize: r.ChunkSize, ExpiresAt: r.now().Add(time.Hour).Unix()}
 	if r.OnTicketed != nil {
-		r.OnTicketed(&a)
+		r.OnTicketed(&ht)
 	}
-	r.answer(w, 200, a, nil)
+	r.answer(w, 200, ht, nil)
 }
 
 // hotGet serves n's GET of a stored file on one of n's tickets for it.
@@ -769,7 +841,7 @@ func (r *Relayer) serveFile(w http.ResponseWriter, req *http.Request, u *Upload,
 			<-req.Context().Done()
 			return
 		}
-		panic(http.ErrAbortHandler) // the connection cut, as the relayer cuts one
+		panic(http.ErrAbortHandler) // the connection cut, as a node cuts one
 	}
 	_, _ = w.Write(append(data[from:end:end], plan.Extra...))
 	if plan.CutLast {
@@ -842,6 +914,120 @@ func (r *Relayer) remove(w http.ResponseWriter, req *http.Request) {
 	r.refuse(w, Refusal{Status: 404, Code: "NotFound"}, nil)
 }
 
+// visibility answers PUT /v1/files/{hash}/public, signed Publish or, with
+// ?object=true, PublishObject, and DELETE, signed Unpublish, for the
+// signer's own upload of the hash, ordered as the relayer orders them
+// (private-reads-design.md §5.3): a call asking for the current state
+// succeeds and writes nothing; a change applies only when signed after the
+// row's changedAt, and is AUTHORIZATION_MISMATCH carrying it otherwise.
+func (r *Relayer) visibility(w http.ResponseWriter, req *http.Request) {
+	kind, public, object := relayauth.Unpublish, false, false
+	if req.Method == http.MethodPut {
+		r.calls = append(r.calls, "publish")
+		switch req.URL.Query().Get("object") {
+		case "", "false":
+			kind, public = relayauth.Publish, true
+		case "true":
+			kind, public, object = relayauth.PublishObject, true, true
+		default:
+			r.refuse(w, Refusal{Status: 400, Code: "InvalidArgument"}, nil)
+			return
+		}
+	} else {
+		r.calls = append(r.calls, "unpublish")
+	}
+	u, at, ok := r.visibilityAsk(w, req, kind)
+	if !ok {
+		return
+	}
+	var plan VisibilityPlan
+	if r.OnVisibility != nil {
+		if p := r.OnVisibility(u, kind); p != nil {
+			plan = *p
+		}
+	}
+	if plan.Refuse != nil && !plan.Applied {
+		r.refuse(w, *plan.Refuse, nil)
+		return
+	}
+	v := r.row(u.FileID)
+	if v.Public != public || v.Object != object {
+		if int64(at) <= v.ChangedAt {
+			r.refuse(w, Refusal{Status: 401, Code: "PermissionDenied", Reason: "AUTHORIZATION_MISMATCH", ChangedAt: v.ChangedAt}, nil)
+			return
+		}
+		v.Public, v.Object, v.ChangedAt = public, object, int64(at)
+	}
+	if plan.Refuse != nil {
+		r.refuse(w, *plan.Refuse, nil)
+		return
+	}
+	account := AccountID(u.User)
+	if r.AccountOf != nil {
+		account = r.AccountOf(u.User)
+	}
+	r.answer(w, 200, relaywire.Visibility{FileID: relaywire.Decimal(u.FileID), Public: v.Public, Object: v.Object, AccountID: account}, nil)
+}
+
+// endGrants answers DELETE /v1/files/{hash}/grants, signed EndReadGrants,
+// for the signer's own upload of the hash: the cutoff moves to the
+// statement's signedAt capped at the fake's clock, never back (§6.4).
+func (r *Relayer) endGrants(w http.ResponseWriter, req *http.Request) {
+	r.calls = append(r.calls, "end grants")
+	u, at, ok := r.visibilityAsk(w, req, relayauth.EndReadGrants)
+	if !ok {
+		return
+	}
+	var plan VisibilityPlan
+	if r.OnVisibility != nil {
+		if p := r.OnVisibility(u, relayauth.EndReadGrants); p != nil {
+			plan = *p
+		}
+	}
+	if plan.Refuse != nil && !plan.Applied {
+		r.refuse(w, *plan.Refuse, nil)
+		return
+	}
+	v := r.row(u.FileID)
+	v.GrantsCutoff = max(v.GrantsCutoff, min(int64(at), r.now().Unix()))
+	if plan.Refuse != nil {
+		r.refuse(w, *plan.Refuse, nil)
+		return
+	}
+	r.answer(w, 200, relaywire.GrantsEnded{FileID: relaywire.Decimal(u.FileID), GrantsCutoff: v.GrantsCutoff}, nil)
+}
+
+// visibilityAsk recovers the signer of the request's kind statement,
+// records the ask, and finds the signer's live upload of the hash: false,
+// answered, when it is refused or there is none.
+func (r *Relayer) visibilityAsk(w http.ResponseWriter, req *http.Request, kind relayauth.Kind) (*Upload, uint64, bool) {
+	hash := common.HexToHash(req.PathValue("hash"))
+	var at uint64
+	user, ok := r.signer(w, req, func(signedAt uint64) relayauth.Statement {
+		at = signedAt
+		return relayauth.Statement{Kind: kind, DataHash: hash, SignedAt: signedAt}
+	})
+	if !ok {
+		return nil, 0, false
+	}
+	r.visAsked = append(r.visAsked, VisibilityAsk{Kind: kind, User: user, SignedAt: at, Hash: hash})
+	for _, u := range r.uploads {
+		if u.User == user && u.DataHash == hash && !u.Deleted {
+			return u, at, true
+		}
+	}
+	r.refuse(w, Refusal{Status: 404, Code: "NotFound"}, nil)
+	return nil, 0, false
+}
+
+// row is file id's visibility row, made private when it has none.
+func (r *Relayer) row(id uint64) *FileVisibility {
+	if r.vis[id] == nil {
+		r.vis[id] = &FileVisibility{}
+	}
+	return r.vis[id]
+}
+
 // list is GET /v1/files, signed with a List statement: the signer's
 // available files, newest first, a page at a time. The fake knows no
 // accounts, so a signer's files are those it uploaded.
@@ -868,8 +1054,12 @@ func (r *Relayer) list(w http.ResponseWriter, req *http.Request) {
 	page := mine[:min(limit, len(mine))]
 	a := relaywire.Listing{Files: []relaywire.ListedFile{}}
 	for _, u := range page {
+		var v FileVisibility
+		if p := r.vis[u.FileID]; p != nil {
+			v = *p
+		}
 		a.Files = append(a.Files, relaywire.ListedFile{FileID: relaywire.Decimal(u.FileID), DataHash: relaywire.Hash(u.DataHash),
-			FileSize: u.Size, AvailableAt: 1_790_000_000 + int64(u.FileID)})
+			FileSize: u.Size, AvailableAt: 1_790_000_000 + int64(u.FileID), Public: v.Public, Object: v.Object})
 	}
 	if len(mine) > limit {
 		a.Next = relaywire.Decimal(page[len(page)-1].FileID)

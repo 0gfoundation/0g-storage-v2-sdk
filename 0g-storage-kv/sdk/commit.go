@@ -4,13 +4,17 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"io"
 
+	"google.golang.org/grpc"
+
 	"github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-common/kvlimits"
 	kvinstancev1 "github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-common/proto/gen/kvinstancev1"
 	kvv1 "github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-common/proto/gen/kvv1"
+	"github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-kv/sdk/internal/callsign"
 )
 
 // Commit commits the transaction: its number, an *AbortError, or an
@@ -47,33 +51,78 @@ func (t *Txn) Resolve(ctx context.Context) (uint64, error) {
 
 type commitStream = kvinstancev1.Instance_CommitClient
 
-// send streams the header, the writes and their values, and end; answers
-// the uploaded event with an ack naming its record; and maps the reply. A
-// call that ends after uploaded — broken, or by an event it does not
-// expect — is an unknown outcome naming the record; one that ends before
-// it committed nothing. The stream is cancelled on every return, so one
-// ended early never holds the instance's handler and spool.
+// send makes the Commit: one attempt, and a second, signed again with a
+// fresh salt, after an AUTHORIZATION_EXPIRED that moved the signing clock,
+// while the transaction still holds its writes.
 func (t *Txn) send(ctx context.Context, resolving bool) (uint64, error) {
+	for again := false; ; again = true {
+		n, resend, err := t.attempt(ctx, resolving)
+		if !resend || again || !(resolving || t.holdsWrites()) {
+			return n, err
+		}
+	}
+}
+
+// holdsWrites says whether every write can be sent again: none reads its
+// value from a one-shot reader.
+func (t *Txn) holdsWrites() bool {
+	for _, w := range t.writes {
+		if w.r != nil {
+			return false
+		}
+	}
+	return true
+}
+
+// attempt streams the header, the writes and their values, and end;
+// answers the uploaded event with an ack naming its record; and maps the
+// reply. A call that ends after uploaded — broken, or by an event it does
+// not expect — is an unknown outcome naming the record; one that ends
+// before it committed nothing, and resend says whether the signer would
+// sign it again. The stream is cancelled on every return, so one ended
+// early never holds the instance's handler and spool.
+func (t *Txn) attempt(ctx context.Context, resolving bool) (n uint64, resend bool, err error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	st, err := t.c.c.Commit(ctx)
-	if err != nil {
-		return 0, err
+	h := &kvinstancev1.CommitHeader{Snapshot: t.snapshot, Salt: make([]byte, saltSize)}
+	if _, err := rand.Read(h.Salt); err != nil {
+		return 0, false, err
 	}
-	h := &kvinstancev1.CommitHeader{Snapshot: t.snapshot}
 	if resolving {
 		h.Record, h.Declaration = t.record, t.declaration
 	}
 	for _, rs := range t.reads {
 		h.Reads = append(h.Reads, &kvinstancev1.ReadSet{Stream: rs.stream[:], Keys: rs.keys, WholeStream: rs.whole})
 	}
-	if err := t.stream(st, h, resolving); err != nil {
+	first := &kvinstancev1.CommitPart{Part: &kvinstancev1.CommitPart_Header{Header: h}}
+	// The header is hashed and signed before the stream opens, since gRPC
+	// sends a stream's headers before its first message.
+	var a *callsign.Attempt
+	var opts []grpc.CallOption
+	if t.c.signer != nil {
+		if a, err = t.c.signer.Sign(ctx, kvinstancev1.Instance_Commit_FullMethodName, first); err != nil {
+			return 0, false, err
+		}
+		ctx, opts = a.Ctx, a.Opts
+	}
+	settle := func(err error) (uint64, bool, error) {
+		if a == nil {
+			return 0, false, err
+		}
+		resend, err := t.c.signer.Settle(a, err)
+		return 0, resend, err
+	}
+	st, err := t.c.c.Commit(ctx, opts...)
+	if err != nil {
+		return settle(err)
+	}
+	if err := t.stream(st, first, resolving); err != nil {
 		var v *valueError
 		if errors.As(err, &v) {
-			return 0, v.err
+			return 0, false, v.err
 		}
 		if !errors.Is(err, io.EOF) {
-			return 0, err
+			return settle(err)
 		}
 		// io.EOF from Send: the instance ended the stream, its reason follows.
 	}
@@ -89,7 +138,8 @@ func (t *Txn) send(ctx context.Context, resolving bool) (uint64, error) {
 				continue
 			}
 			if r := ev.GetReply(); r != nil {
-				return t.outcome(r, record)
+				n, err := t.outcome(r, record)
+				return n, false, err
 			}
 			// An event of no known kind, or a second uploaded, ends the
 			// call as a break does: never read as an answer.
@@ -97,9 +147,9 @@ func (t *Txn) send(ctx context.Context, resolving bool) (uint64, error) {
 		}
 		if record != 0 && !resolving {
 			t.record = record
-			return 0, &UnknownOutcomeError{Record: record, txn: t}
+			return 0, false, &UnknownOutcomeError{Record: record, txn: t}
 		}
-		return 0, err
+		return settle(err)
 	}
 }
 
@@ -129,6 +179,9 @@ func (t *Txn) outcome(r *kvinstancev1.CommitReply, record uint64) (uint64, error
 	return 0, a
 }
 
+// saltSize is the bytes of salt in each Commit attempt's header (§4.2).
+const saltSize = 16
+
 // valueError is a value's reader failing, the app's error: never taken for
 // the io.EOF of the instance ending the stream, which a reader yielding
 // nothing where a part starts also returns.
@@ -139,9 +192,9 @@ func (e *valueError) Error() string { return e.err.Error() }
 // stream sends a Commit's parts up to its end, the values only when not
 // resolving; io.EOF means the instance ended it, a *valueError that a value
 // ran short.
-func (t *Txn) stream(st commitStream, h *kvinstancev1.CommitHeader, resolving bool) error {
+func (t *Txn) stream(st commitStream, header *kvinstancev1.CommitPart, resolving bool) error {
 	send := func(p *kvinstancev1.CommitPart) error { return st.Send(p) }
-	if err := send(&kvinstancev1.CommitPart{Part: &kvinstancev1.CommitPart_Header{Header: h}}); err != nil {
+	if err := send(header); err != nil {
 		return err
 	}
 	for _, w := range t.writes {

@@ -10,6 +10,7 @@ import (
 	"math"
 	"net"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -40,7 +41,7 @@ import (
 // SubmitUpload and CompleteUpload are likewise faked, per the layout.v1
 // contract: onSubmit/onComplete are optional test-supplied hooks (nil selects
 // a small built-in default — see SubmitUpload/CompleteUpload below). GetFile is
-// not faked: the CLI tests FileManifest. ListFiles answers through
+// not faked. ListFiles answers through
 // onListFiles, GetStanding through onGetStanding and GetPrices through
 // onGetPrices, which a listing, a standing or a prices test sets. Every call
 // to the seven faked RPCs is recorded for assertions; the mu-guarded fields
@@ -82,22 +83,59 @@ type fakeLayout struct {
 	pricesReqs    []*layoutv1.GetPricesRequest
 	onGetPrices   func(*layoutv1.GetPricesRequest) (*layoutv1.GetPricesResponse, error)
 	byHash        map[string]*layoutv1.GetFileByHashResponse // hex data hash -> answer
+	ticketReqs    []*layoutv1.GetReadTicketsRequest
+	onReadTickets func(*layoutv1.GetReadTicketsRequest) (*layoutv1.GetReadTicketsResponse, error)
+}
+
+// GetReadTickets records the call and answers with onReadTickets,
+// Unimplemented when none is set.
+func (s *fakeLayout) GetReadTickets(_ context.Context, req *layoutv1.GetReadTicketsRequest) (*layoutv1.GetReadTicketsResponse, error) {
+	s.mu.Lock()
+	s.ticketReqs = append(s.ticketReqs, req)
+	on := s.onReadTickets
+	s.mu.Unlock()
+	if on == nil {
+		return nil, status.Error(codes.Unimplemented, "fake: no GetReadTickets")
+	}
+	return on(req)
+}
+
+func (s *fakeLayout) setOnReadTickets(f func(*layoutv1.GetReadTicketsRequest) (*layoutv1.GetReadTicketsResponse, error)) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.onReadTickets = f
+}
+
+func (s *fakeLayout) readTicketCalls() []*layoutv1.GetReadTicketsRequest {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.ticketReqs)
 }
 
 // serveFileByHash makes GetFileByHash answer the copies' data hash with the
 // first copy's size, chunk size and chunk hashes and every copy's positions,
 // in order; any other hash is NotFound. The copies are uploads of one file.
-func (s *fakeLayout) serveFileByHash(copies ...Manifest) {
+func (s *fakeLayout) serveFileByHash(copies ...stored) {
 	resp := &layoutv1.GetFileByHashResponse{FileSize: copies[0].FileSize, ChunkSize: copies[0].ChunkSize, ChunkHashes: copies[0].ChunkHashes}
 	for i, m := range copies {
-		resp.Copies = append(resp.Copies, &layoutv1.FileCopy{FileId: uint64(100 + i), Positions: m.Positions})
+		resp.Copies = append(resp.Copies, &layoutv1.FileCopy{FileId: uint64(100 + i), Positions: m.positions})
 	}
+	hash, err := hex.DecodeString(copies[0].DataHash)
+	if err != nil {
+		panic(err)
+	}
+	s.serveByHash(hash, resp)
+}
+
+// serveByHash makes GetFileByHash answer hash with resp as given: copies,
+// positions and tickets the test chose.
+func (s *fakeLayout) serveByHash(hash []byte, resp *layoutv1.GetFileByHashResponse) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.byHash == nil {
 		s.byHash = map[string]*layoutv1.GetFileByHashResponse{}
 	}
-	s.byHash[strings.ToLower(copies[0].DataHash)] = resp
+	s.byHash[hex.EncodeToString(hash)] = resp
 }
 
 func (s *fakeLayout) GetFileByHash(_ context.Context, req *layoutv1.GetFileByHashRequest) (*layoutv1.GetFileByHashResponse, error) {
@@ -431,13 +469,60 @@ func testRetry(opts Options) Options {
 // fake layout accepts any user.
 const testUser = "0x00000000000000000000000000000000000000a1"
 
-// uploadForTest drives UploadFile, the only upload path, through the fake
-// layout. The fake's SubmitUpload reserves from the same counter NextTokens
-// uses, so a file's first positions are the same ones a bare reservation
-// would have produced.
-func uploadForTest(ctx context.Context, conn grpc.ClientConnInterface, r io.ReadSeeker, size int64, opts Options) (Manifest, error) {
-	_, m, err := UploadFile(ctx, conn, testUser, r, size, opts)
+// stored is an upload's manifest and the positions it completed with, which
+// the tests read and the manifest does not record.
+type stored struct {
+	Manifest
+	positions []uint64
+}
+
+// uploadAs uploads r as user's file through a Client made for it and closed
+// after, as the package-level UploadFile does, answering the positions too.
+func uploadAs(ctx context.Context, conn grpc.ClientConnInterface, user string, r io.ReadSeeker, size int64, opts Options) (uint64, stored, error) {
+	opts, err := resolveOptions([]Options{opts})
+	if err != nil {
+		return 0, stored{}, err
+	}
+	c := newClient(layoutv1.NewLayoutServiceClient(conn), placement.New(conn), opts)
+	defer c.Close()
+	id, m, positions, err := c.upload(ctx, user, r, size, nil, nil)
+	return id, stored{Manifest: m, positions: positions}, err
+}
+
+// uploadForTest uploads r as testUser's file through the fake layout, as
+// UploadFile does. The fake's SubmitUpload reserves from the same counter
+// NextTokens uses, so a file's first positions are the same ones a bare
+// reservation would have produced.
+func uploadForTest(ctx context.Context, conn grpc.ClientConnInterface, r io.ReadSeeker, size int64, opts Options) (stored, error) {
+	_, m, err := uploadAs(ctx, conn, testUser, r, size, opts)
 	return m, err
+}
+
+// readHash reads the stored file with dataHash whole as a hot node does,
+// FileByHash then ReadRange, over a Client made for it and closed after.
+func readHash(ctx context.Context, conn grpc.ClientConnInterface, dataHash []byte, w io.Writer, opts Options) error {
+	opts, err := resolveOptions([]Options{opts})
+	if err != nil {
+		return err
+	}
+	c := newClient(layoutv1.NewLayoutServiceClient(conn), placement.New(conn), opts)
+	defer c.Close()
+	f, err := c.FileByHash(ctx, dataHash)
+	if err != nil {
+		return err
+	}
+	return c.ReadRange(ctx, f, 0, f.FileSize, w)
+}
+
+// readStored makes srv answer m's data hash with m as its one copy and reads
+// it whole with readHash.
+func readStored(ctx context.Context, conn grpc.ClientConnInterface, srv *fakeLayout, m stored, w io.Writer, opts Options) error {
+	srv.serveFileByHash(m)
+	dh, err := hex.DecodeString(m.DataHash)
+	if err != nil {
+		return err
+	}
+	return readHash(ctx, conn, dh, w, opts)
 }
 
 // mkData returns n deterministic bytes so a round-trip can be compared exactly.
@@ -470,8 +555,8 @@ func TestUpload_HappyMultiChunk_ContiguousPositions(t *testing.T) {
 		t.Fatalf("Upload: %v", err)
 	}
 
-	if want := []uint64{0, 1, 2, 3, 4}; !reflect.DeepEqual(m.Positions, want) {
-		t.Errorf("positions = %v, want %v", m.Positions, want)
+	if want := []uint64{0, 1, 2, 3, 4}; !reflect.DeepEqual(m.positions, want) {
+		t.Errorf("positions = %v, want %v", m.positions, want)
 	}
 	if m.ChunkSize != 64 || m.FileSize != size {
 		t.Errorf("manifest header = {ChunkSize:%d FileSize:%d}, want {64 %d}", m.ChunkSize, m.FileSize, size)
@@ -480,7 +565,7 @@ func TestUpload_HappyMultiChunk_ContiguousPositions(t *testing.T) {
 		t.Errorf("manifest should validate: %v", err)
 	}
 
-	for i, pos := range m.Positions {
+	for i, pos := range m.positions {
 		tail := s0[2]
 		if pos%2 == 1 {
 			tail = s1[2]
@@ -493,13 +578,12 @@ func TestUpload_HappyMultiChunk_ContiguousPositions(t *testing.T) {
 	}
 }
 
-// 2. Upload then Download reproduces the file byte-for-byte, in order, with more
+// 2. Upload then a read back reproduces the file byte-for-byte, in order, with more
 // chunks than downloadConcurrency (so the concurrent read path is exercised —
 // run under -race) and a short tail chunk.
 func TestUploadDownload_RoundTrip(t *testing.T) {
 	_, s0, s1 := newStripes()
-	conn, _ := startClusterConn(t, 64, s0, s1)
-	pc := placement.New(conn)
+	conn, srv := startClusterConn(t, 64, s0, s1)
 
 	const size = 9*64 + 40 // 10 chunks (> downloadConcurrency+1), tail = 40 bytes
 	data := mkData(size)
@@ -507,13 +591,13 @@ func TestUploadDownload_RoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Upload: %v", err)
 	}
-	if len(m.Positions) != 10 {
-		t.Fatalf("expected 10 chunks, got %d", len(m.Positions))
+	if len(m.positions) != 10 {
+		t.Fatalf("expected 10 chunks, got %d", len(m.positions))
 	}
 
 	var out bytes.Buffer
-	if err := Download(context.Background(), pc, m, &out, insecureOpts); err != nil {
-		t.Fatalf("Download: %v", err)
+	if err := readStored(context.Background(), conn, srv, m, &out, insecureOpts); err != nil {
+		t.Fatalf("read: %v", err)
 	}
 	if !bytes.Equal(out.Bytes(), data) {
 		t.Errorf("round-trip mismatch: got %d bytes, want %d", out.Len(), size)
@@ -527,8 +611,7 @@ func TestUploadDownload_RoundTrip(t *testing.T) {
 func TestUpload_Stripe0HeadDown_ReTokensToStripe1(t *testing.T) {
 	_, s0, s1 := newStripes()
 	s0[0].alwaysDown = true // stripe 0 head permanently down
-	conn, _ := startClusterConn(t, 64, s0, s1)
-	pc := placement.New(conn)
+	conn, srv := startClusterConn(t, 64, s0, s1)
 
 	const size = 5 * 64
 	data := mkData(size)
@@ -537,7 +620,7 @@ func TestUpload_Stripe0HeadDown_ReTokensToStripe1(t *testing.T) {
 		t.Fatalf("Upload: %v", err)
 	}
 
-	for i, pos := range m.Positions {
+	for i, pos := range m.positions {
 		if pos%2 != 1 {
 			t.Errorf("chunk %d committed to even pos %d (dead stripe 0)", i, pos)
 		}
@@ -558,8 +641,8 @@ func TestUpload_Stripe0HeadDown_ReTokensToStripe1(t *testing.T) {
 	}
 
 	var out bytes.Buffer
-	if err := Download(context.Background(), pc, m, &out, insecureOpts); err != nil {
-		t.Fatalf("Download after re-token: %v", err)
+	if err := readStored(context.Background(), conn, srv, m, &out, insecureOpts); err != nil {
+		t.Fatalf("read after re-token: %v", err)
 	}
 	if !bytes.Equal(out.Bytes(), data) {
 		t.Error("round-trip mismatch after re-token")
@@ -576,8 +659,7 @@ func TestUpload_Stripe0HeadDown_ReTokensToStripe1(t *testing.T) {
 func TestUpload_Stripe0HeadFull_ReTokensWithoutPerReplicaRetry(t *testing.T) {
 	_, s0, s1 := newStripes()
 	s0[0].alwaysFull = true // stripe 0 head at quota: even positions cannot commit
-	conn, _ := startClusterConn(t, 64, s0, s1)
-	pc := placement.New(conn)
+	conn, srv := startClusterConn(t, 64, s0, s1)
 
 	const size = 3 * 64
 	data := mkData(size)
@@ -586,7 +668,7 @@ func TestUpload_Stripe0HeadFull_ReTokensWithoutPerReplicaRetry(t *testing.T) {
 		t.Fatalf("Upload: %v", err)
 	}
 
-	for i, pos := range m.Positions {
+	for i, pos := range m.positions {
 		if pos%2 != 1 {
 			t.Errorf("chunk %d committed to even pos %d (stripe 0 head is full)", i, pos)
 		}
@@ -617,8 +699,8 @@ func TestUpload_Stripe0HeadFull_ReTokensWithoutPerReplicaRetry(t *testing.T) {
 	}
 
 	var out bytes.Buffer
-	if err := Download(context.Background(), pc, m, &out, insecureOpts); err != nil {
-		t.Fatalf("Download after capacity re-token: %v", err)
+	if err := readStored(context.Background(), conn, srv, m, &out, insecureOpts); err != nil {
+		t.Fatalf("read after capacity re-token: %v", err)
 	}
 	if !bytes.Equal(out.Bytes(), data) {
 		t.Error("round-trip mismatch after capacity re-token")
@@ -656,8 +738,8 @@ func TestUpload_ReTokenRidesThroughSealWave(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Upload should ride through the seal wave, got: %v", err)
 	}
-	if want := []uint64{1}; !reflect.DeepEqual(m.Positions, want) {
-		t.Errorf("positions = %v, want %v (the freshly granted post-wave position)", m.Positions, want)
+	if want := []uint64{1}; !reflect.DeepEqual(m.positions, want) {
+		t.Errorf("positions = %v, want %v (the freshly granted post-wave position)", m.positions, want)
 	}
 	if got := tokenCalls.Load(); got != 2 {
 		t.Errorf("NextTokens calls = %d, want 2 (rejected re-token + granted re-token)", got)
@@ -695,8 +777,8 @@ func TestUpload_ReTokenRetriesThroughATransientOutage(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Upload should ride out a transient re-token failure, got: %v", err)
 	}
-	if want := []uint64{1}; !reflect.DeepEqual(m.Positions, want) {
-		t.Errorf("positions = %v, want %v (the position the retried re-token was granted)", m.Positions, want)
+	if want := []uint64{1}; !reflect.DeepEqual(m.positions, want) {
+		t.Errorf("positions = %v, want %v (the position the retried re-token was granted)", m.positions, want)
 	}
 	if got := tokenCalls.Load(); got != 2 {
 		t.Errorf("NextTokens calls = %d, want 2 (one Unavailable, then granted)", got)
@@ -728,8 +810,8 @@ func TestUpload_ReTokenRidesThroughAStripeDown(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Upload should ride out a stripe down that clears, got: %v", err)
 	}
-	if want := []uint64{1}; !reflect.DeepEqual(m.Positions, want) || tokenCalls.Load() != 3 {
-		t.Errorf("positions = %v after %d NextTokens calls, want %v after 3", m.Positions, tokenCalls.Load(), want)
+	if want := []uint64{1}; !reflect.DeepEqual(m.positions, want) || tokenCalls.Load() != 3 {
+		t.Errorf("positions = %v after %d NextTokens calls, want %v after 3", m.positions, tokenCalls.Load(), want)
 	}
 }
 
@@ -820,7 +902,7 @@ func TestUpload_BothHeadsDown_ReTokenExhausted(t *testing.T) {
 	if status.Code(err) != codes.Unavailable {
 		t.Errorf("error %q has code %v, want the down head's Unavailable", err, status.Code(err))
 	}
-	if m.FileSize != 0 || m.Positions != nil {
+	if m.FileSize != 0 || m.positions != nil {
 		t.Errorf("no manifest should be returned on failure, got %+v", m)
 	}
 	wantWrites := DefaultReTokenAttempts * (1 + DefaultRetriesPerReplica)
@@ -873,7 +955,7 @@ func TestUpload_ReTokenAttempts_NonDefault_ExhaustsAfterOneAttempt(t *testing.T)
 	if !strings.Contains(err.Error(), fmt.Sprintf("after %d attempts", wantAttempts)) {
 		t.Errorf("error %q should report the configured ReTokenAttempts (%d), not DefaultReTokenAttempts (%d)", err, wantAttempts, DefaultReTokenAttempts)
 	}
-	if m.FileSize != 0 || m.Positions != nil {
+	if m.FileSize != 0 || m.positions != nil {
 		t.Errorf("no manifest should be returned on failure, got %+v", m)
 	}
 	wantWrites := wantAttempts * (1 + DefaultRetriesPerReplica)
@@ -884,17 +966,16 @@ func TestUpload_ReTokenAttempts_NonDefault_ExhaustsAfterOneAttempt(t *testing.T)
 }
 
 // 5. An empty file yields {ChunkSize, 0, []} without ever calling NextTokens or
-// contacting a unit; Download of that manifest writes nothing.
+// contacting a unit; reading it back writes nothing.
 func TestUpload_EmptyFile_NoTokensNoWrites(t *testing.T) {
 	_, s0, s1 := newStripes()
 	conn, srv := startClusterConn(t, 64, s0, s1)
-	pc := placement.New(conn)
 
 	m, err := uploadForTest(context.Background(), conn, bytes.NewReader(nil), 0, insecureOpts)
 	if err != nil {
 		t.Fatalf("Upload empty: %v", err)
 	}
-	if m.ChunkSize != 64 || m.FileSize != 0 || len(m.Positions) != 0 {
+	if m.ChunkSize != 64 || m.FileSize != 0 || len(m.positions) != 0 {
 		t.Errorf("empty manifest = %+v, want {64 0 []}", m)
 	}
 	if err := m.Validate(); err != nil {
@@ -910,39 +991,11 @@ func TestUpload_EmptyFile_NoTokensNoWrites(t *testing.T) {
 	}
 
 	var out bytes.Buffer
-	if err := Download(context.Background(), pc, m, &out, insecureOpts); err != nil {
-		t.Fatalf("Download empty: %v", err)
+	if err := readStored(context.Background(), conn, srv, m, &out, insecureOpts); err != nil {
+		t.Fatalf("read empty: %v", err)
 	}
 	if out.Len() != 0 {
-		t.Errorf("Download of empty manifest wrote %d bytes, want 0", out.Len())
-	}
-}
-
-// 6. A manifest whose Positions length disagrees with FileSize/ChunkSize is
-// rejected by Validate before any RPC is issued.
-func TestDownload_CorruptedManifest_ValidateError_NoRPCs(t *testing.T) {
-	_, s0, s1 := newStripes()
-	pc, srv := startCluster(t, 64, s0, s1)
-
-	bad := Manifest{ChunkSize: 64, FileSize: 128, Positions: []uint64{0}} // wants 2 positions
-	var out bytes.Buffer
-	err := Download(context.Background(), pc, bad, &out, insecureOpts)
-	if err == nil {
-		t.Fatal("want validate error on corrupted manifest, got nil")
-	}
-	if !strings.Contains(err.Error(), "Positions") {
-		t.Errorf("error %q should mention Positions", err)
-	}
-	if out.Len() != 0 {
-		t.Errorf("nothing should be written on an invalid manifest, wrote %d bytes", out.Len())
-	}
-	if got := srv.layoutCalls.Load(); got != 0 {
-		t.Errorf("GetLayout called %d times on an invalid manifest, want 0 (no RPCs)", got)
-	}
-	for _, u := range allUnits(s0, s1) {
-		if got := u.methods(); len(got) != 0 {
-			t.Errorf("invalid-manifest download must not contact a unit, got %v", got)
-		}
+		t.Errorf("read of empty manifest wrote %d bytes, want 0", out.Len())
 	}
 }
 
@@ -974,14 +1027,13 @@ func TestUpload_ReaderLongerThanSize_Error(t *testing.T) {
 	}
 }
 
-// Download error composition: a chunk lost on every replica (EMPTY at the
+// Read error composition: a chunk lost on every replica (EMPTY at the
 // commit point too) must surface ErrMissingChunk through the concurrent fetch —
 // exercising the cancel-on-first-error machinery — and, as it is the first
 // chunk, write nothing.
-func TestDownload_ChunkFetchFailure_SurfacesError(t *testing.T) {
+func TestReadRange_ChunkFetchFailure_SurfacesError(t *testing.T) {
 	_, s0, s1 := newStripes()
-	conn, _ := startClusterConn(t, 64, s0, s1)
-	pc := placement.New(conn)
+	conn, srv := startClusterConn(t, 64, s0, s1)
 
 	const size = 6 * 64 // 6 chunks, > downloadConcurrency
 	data := mkData(size)
@@ -992,7 +1044,7 @@ func TestDownload_ChunkFetchFailure_SurfacesError(t *testing.T) {
 
 	// Tamper: wipe the FIRST chunk's bytes from every replica of its stripe:
 	// a verified read may start at any of them.
-	pos := m.Positions[0]
+	pos := m.positions[0]
 	for _, u := range stripeOf(pos, s0, s1) {
 		u.mu.Lock()
 		delete(u.store, pos)
@@ -1000,19 +1052,19 @@ func TestDownload_ChunkFetchFailure_SurfacesError(t *testing.T) {
 	}
 
 	var out bytes.Buffer
-	err = Download(context.Background(), pc, m, &out, insecureOpts)
+	err = readStored(context.Background(), conn, srv, m, &out, insecureOpts)
 	if err == nil {
-		t.Fatal("Download: expected error for missing chunk, got nil")
+		t.Fatal("read: expected error for missing chunk, got nil")
 	}
 	var mc ErrMissingChunk
 	if !errors.As(err, &mc) {
-		t.Fatalf("Download error = %v, want ErrMissingChunk", err)
+		t.Fatalf("read error = %v, want ErrMissingChunk", err)
 	}
 	if mc.Pos != pos {
 		t.Errorf("ErrMissingChunk.Pos = %d, want %d", mc.Pos, pos)
 	}
 	if out.Len() != 0 {
-		t.Errorf("Download wrote %d bytes despite error, want 0", out.Len())
+		t.Errorf("read wrote %d bytes despite error, want 0", out.Len())
 	}
 }
 
@@ -1031,7 +1083,7 @@ func TestUploadFile_HappyFlow_SubmitWriteComplete_Available(t *testing.T) {
 
 	const size = 5 * 64
 	data := mkData(size)
-	fileID, m, err := UploadFile(context.Background(), conn, "0xabc", bytes.NewReader(data), size, insecureOpts)
+	fileID, m, err := uploadAs(context.Background(), conn, "0xabc", bytes.NewReader(data), size, insecureOpts)
 	if err != nil {
 		t.Fatalf("UploadFile: %v", err)
 	}
@@ -1060,10 +1112,10 @@ func TestUploadFile_HappyFlow_SubmitWriteComplete_Available(t *testing.T) {
 		t.Errorf("submit chunk_hashes = %x, want %x", sub.ChunkHashes, datahash.Pack(wantHash.Leaves))
 	}
 
-	if want := []uint64{0, 1, 2, 3, 4}; !reflect.DeepEqual(m.Positions, want) {
-		t.Errorf("positions = %v, want %v", m.Positions, want)
+	if want := []uint64{0, 1, 2, 3, 4}; !reflect.DeepEqual(m.positions, want) {
+		t.Errorf("positions = %v, want %v", m.positions, want)
 	}
-	for i, pos := range m.Positions {
+	for i, pos := range m.positions {
 		tail := s0[2]
 		if pos%2 == 1 {
 			tail = s1[2]
@@ -1082,8 +1134,8 @@ func TestUploadFile_HappyFlow_SubmitWriteComplete_Available(t *testing.T) {
 	if completed.FileId != fileID {
 		t.Errorf("complete file_id = %d, want %d", completed.FileId, fileID)
 	}
-	if !reflect.DeepEqual(completed.Positions, m.Positions) {
-		t.Errorf("complete positions = %v, want %v", completed.Positions, m.Positions)
+	if !reflect.DeepEqual(completed.Positions, m.positions) {
+		t.Errorf("complete positions = %v, want %v", completed.Positions, m.positions)
 	}
 }
 
@@ -1114,17 +1166,28 @@ func TestUploadFile_RidesOutALayoutOutageByDefault(t *testing.T) {
 
 // 9. A dedup hit (SubmitUpload returns Dedup:true) performs no chunking at
 // all: no unit is contacted, CompleteUpload is never called, and the
-// returned manifest holds only the data hash; fileID still comes back.
-func TestUploadFile_Dedup_NoWrites_EmptyManifest(t *testing.T) {
+// returned manifest is the one the client computed while hashing, marked
+// Dedup: the data hash commits to the chunk size, the size and the leaves,
+// so it is the stored file's, and no lookup is made; fileID still comes back.
+func TestUploadFile_DedupAnswersTheComputedManifest(t *testing.T) {
 	_, s0, s1 := newStripes()
 	conn, srv := startClusterConn(t, 64, s0, s1)
+	const size = 5*64 + 10
+	data := mkData(size)
+	_, fresh, err := UploadFile(context.Background(), conn, "0xabc", bytes.NewReader(data), size, insecureOpts)
+	if err != nil {
+		t.Fatalf("UploadFile: %v", err)
+	}
+	units := allUnits(s0, s1)
+	before := make([]int, len(units))
+	for i, u := range units {
+		before[i] = len(u.methods())
+	}
 
 	srv.setOnSubmit(func(*layoutv1.SubmitUploadRequest) (*layoutv1.SubmitUploadResponse, error) {
 		return &layoutv1.SubmitUploadResponse{FileId: 42, ChunkSize: 64, Dedup: true}, nil
 	})
-
-	const size = 5 * 64
-	data := mkData(size)
+	completes := srv.completeCallCount()
 	fileID, m, err := UploadFile(context.Background(), conn, "0xabc", bytes.NewReader(data), size, insecureOpts)
 	if err != nil {
 		t.Fatalf("UploadFile: %v", err)
@@ -1132,20 +1195,16 @@ func TestUploadFile_Dedup_NoWrites_EmptyManifest(t *testing.T) {
 	if fileID != 42 {
 		t.Errorf("fileID = %d, want 42", fileID)
 	}
-	sum, err := datahash.Compute(bytes.NewReader(data), size, 64)
-	if err != nil {
-		t.Fatal(err)
+	if !m.Dedup || m.ChunkSize != 64 || m.FileSize != size || m.DataHash != fresh.DataHash || !bytes.Equal(m.ChunkHashes, fresh.ChunkHashes) {
+		t.Errorf("manifest = %+v, want the fresh upload's chunking and hashes, marked Dedup", m)
 	}
-	if want := (Manifest{DataHash: hex.EncodeToString(sum.DataHash[:])}); !reflect.DeepEqual(m, want) {
-		t.Errorf("manifest = %+v, want only the data hash on dedup", m)
-	}
-	for _, u := range allUnits(s0, s1) {
-		if got := u.methods(); len(got) != 0 {
-			t.Errorf("dedup upload must not contact a unit, got %v", got)
+	for i, u := range units {
+		if got := u.methods(); len(got) != before[i] {
+			t.Errorf("dedup upload must not contact a unit, got %v", got[before[i]:])
 		}
 	}
-	if got := srv.completeCallCount(); got != 0 {
-		t.Errorf("complete calls = %d, want 0 on dedup", got)
+	if got := srv.completeCallCount(); got != completes {
+		t.Errorf("complete calls = %d, want none on dedup", got-completes)
 	}
 }
 
@@ -1177,15 +1236,15 @@ func TestUploadFile_Resume_SkipsStoredChunks(t *testing.T) {
 		return &layoutv1.SubmitUploadResponse{FileId: resumeFileID, StartPos: 0, ChunkSize: 64}, nil
 	})
 
-	fileID, m, err := UploadFile(context.Background(), conn, "0xabc", bytes.NewReader(data), size, insecureOpts)
+	fileID, m, err := uploadAs(context.Background(), conn, "0xabc", bytes.NewReader(data), size, insecureOpts)
 	if err != nil {
 		t.Fatalf("UploadFile: %v", err)
 	}
 	if fileID != resumeFileID {
 		t.Errorf("fileID = %d, want %d", fileID, resumeFileID)
 	}
-	if want := []uint64{0, 1, 2, 3, 4}; !reflect.DeepEqual(m.Positions, want) {
-		t.Errorf("positions = %v, want %v", m.Positions, want)
+	if want := []uint64{0, 1, 2, 3, 4}; !reflect.DeepEqual(m.positions, want) {
+		t.Errorf("positions = %v, want %v", m.positions, want)
 	}
 	for _, u := range allUnits(s0, s1) {
 		for pos := uint64(0); pos < 3; pos++ {
@@ -1204,8 +1263,8 @@ func TestUploadFile_Resume_SkipsStoredChunks(t *testing.T) {
 	if got := srv.completeCallCount(); got != 2 {
 		t.Fatalf("complete calls = %d, want 2 (the question, then the completion)", got)
 	}
-	if completed := srv.completeCallAt(1); !reflect.DeepEqual(completed.Positions, m.Positions) {
-		t.Errorf("complete positions = %v, want %v", completed.Positions, m.Positions)
+	if completed := srv.completeCallAt(1); !reflect.DeepEqual(completed.Positions, m.positions) {
+		t.Errorf("complete positions = %v, want %v", completed.Positions, m.positions)
 	}
 }
 
@@ -1228,11 +1287,11 @@ func TestUploadFile_Resume_EverythingStored_NoWrites(t *testing.T) {
 		return &layoutv1.SubmitUploadResponse{FileId: 9, StartPos: 0, ChunkSize: 64}, nil
 	})
 
-	_, m, err := UploadFile(context.Background(), conn, "0xabc", bytes.NewReader(data), size, insecureOpts)
+	_, m, err := uploadAs(context.Background(), conn, "0xabc", bytes.NewReader(data), size, insecureOpts)
 	if err != nil {
 		t.Fatalf("UploadFile: %v", err)
 	}
-	if want := []uint64{0, 1, 2, 3}; !reflect.DeepEqual(m.Positions, want) || m.FileSize != size || m.DataHash == "" {
+	if want := []uint64{0, 1, 2, 3}; !reflect.DeepEqual(m.positions, want) || m.FileSize != size || m.DataHash == "" {
 		t.Errorf("manifest = %+v, want positions %v, size %d and the data hash", m, want, size)
 	}
 	for _, u := range allUnits(s0, s1) {
@@ -1293,12 +1352,12 @@ func TestUploadFile_EachWriteCarriesItsRangesCapability(t *testing.T) {
 	s0[0].mu.Unlock()
 
 	const size = 3 * 64
-	_, m, err := UploadFile(context.Background(), conn, "0xabc", bytes.NewReader(mkData(size)), size, insecureOpts)
+	_, m, err := uploadAs(context.Background(), conn, "0xabc", bytes.NewReader(mkData(size)), size, insecureOpts)
 	if err != nil {
 		t.Fatalf("UploadFile: %v", err)
 	}
-	if m.Positions[0] != 3 {
-		t.Fatalf("chunk 0 at pos %d, want the re-tokened 3", m.Positions[0])
+	if m.positions[0] != 3 {
+		t.Fatalf("chunk 0 at pos %d, want the re-tokened 3", m.positions[0])
 	}
 	want := map[uint64]string{0: "cap:0+3", 1: "cap:0+3", 2: "cap:0+3", 3: "cap:3+1"}
 	for pos, cap := range want {
@@ -1349,7 +1408,7 @@ func TestUploadFile_Resume_FencedReservation_ReTokens(t *testing.T) {
 		return &layoutv1.SubmitUploadResponse{FileId: resumeFileID, StartPos: resumeStart, ChunkSize: 64}, nil
 	})
 
-	fileID, m, err := UploadFile(context.Background(), conn, "0xabc", bytes.NewReader(data), size, insecureOpts)
+	fileID, m, err := uploadAs(context.Background(), conn, "0xabc", bytes.NewReader(data), size, insecureOpts)
 	if err != nil {
 		t.Fatalf("UploadFile over a fenced reservation: %v", err)
 	}
@@ -1359,7 +1418,7 @@ func TestUploadFile_Resume_FencedReservation_ReTokens(t *testing.T) {
 
 	// Every chunk landed somewhere OTHER than its fenced reservation slot, and
 	// the bytes are really there.
-	for i, pos := range m.Positions {
+	for i, pos := range m.positions {
 		if pos < 3 {
 			t.Fatalf("chunk %d committed at pos %d, which was fenced — want a re-tokened position", i, pos)
 		}
@@ -1389,8 +1448,8 @@ func TestUploadFile_Resume_FencedReservation_ReTokens(t *testing.T) {
 	if got := srv.completeCallCount(); got != 2 {
 		t.Fatalf("complete calls = %d, want 2", got)
 	}
-	if completed := srv.completeCallAt(1); !reflect.DeepEqual(completed.Positions, m.Positions) {
-		t.Errorf("complete positions = %v, want %v", completed.Positions, m.Positions)
+	if completed := srv.completeCallAt(1); !reflect.DeepEqual(completed.Positions, m.positions) {
+		t.Errorf("complete positions = %v, want %v", completed.Positions, m.positions)
 	}
 }
 
@@ -1414,15 +1473,15 @@ func TestUploadFile_CompleteRetries_PendingThenAvailable(t *testing.T) {
 
 	const size = 3 * 64
 	data := mkData(size)
-	fileID, m, err := UploadFile(context.Background(), conn, "0xabc", bytes.NewReader(data), size, insecureOpts)
+	fileID, m, err := uploadAs(context.Background(), conn, "0xabc", bytes.NewReader(data), size, insecureOpts)
 	if err != nil {
 		t.Fatalf("UploadFile: %v", err)
 	}
 	if fileID == 0 {
 		t.Error("fileID should be non-zero")
 	}
-	if len(m.Positions) != 3 {
-		t.Errorf("positions = %v, want 3 entries", m.Positions)
+	if len(m.positions) != 3 {
+		t.Errorf("positions = %v, want 3 entries", m.positions)
 	}
 	if got := srv.completeCallCount(); got != 3 {
 		t.Errorf("complete calls = %d, want 3 (2 PENDING + 1 AVAILABLE)", got)
@@ -1480,7 +1539,7 @@ func TestUploadFile_CompleteExhausted_ErrNotAvailable(t *testing.T) {
 
 	const size = 2 * 64
 	data := mkData(size)
-	fileID, m, err := UploadFile(context.Background(), conn, "0xabc", bytes.NewReader(data), size, insecureOpts)
+	fileID, m, err := uploadAs(context.Background(), conn, "0xabc", bytes.NewReader(data), size, insecureOpts)
 	if err == nil {
 		t.Fatal("want ErrNotAvailable, got nil")
 	}
@@ -1504,8 +1563,8 @@ func TestUploadFile_CompleteExhausted_ErrNotAvailable(t *testing.T) {
 			t.Errorf("Failures[%d] = %+v, want %+v", i, f, want)
 		}
 	}
-	if len(m.Positions) != 2 {
-		t.Errorf("manifest positions = %v, want 2 entries even though not available", m.Positions)
+	if len(m.positions) != 2 {
+		t.Errorf("manifest positions = %v, want 2 entries even though not available", m.positions)
 	}
 	if got := srv.completeCallCount(); got != DefaultCompleteAttempts {
 		t.Errorf("complete calls = %d, want %d", got, DefaultCompleteAttempts)
@@ -1584,7 +1643,7 @@ func TestUploadFile_SubmitRetriesThroughATransientOutage(t *testing.T) {
 	data := mkData(size)
 	opts := insecureOpts
 	opts.ControlPlaneBackoff = 5 * time.Millisecond
-	fileID, m, err := UploadFile(context.Background(), conn, testUser, bytes.NewReader(data), size, opts)
+	fileID, m, err := uploadAs(context.Background(), conn, testUser, bytes.NewReader(data), size, opts)
 	if err != nil {
 		t.Fatalf("UploadFile across a transient SubmitUpload failure: %v", err)
 	}
@@ -1594,8 +1653,8 @@ func TestUploadFile_SubmitRetriesThroughATransientOutage(t *testing.T) {
 	if got := srv.submitCallCount(); got != 2 {
 		t.Errorf("submit calls = %d, want 2 (one Unavailable, then success)", got)
 	}
-	if want := []uint64{0, 1, 2}; !reflect.DeepEqual(m.Positions, want) {
-		t.Errorf("positions = %v, want %v", m.Positions, want)
+	if want := []uint64{0, 1, 2}; !reflect.DeepEqual(m.positions, want) {
+		t.Errorf("positions = %v, want %v", m.positions, want)
 	}
 	if got := srv.completeCallCount(); got != 1 {
 		t.Errorf("complete calls = %d, want 1 (the upload ran to completion)", got)
@@ -1630,12 +1689,12 @@ func TestUploadFile_PendingCapRefusedAtOnce(t *testing.T) {
 
 // The manifest written at upload carries the data hash and the leaves, and
 // the data hash is the one the layout received: the hash is what lets
-// Download detect corrupted or substituted bytes.
+// a reader detect corrupted or substituted bytes.
 func TestUploadFile_ManifestCarriesTheDataHash(t *testing.T) {
 	_, s0, s1 := newStripes()
 	conn, srv := startClusterConn(t, 64, s0, s1)
 	data := mkData(150)
-	_, m, err := UploadFile(context.Background(), conn, "0xabc", bytes.NewReader(data), 150, insecureOpts)
+	_, m, err := uploadAs(context.Background(), conn, "0xabc", bytes.NewReader(data), 150, insecureOpts)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1652,10 +1711,9 @@ func TestUploadFile_ManifestCarriesTheDataHash(t *testing.T) {
 }
 
 // Round trip: an honest cluster returns the bytes, and verification passes.
-func TestDownloadVerifiesHonestBytes(t *testing.T) {
+func TestReadRange_VerifiesHonestBytes(t *testing.T) {
 	_, s0, s1 := newStripes()
-	conn, _ := startClusterConn(t, 64, s0, s1)
-	pc := placement.New(conn)
+	conn, srv := startClusterConn(t, 64, s0, s1)
 
 	const size = 5 * 64
 	data := mkData(size)
@@ -1664,8 +1722,8 @@ func TestDownloadVerifiesHonestBytes(t *testing.T) {
 		t.Fatalf("Upload: %v", err)
 	}
 	var out bytes.Buffer
-	if err := Download(context.Background(), pc, m, &out, insecureOpts); err != nil {
-		t.Fatalf("Download: %v", err)
+	if err := readStored(context.Background(), conn, srv, m, &out, insecureOpts); err != nil {
+		t.Fatalf("read: %v", err)
 	}
 	if !bytes.Equal(out.Bytes(), data) {
 		t.Fatal("downloaded bytes differ from the uploaded ones")
@@ -1678,10 +1736,9 @@ func TestDownloadVerifiesHonestBytes(t *testing.T) {
 // Each chunk is checked against its leaf before it is written, so the
 // download fails on that chunk, naming it, and the writer receives at most the
 // verified chunks before it — never a byte of the tampered one.
-func TestDownloadDetectsAFlippedByte(t *testing.T) {
+func TestReadRange_DetectsAFlippedByte(t *testing.T) {
 	_, s0, s1 := newStripes()
-	conn, _ := startClusterConn(t, 64, s0, s1)
-	pc := placement.New(conn)
+	conn, srv := startClusterConn(t, 64, s0, s1)
 
 	const size = 5 * 64
 	data := mkData(size)
@@ -1690,7 +1747,7 @@ func TestDownloadDetectsAFlippedByte(t *testing.T) {
 		t.Fatalf("Upload: %v", err)
 	}
 
-	pos := m.Positions[2]
+	pos := m.positions[2]
 	for _, u := range stripeOf(pos, s0, s1) {
 		u.mu.Lock()
 		stored := u.store[pos]
@@ -1705,56 +1762,20 @@ func TestDownloadDetectsAFlippedByte(t *testing.T) {
 	}
 
 	var out bytes.Buffer
-	err = Download(context.Background(), pc, m, &out, insecureOpts)
+	err = readStored(context.Background(), conn, srv, m, &out, insecureOpts)
 	var unavailable ErrChunkUnavailable
 	if !errors.As(err, &unavailable) || unavailable.Index != 2 || len(unavailable.Tried) != 3 {
-		t.Fatalf("Download = %v, want ErrChunkUnavailable for chunk 2 naming its 3 replicas", err)
+		t.Fatalf("read = %v, want ErrChunkUnavailable for chunk 2 naming its 3 replicas", err)
 	}
 	if out.Len() > 2*64 || !bytes.Equal(out.Bytes(), data[:out.Len()]) {
-		t.Errorf("Download wrote %d bytes before failing, want at most chunks 0-1 of the file", out.Len())
-	}
-}
-
-// A manifest without its data hash is refused before any chunk is read:
-// Download never hands over bytes it cannot check.
-func TestDownloadRefusesAManifestWithoutHashes(t *testing.T) {
-	_, s0, s1 := newStripes()
-	conn, _ := startClusterConn(t, 64, s0, s1)
-	pc := placement.New(conn)
-
-	const size = 3 * 64
-	m, err := uploadForTest(context.Background(), conn, bytes.NewReader(mkData(size)), int64(size), insecureOpts)
-	if err != nil {
-		t.Fatalf("Upload: %v", err)
-	}
-	for _, u := range append(s0[:], s1[:]...) {
-		u.mu.Lock()
-		u.alwaysDown = true // a read would fail as unreachable, not as a refusal
-		u.mu.Unlock()
-	}
-	for name, strip := range map[string]func(*Manifest){
-		"no data hash":    func(m *Manifest) { m.DataHash = "" },
-		"no chunk hashes": func(m *Manifest) { m.ChunkHashes = nil },
-		"neither":         func(m *Manifest) { m.DataHash, m.ChunkHashes = "", nil },
-	} {
-		bare := m
-		strip(&bare)
-		var out bytes.Buffer
-		err := Download(context.Background(), pc, bare, &out, insecureOpts)
-		var unavailable ErrChunkUnavailable
-		if err == nil || errors.As(err, &unavailable) || !strings.Contains(err.Error(), "manifest") {
-			t.Errorf("%s: Download = %v, want the manifest refused before any read", name, err)
-		}
-		if out.Len() != 0 {
-			t.Errorf("%s: Download wrote %d bytes", name, out.Len())
-		}
+		t.Errorf("read wrote %d bytes before failing, want at most chunks 0-1 of the file", out.Len())
 	}
 }
 
 // A replica serving a chunk of the wrong length (a mid chunk cut short, or the
 // tail padded up to ChunkSize) fails the chunk's leaf check, so the chunk is
 // reported unavailable rather than passed through as the file.
-func TestDownloadRefusesAChunkOfTheWrongLength(t *testing.T) {
+func TestReadRange_RefusesAChunkOfTheWrongLength(t *testing.T) {
 	const size = 2*64 + 40 // two full chunks and a 40-byte tail
 	for _, tc := range []struct {
 		name   string
@@ -1766,8 +1787,7 @@ func TestDownloadRefusesAChunkOfTheWrongLength(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, s0, s1 := newStripes()
-			conn, _ := startClusterConn(t, 64, s0, s1)
-			pc := placement.New(conn)
+			conn, srv := startClusterConn(t, 64, s0, s1)
 
 			data := mkData(size)
 			m, err := uploadForTest(context.Background(), conn, bytes.NewReader(data), size, insecureOpts)
@@ -1777,7 +1797,7 @@ func TestDownloadRefusesAChunkOfTheWrongLength(t *testing.T) {
 
 			// Resize the stored chunk on every replica of its stripe
 			// (truncating or zero-padding).
-			pos := m.Positions[tc.chunk]
+			pos := m.positions[tc.chunk]
 			for _, u := range stripeOf(pos, s0, s1) {
 				u.mu.Lock()
 				resized := make([]byte, tc.newLen)
@@ -1787,13 +1807,13 @@ func TestDownloadRefusesAChunkOfTheWrongLength(t *testing.T) {
 			}
 
 			var out bytes.Buffer
-			err = Download(context.Background(), pc, m, &out, insecureOpts)
+			err = readStored(context.Background(), conn, srv, m, &out, insecureOpts)
 			var unavailable ErrChunkUnavailable
 			if !errors.As(err, &unavailable) || unavailable.Index != tc.chunk {
-				t.Fatalf("Download = %v, want ErrChunkUnavailable for chunk %d", err, tc.chunk)
+				t.Fatalf("read = %v, want ErrChunkUnavailable for chunk %d", err, tc.chunk)
 			}
 			if out.Len() > tc.chunk*64 || !bytes.Equal(out.Bytes(), data[:out.Len()]) {
-				t.Errorf("Download wrote %d bytes, want at most the chunks before %d", out.Len(), tc.chunk)
+				t.Errorf("read wrote %d bytes, want at most the chunks before %d", out.Len(), tc.chunk)
 			}
 		})
 	}
@@ -1803,7 +1823,7 @@ func TestDownloadRefusesAChunkOfTheWrongLength(t *testing.T) {
 // sizes give them (an uploader cut the file otherwise) passes every leaf
 // check, yet is not the file it claims: each chunk's length is checked before
 // its bytes reach w, whether the cut changes the file's length or keeps it.
-func TestDownloadRefusesLeavesThatCutTheFileOtherwise(t *testing.T) {
+func TestReadRange_RefusesLeavesThatCutTheFileOtherwise(t *testing.T) {
 	const size = 2*64 + 40 // two full chunks and a 40-byte tail
 	data := mkData(size)
 	for name, tc := range map[string]struct {
@@ -1816,8 +1836,7 @@ func TestDownloadRefusesLeavesThatCutTheFileOtherwise(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, s0, s1 := newStripes()
-			conn, _ := startClusterConn(t, 64, s0, s1)
-			pc := placement.New(conn)
+			conn, srv := startClusterConn(t, 64, s0, s1)
 			m, err := uploadForTest(context.Background(), conn, bytes.NewReader(data), size, insecureOpts)
 			if err != nil {
 				t.Fatalf("Upload: %v", err)
@@ -1826,9 +1845,9 @@ func TestDownloadRefusesLeavesThatCutTheFileOtherwise(t *testing.T) {
 			// Store the cut chunks everywhere, and commit the manifest to them.
 			leaves := make([]datahash.Hash, len(tc.cuts))
 			for i, b := range tc.cuts {
-				for _, u := range stripeOf(m.Positions[i], s0, s1) {
+				for _, u := range stripeOf(m.positions[i], s0, s1) {
 					u.mu.Lock()
-					u.store[m.Positions[i]] = append([]byte(nil), b...)
+					u.store[m.positions[i]] = append([]byte(nil), b...)
 					u.mu.Unlock()
 				}
 				leaves[i] = datahash.Leaf(b)
@@ -1837,37 +1856,15 @@ func TestDownloadRefusesLeavesThatCutTheFileOtherwise(t *testing.T) {
 			m.DataHash, m.ChunkHashes = hex.EncodeToString(dh[:]), datahash.Pack(leaves)
 
 			var out bytes.Buffer
-			err = Download(context.Background(), pc, m, &out, insecureOpts)
+			err = readStored(context.Background(), conn, srv, m, &out, insecureOpts)
 			want := fmt.Sprintf("download chunk %d: length %d, want %d", tc.chunk, len(tc.cuts[tc.chunk]), min(64, size-64*tc.chunk))
 			if err == nil || !strings.Contains(err.Error(), want) {
-				t.Fatalf("Download = %v, want %q", err, want)
+				t.Fatalf("read = %v, want %q", err, want)
 			}
 			if !bytes.Equal(out.Bytes(), data[:tc.written]) {
-				t.Errorf("Download wrote %d bytes, want the %d of the chunks before %d", out.Len(), tc.written, tc.chunk)
+				t.Errorf("read wrote %d bytes, want the %d of the chunks before %d", out.Len(), tc.written, tc.chunk)
 			}
 		})
-	}
-}
-
-// Hex case is not identity: a manifest whose hash was written uppercase still
-// verifies, so a hand-edited or differently-encoded manifest is not rejected
-// for cosmetics.
-func TestDownloadHashComparisonIsCaseInsensitive(t *testing.T) {
-	_, s0, s1 := newStripes()
-	conn, _ := startClusterConn(t, 64, s0, s1)
-	pc := placement.New(conn)
-
-	const size = 2 * 64
-	data := mkData(size)
-	m, err := uploadForTest(context.Background(), conn, bytes.NewReader(data), int64(size), insecureOpts)
-	if err != nil {
-		t.Fatalf("Upload: %v", err)
-	}
-	m.DataHash = strings.ToUpper(m.DataHash)
-
-	var out bytes.Buffer
-	if err := Download(context.Background(), pc, m, &out, insecureOpts); err != nil {
-		t.Fatalf("Download with an uppercase DataHash: %v", err)
 	}
 }
 
@@ -1973,8 +1970,7 @@ func TestUploadFile_CompleteMessageTooLargeIsNotRetried(t *testing.T) {
 // ResourceExhausted after the upload succeeded.
 func TestUploadDownload_ChunkOfTheMaximumSize(t *testing.T) {
 	_, s0, s1 := newStripes()
-	conn, _ := startClusterConn(t, layout.MaxChunkSize, s0, s1)
-	pc := placement.New(conn)
+	conn, srv := startClusterConn(t, layout.MaxChunkSize, s0, s1)
 
 	const size = layout.MaxChunkSize // one chunk
 	data := mkData(size)
@@ -1983,8 +1979,8 @@ func TestUploadDownload_ChunkOfTheMaximumSize(t *testing.T) {
 		t.Fatalf("Upload of a %d-byte chunk: %v", size, err)
 	}
 	var out bytes.Buffer
-	if err := Download(context.Background(), pc, m, &out, insecureOpts); err != nil {
-		t.Fatalf("Download of a %d-byte chunk: %v", size, err)
+	if err := readStored(context.Background(), conn, srv, m, &out, insecureOpts); err != nil {
+		t.Fatalf("read of a %d-byte chunk: %v", size, err)
 	}
 	if !bytes.Equal(out.Bytes(), data) {
 		t.Errorf("round-trip mismatch: got %d bytes, want %d", out.Len(), size)
@@ -2109,102 +2105,102 @@ func stripeOf(pos uint64, s0, s1 [3]*fakeUnit) [3]*fakeUnit {
 
 // One replica serving other bytes for a chunk is skipped: the chunk is checked
 // against its leaf and read from another replica of the same copy.
-func TestDownloadByHashSkipsABadReplica(t *testing.T) {
+func TestReadRange_SkipsABadReplica(t *testing.T) {
 	_, s0, s1 := newStripes()
 	conn, srv := startClusterConn(t, 64, s0, s1)
 	data := mkData(200)
-	_, m, err := UploadFile(context.Background(), conn, "0xabc", bytes.NewReader(data), 200, insecureOpts)
+	_, m, err := uploadAs(context.Background(), conn, "0xabc", bytes.NewReader(data), 200, insecureOpts)
 	if err != nil {
 		t.Fatal(err)
 	}
 	srv.serveFileByHash(m)
-	first := stripeOf(m.Positions[0], s0, s1)[placement.FirstReplica(m.Positions[0], 3)]
-	first.corrupt(m.Positions[0]) // the replica chunk 0's read starts at now serves other bytes
+	first := stripeOf(m.positions[0], s0, s1)[placement.FirstReplica(m.positions[0], 3)]
+	first.corrupt(m.positions[0]) // the replica chunk 0's read starts at now serves other bytes
 	var out bytes.Buffer
 	dh, _ := hex.DecodeString(m.DataHash)
-	if err := DownloadByHash(context.Background(), conn, dh, &out, insecureOpts); err != nil {
-		t.Fatalf("DownloadByHash: %v", err)
+	if err := readHash(context.Background(), conn, dh, &out, insecureOpts); err != nil {
+		t.Fatalf("read: %v", err)
 	}
 	if !bytes.Equal(out.Bytes(), data) {
 		t.Fatal("downloaded bytes differ from the uploaded file")
 	}
-	if first.countAt("Read", m.Positions[0]) == 0 {
+	if first.countAt("Read", m.positions[0]) == 0 {
 		t.Fatal("the corrupted replica was never read; the test proves nothing")
 	}
 }
 
 // A chunk no replica can serve with matching bytes fails the download naming
 // the chunk and every replica tried, and nothing reaches the writer.
-func TestDownloadByHashNamesAChunkNoCopyCanServe(t *testing.T) {
+func TestReadRange_NamesAChunkNoCopyCanServe(t *testing.T) {
 	_, s0, s1 := newStripes()
 	conn, srv := startClusterConn(t, 64, s0, s1)
-	_, m, err := UploadFile(context.Background(), conn, "0xabc", bytes.NewReader(mkData(200)), 200, insecureOpts)
+	_, m, err := uploadAs(context.Background(), conn, "0xabc", bytes.NewReader(mkData(200)), 200, insecureOpts)
 	if err != nil {
 		t.Fatal(err)
 	}
 	srv.serveFileByHash(m)
-	stripe := stripeOf(m.Positions[0], s0, s1)
+	stripe := stripeOf(m.positions[0], s0, s1)
 	for _, u := range stripe {
-		u.corrupt(m.Positions[0])
+		u.corrupt(m.positions[0])
 	}
 	dh, _ := hex.DecodeString(m.DataHash)
 	var out bytes.Buffer
-	err = DownloadByHash(context.Background(), conn, dh, &out, insecureOpts)
+	err = readHash(context.Background(), conn, dh, &out, insecureOpts)
 	var unavailable ErrChunkUnavailable
 	if !errors.As(err, &unavailable) || unavailable.Index != 0 || len(unavailable.Tried) != 3 {
 		t.Fatalf("err = %v, want ErrChunkUnavailable for chunk 0 naming 3 replicas", err)
 	}
 	for i, tried := range unavailable.Tried {
-		if !strings.Contains(tried, "leaf hash") || !strings.Contains(tried, fmt.Sprint(m.Positions[0])) {
+		if !strings.Contains(tried, "leaf hash") || !strings.Contains(tried, fmt.Sprint(m.positions[0])) {
 			t.Errorf("Tried[%d] = %q, want the position and the leaf-hash mismatch", i, tried)
 		}
 	}
 	if out.Len() != 0 {
-		t.Errorf("DownloadByHash wrote %d bytes before failing, want 0", out.Len())
+		t.Errorf("read wrote %d bytes before failing, want 0", out.Len())
 	}
 }
 
 // A chunk no replica of the first copy can serve is read from the same chunk
 // of the next copy; when no copy can, every replica of every copy is named.
-func TestDownloadByHashFallsBackToTheNextCopy(t *testing.T) {
+func TestReadRange_FallsBackToTheNextCopy(t *testing.T) {
 	_, s0, s1 := newStripes()
 	conn, srv := startClusterConn(t, 64, s0, s1)
 	data := mkData(200)
-	var copies []Manifest
+	var copies []stored
 	for range 2 {
-		_, m, err := UploadFile(context.Background(), conn, "0xabc", bytes.NewReader(data), 200, insecureOpts)
+		_, m, err := uploadAs(context.Background(), conn, "0xabc", bytes.NewReader(data), 200, insecureOpts)
 		if err != nil {
 			t.Fatal(err)
 		}
 		copies = append(copies, m)
 	}
 	srv.serveFileByHash(copies...)
-	for _, u := range stripeOf(copies[0].Positions[1], s0, s1) {
-		u.corrupt(copies[0].Positions[1])
+	for _, u := range stripeOf(copies[0].positions[1], s0, s1) {
+		u.corrupt(copies[0].positions[1])
 	}
 	dh, _ := hex.DecodeString(copies[0].DataHash)
 	var out bytes.Buffer
-	if err := DownloadByHash(context.Background(), conn, dh, &out, insecureOpts); err != nil {
-		t.Fatalf("DownloadByHash with chunk 1 lost on the first copy: %v", err)
+	if err := readHash(context.Background(), conn, dh, &out, insecureOpts); err != nil {
+		t.Fatalf("read with chunk 1 lost on the first copy: %v", err)
 	}
 	if !bytes.Equal(out.Bytes(), data) {
 		t.Fatal("downloaded bytes differ from the uploaded file")
 	}
 
-	for _, u := range stripeOf(copies[1].Positions[1], s0, s1) {
-		u.corrupt(copies[1].Positions[1])
+	for _, u := range stripeOf(copies[1].positions[1], s0, s1) {
+		u.corrupt(copies[1].positions[1])
 	}
-	err := DownloadByHash(context.Background(), conn, dh, io.Discard, insecureOpts)
+	err := readHash(context.Background(), conn, dh, io.Discard, insecureOpts)
 	var unavailable ErrChunkUnavailable
 	if !errors.As(err, &unavailable) || unavailable.Index != 1 || len(unavailable.Tried) != 6 {
 		t.Fatalf("err = %v, want ErrChunkUnavailable for chunk 1 naming 3 replicas of each copy", err)
 	}
 }
 
-func TestDownloadByHashRefusesATamperedHashList(t *testing.T) {
+func TestFileByHash_RefusesATamperedHashList(t *testing.T) {
 	_, s0, s1 := newStripes()
 	conn, srv := startClusterConn(t, 64, s0, s1)
-	_, m, err := UploadFile(context.Background(), conn, "0xabc", bytes.NewReader(mkData(200)), 200, insecureOpts)
+	_, m, err := uploadAs(context.Background(), conn, "0xabc", bytes.NewReader(mkData(200)), 200, insecureOpts)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2216,9 +2212,9 @@ func TestDownloadByHashRefusesATamperedHashList(t *testing.T) {
 	for i, u := range units {
 		readsBefore[i] = u.count("Read")
 	}
-	err = DownloadByHash(context.Background(), conn, dh, io.Discard, insecureOpts)
+	err = readHash(context.Background(), conn, dh, io.Discard, insecureOpts)
 	if err == nil || !strings.Contains(err.Error(), "the layout's chunk hashes do not match") {
-		t.Fatalf("DownloadByHash = %v, want the layout's chunk hashes refused", err)
+		t.Fatalf("read = %v, want the layout's chunk hashes refused", err)
 	}
 	// Refused against the hash the caller asked for, before any chunk is read:
 	// a list trusted as given would only fail later, chunk by chunk.
@@ -2231,41 +2227,41 @@ func TestDownloadByHashRefusesATamperedHashList(t *testing.T) {
 
 // A copy listing a different number of positions than the file has chunks is
 // refused before any read.
-func TestDownloadByHashRefusesACopyOfTheWrongShape(t *testing.T) {
+func TestFileByHash_RefusesACopyOfTheWrongShape(t *testing.T) {
 	_, s0, s1 := newStripes()
 	conn, srv := startClusterConn(t, 64, s0, s1)
-	_, m, err := UploadFile(context.Background(), conn, "0xabc", bytes.NewReader(mkData(200)), 200, insecureOpts)
+	_, m, err := uploadAs(context.Background(), conn, "0xabc", bytes.NewReader(mkData(200)), 200, insecureOpts)
 	if err != nil {
 		t.Fatal(err)
 	}
-	m.Positions = m.Positions[:len(m.Positions)-1]
+	m.positions = m.positions[:len(m.positions)-1]
 	srv.serveFileByHash(m)
 	dh, _ := hex.DecodeString(m.DataHash)
-	if err := DownloadByHash(context.Background(), conn, dh, io.Discard, insecureOpts); err == nil || !strings.Contains(err.Error(), "positions for") {
-		t.Fatalf("DownloadByHash = %v, want the copy's position count refused", err)
+	if err := readHash(context.Background(), conn, dh, io.Discard, insecureOpts); err == nil || !strings.Contains(err.Error(), "positions for") {
+		t.Fatalf("read = %v, want the copy's position count refused", err)
 	}
 }
 
 // No AVAILABLE copy of the hash: the layout's NotFound reaches the caller.
-func TestDownloadByHashNotFound(t *testing.T) {
+func TestFileByHash_NotFound(t *testing.T) {
 	_, s0, s1 := newStripes()
 	conn, _ := startClusterConn(t, 64, s0, s1)
-	err := DownloadByHash(context.Background(), conn, make([]byte, 32), io.Discard, insecureOpts)
+	err := readHash(context.Background(), conn, make([]byte, 32), io.Discard, insecureOpts)
 	if status.Code(err) != codes.NotFound {
-		t.Fatalf("DownloadByHash of an unknown hash = %v, want NotFound", err)
+		t.Fatalf("read of an unknown hash = %v, want NotFound", err)
 	}
 }
 
-func TestDownloadByHashEmptyFile(t *testing.T) {
+func TestReadRange_EmptyFile(t *testing.T) {
 	_, s0, s1 := newStripes()
 	conn, srv := startClusterConn(t, 64, s0, s1)
 	res, err := datahash.Compute(bytes.NewReader(nil), 0, 64)
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv.serveFileByHash(Manifest{ChunkSize: 64, FileSize: 0, DataHash: hex.EncodeToString(res.DataHash[:])})
+	srv.serveFileByHash(stored{Manifest: Manifest{ChunkSize: 64, FileSize: 0, DataHash: hex.EncodeToString(res.DataHash[:])}})
 	var out bytes.Buffer
-	if err := DownloadByHash(context.Background(), conn, res.DataHash[:], &out, insecureOpts); err != nil || out.Len() != 0 {
+	if err := readHash(context.Background(), conn, res.DataHash[:], &out, insecureOpts); err != nil || out.Len() != 0 {
 		t.Fatalf("empty file: %d bytes, %v; want 0, nil", out.Len(), err)
 	}
 }
@@ -2273,23 +2269,22 @@ func TestDownloadByHashEmptyFile(t *testing.T) {
 // When every replica of a chunk is down, no bytes reached the leaf check, so
 // the error must not claim a leaf-hash mismatch: it names the chunk and each
 // replica with its real answer.
-func TestDownloadReportsUnreachableReplicasAsSuch(t *testing.T) {
+func TestReadRange_ReportsUnreachableReplicasAsSuch(t *testing.T) {
 	_, s0, s1 := newStripes()
-	conn, _ := startClusterConn(t, 64, s0, s1)
-	pc := placement.New(conn)
+	conn, srv := startClusterConn(t, 64, s0, s1)
 	m, err := uploadForTest(context.Background(), conn, bytes.NewReader(mkData(2*64)), 2*64, insecureOpts)
 	if err != nil {
 		t.Fatalf("Upload: %v", err)
 	}
-	for _, u := range stripeOf(m.Positions[0], s0, s1) {
+	for _, u := range stripeOf(m.positions[0], s0, s1) {
 		u.mu.Lock()
 		u.alwaysDown = true
 		u.mu.Unlock()
 	}
-	err = Download(context.Background(), pc, m, io.Discard, insecureOpts)
+	err = readStored(context.Background(), conn, srv, m, io.Discard, insecureOpts)
 	var unavailable ErrChunkUnavailable
 	if !errors.As(err, &unavailable) || unavailable.Index != 0 || len(unavailable.Tried) != 3 {
-		t.Fatalf("Download = %v, want ErrChunkUnavailable for chunk 0 naming 3 replicas", err)
+		t.Fatalf("read = %v, want ErrChunkUnavailable for chunk 0 naming 3 replicas", err)
 	}
 	if strings.Contains(err.Error(), "leaf hash") {
 		t.Errorf("error %q claims a leaf-hash mismatch for replicas that served nothing", err)

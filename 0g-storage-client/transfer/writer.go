@@ -140,7 +140,7 @@ func writeReplica(ctx context.Context, p *fileOp, epoch uint64, node layout.Node
 			return errWrongEpochRestart
 		case isOverwrite(werr):
 			// The position already holds an entry. What kind decides everything.
-			kind, rerr := readBack(ctx, cli, epoch, pos, payload, p.rpcTimeout(int64(len(payload))))
+			kind, rerr := readBack(ctx, cli, epoch, pos, payload, p.capability(pos), p.rpcTimeout(int64(len(payload))))
 			if rerr != nil {
 				lastErr = fmt.Errorf("position already written; reading it back: %w", rerr)
 				continue // could not verify; treat as transient and retry
@@ -215,10 +215,12 @@ const (
 )
 
 // readBack reads the entry a refused write collided with and classifies it.
-func readBack(ctx context.Context, cli storagev1.StorageUnitClient, epoch, pos uint64, payload []byte, timeout time.Duration) (readBackKind, error) {
+// The Read carries capability, the write capability covering pos (none from
+// an insecure layout): a secure node admits a writer's read of its own range.
+func readBack(ctx context.Context, cli storagev1.StorageUnitClient, epoch, pos uint64, payload, capability []byte, timeout time.Duration) (readBackKind, error) {
 	callCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	resp, err := cli.Read(callCtx, &storagev1.ReadRequest{Epoch: epoch, Position: pos})
+	resp, err := cli.Read(callCtx, &storagev1.ReadRequest{Epoch: epoch, Position: pos, Ticket: capability})
 	if err != nil {
 		return readBackForeign, err
 	}

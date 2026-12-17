@@ -15,6 +15,7 @@ import (
 
 	"github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-client/register"
 	"github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-common/account"
+	"github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-common/relayauth"
 )
 
 const registerUsage = "usage: client register (-email <address> | -wallet-key <path> | -mgmt-key <path>) [-account <id>] [-principal <id>] (-user-key <path> | -wallet-as-key) [-name <name>] [-account-service <url>] [-console <url>] [-chain-id <id>]"
@@ -55,7 +56,7 @@ func runRegister(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	name := fs.String("name", "", "the key's name in the console (default "+register.DefaultName+")")
 	service := fs.String("account-service", testnetAccountService, "the 0G account service: https://host[:port], or http:// for a loopback host; the default is the testnet's")
 	console := fs.String("console", testnetConsole, "the 0G account console, where accounts and keys are managed; the default is the testnet's")
-	chainID := fs.Uint64("chain-id", testnetChainID, "the chain id a wallet sign-in names; the default is the testnet's")
+	chainID := fs.Uint64("chain-id", relayauth.TestnetChainID, "the chain id a wallet sign-in names; the default is the testnet's")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0

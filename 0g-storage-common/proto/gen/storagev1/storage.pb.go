@@ -110,6 +110,18 @@ const (
 	// configured maximum of concurrent Reads; it is never queued. Only Reads
 	// are refused so. ResourceExhausted, with retry set.
 	RefusalReason_REFUSAL_REASON_NODE_BUSY RefusalReason = 10
+	// READ_TICKET_*: a Read on a secure node refused by its ticket
+	// (private-reads-design.md §10.4). PermissionDenied. MISSING: none was sent
+	// and the caller is not the layout. INVALID: malformed, not signed by the
+	// layout service, or neither kind of token. EXPIRED: past its expiry plus
+	// the clock skew. USER_MISMATCH: minted for another reader than the
+	// caller's certificate, or no certificate. OUT_OF_RANGE: the position is
+	// outside its range.
+	RefusalReason_REFUSAL_REASON_READ_TICKET_MISSING       RefusalReason = 11
+	RefusalReason_REFUSAL_REASON_READ_TICKET_INVALID       RefusalReason = 12
+	RefusalReason_REFUSAL_REASON_READ_TICKET_EXPIRED       RefusalReason = 13
+	RefusalReason_REFUSAL_REASON_READ_TICKET_USER_MISMATCH RefusalReason = 14
+	RefusalReason_REFUSAL_REASON_READ_TICKET_OUT_OF_RANGE  RefusalReason = 15
 )
 
 // Enum value maps for RefusalReason.
@@ -126,6 +138,11 @@ var (
 		8:  "REFUSAL_REASON_WRITE_CAPABILITY_USER_MISMATCH",
 		9:  "REFUSAL_REASON_WRITE_CAPABILITY_OUT_OF_RANGE",
 		10: "REFUSAL_REASON_NODE_BUSY",
+		11: "REFUSAL_REASON_READ_TICKET_MISSING",
+		12: "REFUSAL_REASON_READ_TICKET_INVALID",
+		13: "REFUSAL_REASON_READ_TICKET_EXPIRED",
+		14: "REFUSAL_REASON_READ_TICKET_USER_MISMATCH",
+		15: "REFUSAL_REASON_READ_TICKET_OUT_OF_RANGE",
 	}
 	RefusalReason_value = map[string]int32{
 		"REFUSAL_REASON_UNSPECIFIED":                    0,
@@ -139,6 +156,11 @@ var (
 		"REFUSAL_REASON_WRITE_CAPABILITY_USER_MISMATCH": 8,
 		"REFUSAL_REASON_WRITE_CAPABILITY_OUT_OF_RANGE":  9,
 		"REFUSAL_REASON_NODE_BUSY":                      10,
+		"REFUSAL_REASON_READ_TICKET_MISSING":            11,
+		"REFUSAL_REASON_READ_TICKET_INVALID":            12,
+		"REFUSAL_REASON_READ_TICKET_EXPIRED":            13,
+		"REFUSAL_REASON_READ_TICKET_USER_MISMATCH":      14,
+		"REFUSAL_REASON_READ_TICKET_OUT_OF_RANGE":       15,
 	}
 )
 
@@ -347,9 +369,13 @@ func (*WriteResponse) Descriptor() ([]byte, []int) {
 
 // ReadRequest asks for the entry at position.
 type ReadRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Epoch         uint64                 `protobuf:"varint,1,opt,name=epoch,proto3" json:"epoch,omitempty"`
-	Position      uint64                 `protobuf:"varint,2,opt,name=position,proto3" json:"position,omitempty"`
+	state    protoimpl.MessageState `protogen:"open.v1"`
+	Epoch    uint64                 `protobuf:"varint,1,opt,name=epoch,proto3" json:"epoch,omitempty"`
+	Position uint64                 `protobuf:"varint,2,opt,name=position,proto3" json:"position,omitempty"`
+	// ticket is a read ticket the layout minted for the reader, or the
+	// caller's write capability for the position; empty for the layout's own
+	// reads (private-reads-design.md §10.4).
+	Ticket        []byte `protobuf:"bytes,3,opt,name=ticket,proto3" json:"ticket,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -396,6 +422,13 @@ func (x *ReadRequest) GetPosition() uint64 {
 		return x.Position
 	}
 	return 0
+}
+
+func (x *ReadRequest) GetTicket() []byte {
+	if x != nil {
+		return x.Ticket
+	}
+	return nil
 }
 
 // ReadResponse returns the state of the entry; payload is set only when state == DATA.
@@ -764,7 +797,12 @@ type GetMetadataResponse struct {
 	// reserve, sampled every second and never 0 once the disk sets it. The node
 	// refuses new data past it, and the capacity watcher compares used_bytes
 	// against it.
-	QuotaBytes    uint64 `protobuf:"varint,4,opt,name=quota_bytes,json=quotaBytes,proto3" json:"quota_bytes,omitempty"`
+	QuotaBytes uint64 `protobuf:"varint,4,opt,name=quota_bytes,json=quotaBytes,proto3" json:"quota_bytes,omitempty"`
+	// read_protocol is 1 from the build that requires a ticket on Read,
+	// insecure nodes included; 0 on older builds (private-reads-design.md §10.5).
+	ReadProtocol uint32 `protobuf:"varint,5,opt,name=read_protocol,json=readProtocol,proto3" json:"read_protocol,omitempty"`
+	// now is the node's clock, unix seconds, which the layout compares with its own.
+	Now           uint64 `protobuf:"varint,6,opt,name=now,proto3" json:"now,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -823,6 +861,20 @@ func (x *GetMetadataResponse) GetUsedBytes() uint64 {
 func (x *GetMetadataResponse) GetQuotaBytes() uint64 {
 	if x != nil {
 		return x.QuotaBytes
+	}
+	return 0
+}
+
+func (x *GetMetadataResponse) GetReadProtocol() uint32 {
+	if x != nil {
+		return x.ReadProtocol
+	}
+	return 0
+}
+
+func (x *GetMetadataResponse) GetNow() uint64 {
+	if x != nil {
+		return x.Now
 	}
 	return 0
 }
@@ -960,7 +1012,7 @@ func (x *GetEntryStatesResponse) GetLeafHashes() []byte {
 
 var File_storage_v1_storage_proto protoreflect.FileDescriptor
 
-const file_storage_v1_storage_proto_rawDesc = "\x0a\x18storage/v1/storage.proto\x12\x0astorage.v1\"w\x0a\x07Refusal\x121\x0a\x06reason\x18\x01 \x01(\x0e2\x19.storage.v1.RefusalReasonR\x06reason\x12\x14\x0a\x05retry\x18\x02 \x01(\x08R\x05retry\x12#\x0a\x0dcurrent_epoch\x18\x03 \x01(\x04R\x0ccurrentEpoch\"z\x0a\x0cWriteRequest\x12\x14\x0a\x05epoch\x18\x01 \x01(\x04R\x05epoch\x12\x1a\x0a\x08position\x18\x02 \x01(\x04R\x08position\x12\x18\x0a\x07payload\x18\x03 \x01(\x0cR\x07payload\x12\x1e\x0a\x0acapability\x18\x04 \x01(\x0cR\x0acapability\"\x0f\x0a\x0dWriteResponse\"?\x0a\x0bReadRequest\x12\x14\x0a\x05epoch\x18\x01 \x01(\x04R\x05epoch\x12\x1a\x0a\x08position\x18\x02 \x01(\x04R\x08position\"V\x0a\x0cReadResponse\x12,\x0a\x05state\x18\x01 \x01(\x0e2\x16.storage.v1.EntryStateR\x05state\x12\x18\x0a\x07payload\x18\x02 \x01(\x0cR\x07payload\"?\x0a\x0bFillRequest\x12\x14\x0a\x05epoch\x18\x01 \x01(\x04R\x05epoch\x12\x1a\x0a\x08position\x18\x02 \x01(\x04R\x08position\"\x0e\x0a\x0cFillResponse\"A\x0a\x0bTrimRequest\x12\x14\x0a\x05epoch\x18\x01 \x01(\x04R\x05epoch\x12\x1c\x0a\x09positions\x18\x02 \x03(\x04R\x09positions\"\x0e\x0a\x0cTrimResponse\"#\x0a\x0bSealRequest\x12\x14\x0a\x05epoch\x18\x01 \x01(\x04R\x05epoch\"\x0e\x0a\x0cSealResponse\"\x14\x0a\x12GetMetadataRequest\"\x7f\x0a\x13GetMetadataResponse\x12\x14\x0a\x05epoch\x18\x01 \x01(\x04R\x05epoch\x12\x12\x0a\x04tail\x18\x02 \x01(\x04R\x04tail\x12\x1d\x0a\x0aused_bytes\x18\x03 \x01(\x04R\x09usedBytes\x12\x1f\x0a\x0bquota_bytes\x18\x04 \x01(\x04R\x0aquotaBytes\"K\x0a\x15GetEntryStatesRequest\x12\x14\x0a\x05epoch\x18\x01 \x01(\x04R\x05epoch\x12\x1c\x0a\x09positions\x18\x02 \x03(\x04R\x09positions\"\x8c\x01\x0a\x16GetEntryStatesResponse\x12.\x0a\x06states\x18\x01 \x03(\x0e2\x16.storage.v1.EntryStateR\x06states\x12!\x0a\x0cpayload_lens\x18\x02 \x03(\x03R\x0bpayloadLens\x12\x1f\x0a\x0bleaf_hashes\x18\x03 \x01(\x0cR\x0aleafHashes*l\x0a\x0aEntryState\x12\x1b\x0a\x17ENTRY_STATE_UNSPECIFIED\x10\x00\x12\x15\x0a\x11ENTRY_STATE_EMPTY\x10\x01\x12\x14\x0a\x10ENTRY_STATE_DATA\x10\x02\x12\x14\x0a\x10ENTRY_STATE_HOLE\x10\x03*\xbf\x03\x0a\x0dRefusalReason\x12\x1e\x0a\x1aREFUSAL_REASON_UNSPECIFIED\x10\x00\x12\x1c\x0a\x18REFUSAL_REASON_OVERWRITE\x10\x01\x12\x1e\x0a\x1aREFUSAL_REASON_WRONG_EPOCH\x10\x02\x12\x1f\x0a\x1bREFUSAL_REASON_OUT_OF_SPACE\x10\x03\x12%\x0a!REFUSAL_REASON_CAPACITY_EXHAUSTED\x10\x04\x12+\x0a'REFUSAL_REASON_WRITE_CAPABILITY_MISSING\x10\x05\x12+\x0a'REFUSAL_REASON_WRITE_CAPABILITY_INVALID\x10\x06\x12+\x0a'REFUSAL_REASON_WRITE_CAPABILITY_EXPIRED\x10\x07\x121\x0a-REFUSAL_REASON_WRITE_CAPABILITY_USER_MISMATCH\x10\x08\x120\x0a,REFUSAL_REASON_WRITE_CAPABILITY_OUT_OF_RANGE\x10\x09\x12\x1c\x0a\x18REFUSAL_REASON_NODE_BUSY\x10\x0a2\xe0\x03\x0a\x0bStorageUnit\x12<\x0a\x05Write\x12\x18.storage.v1.WriteRequest\x1a\x19.storage.v1.WriteResponse\x129\x0a\x04Read\x12\x17.storage.v1.ReadRequest\x1a\x18.storage.v1.ReadResponse\x129\x0a\x04Fill\x12\x17.storage.v1.FillRequest\x1a\x18.storage.v1.FillResponse\x129\x0a\x04Trim\x12\x17.storage.v1.TrimRequest\x1a\x18.storage.v1.TrimResponse\x129\x0a\x04Seal\x12\x17.storage.v1.SealRequest\x1a\x18.storage.v1.SealResponse\x12N\x0a\x0bGetMetadata\x12\x1e.storage.v1.GetMetadataRequest\x1a\x1f.storage.v1.GetMetadataResponse\x12W\x0a\x0eGetEntryStates\x12!.storage.v1.GetEntryStatesRequest\x1a\".storage.v1.GetEntryStatesResponseB[ZYgithub.com/0gfoundation/0g-storage-v2-sdk/0g-storage-common/proto/gen/storagev1;storagev1b\x06proto3"
+const file_storage_v1_storage_proto_rawDesc = "\x0a\x18storage/v1/storage.proto\x12\x0astorage.v1\"w\x0a\x07Refusal\x121\x0a\x06reason\x18\x01 \x01(\x0e2\x19.storage.v1.RefusalReasonR\x06reason\x12\x14\x0a\x05retry\x18\x02 \x01(\x08R\x05retry\x12#\x0a\x0dcurrent_epoch\x18\x03 \x01(\x04R\x0ccurrentEpoch\"z\x0a\x0cWriteRequest\x12\x14\x0a\x05epoch\x18\x01 \x01(\x04R\x05epoch\x12\x1a\x0a\x08position\x18\x02 \x01(\x04R\x08position\x12\x18\x0a\x07payload\x18\x03 \x01(\x0cR\x07payload\x12\x1e\x0a\x0acapability\x18\x04 \x01(\x0cR\x0acapability\"\x0f\x0a\x0dWriteResponse\"W\x0a\x0bReadRequest\x12\x14\x0a\x05epoch\x18\x01 \x01(\x04R\x05epoch\x12\x1a\x0a\x08position\x18\x02 \x01(\x04R\x08position\x12\x16\x0a\x06ticket\x18\x03 \x01(\x0cR\x06ticket\"V\x0a\x0cReadResponse\x12,\x0a\x05state\x18\x01 \x01(\x0e2\x16.storage.v1.EntryStateR\x05state\x12\x18\x0a\x07payload\x18\x02 \x01(\x0cR\x07payload\"?\x0a\x0bFillRequest\x12\x14\x0a\x05epoch\x18\x01 \x01(\x04R\x05epoch\x12\x1a\x0a\x08position\x18\x02 \x01(\x04R\x08position\"\x0e\x0a\x0cFillResponse\"A\x0a\x0bTrimRequest\x12\x14\x0a\x05epoch\x18\x01 \x01(\x04R\x05epoch\x12\x1c\x0a\x09positions\x18\x02 \x03(\x04R\x09positions\"\x0e\x0a\x0cTrimResponse\"#\x0a\x0bSealRequest\x12\x14\x0a\x05epoch\x18\x01 \x01(\x04R\x05epoch\"\x0e\x0a\x0cSealResponse\"\x14\x0a\x12GetMetadataRequest\"\xb6\x01\x0a\x13GetMetadataResponse\x12\x14\x0a\x05epoch\x18\x01 \x01(\x04R\x05epoch\x12\x12\x0a\x04tail\x18\x02 \x01(\x04R\x04tail\x12\x1d\x0a\x0aused_bytes\x18\x03 \x01(\x04R\x09usedBytes\x12\x1f\x0a\x0bquota_bytes\x18\x04 \x01(\x04R\x0aquotaBytes\x12#\x0a\x0dread_protocol\x18\x05 \x01(\x0dR\x0creadProtocol\x12\x10\x0a\x03now\x18\x06 \x01(\x04R\x03now\"K\x0a\x15GetEntryStatesRequest\x12\x14\x0a\x05epoch\x18\x01 \x01(\x04R\x05epoch\x12\x1c\x0a\x09positions\x18\x02 \x03(\x04R\x09positions\"\x8c\x01\x0a\x16GetEntryStatesResponse\x12.\x0a\x06states\x18\x01 \x03(\x0e2\x16.storage.v1.EntryStateR\x06states\x12!\x0a\x0cpayload_lens\x18\x02 \x03(\x03R\x0bpayloadLens\x12\x1f\x0a\x0bleaf_hashes\x18\x03 \x01(\x0cR\x0aleafHashes*l\x0a\x0aEntryState\x12\x1b\x0a\x17ENTRY_STATE_UNSPECIFIED\x10\x00\x12\x15\x0a\x11ENTRY_STATE_EMPTY\x10\x01\x12\x14\x0a\x10ENTRY_STATE_DATA\x10\x02\x12\x14\x0a\x10ENTRY_STATE_HOLE\x10\x03*\x92\x05\x0a\x0dRefusalReason\x12\x1e\x0a\x1aREFUSAL_REASON_UNSPECIFIED\x10\x00\x12\x1c\x0a\x18REFUSAL_REASON_OVERWRITE\x10\x01\x12\x1e\x0a\x1aREFUSAL_REASON_WRONG_EPOCH\x10\x02\x12\x1f\x0a\x1bREFUSAL_REASON_OUT_OF_SPACE\x10\x03\x12%\x0a!REFUSAL_REASON_CAPACITY_EXHAUSTED\x10\x04\x12+\x0a'REFUSAL_REASON_WRITE_CAPABILITY_MISSING\x10\x05\x12+\x0a'REFUSAL_REASON_WRITE_CAPABILITY_INVALID\x10\x06\x12+\x0a'REFUSAL_REASON_WRITE_CAPABILITY_EXPIRED\x10\x07\x121\x0a-REFUSAL_REASON_WRITE_CAPABILITY_USER_MISMATCH\x10\x08\x120\x0a,REFUSAL_REASON_WRITE_CAPABILITY_OUT_OF_RANGE\x10\x09\x12\x1c\x0a\x18REFUSAL_REASON_NODE_BUSY\x10\x0a\x12&\x0a\"REFUSAL_REASON_READ_TICKET_MISSING\x10\x0b\x12&\x0a\"REFUSAL_REASON_READ_TICKET_INVALID\x10\x0c\x12&\x0a\"REFUSAL_REASON_READ_TICKET_EXPIRED\x10\x0d\x12,\x0a(REFUSAL_REASON_READ_TICKET_USER_MISMATCH\x10\x0e\x12+\x0a'REFUSAL_REASON_READ_TICKET_OUT_OF_RANGE\x10\x0f2\xe0\x03\x0a\x0bStorageUnit\x12<\x0a\x05Write\x12\x18.storage.v1.WriteRequest\x1a\x19.storage.v1.WriteResponse\x129\x0a\x04Read\x12\x17.storage.v1.ReadRequest\x1a\x18.storage.v1.ReadResponse\x129\x0a\x04Fill\x12\x17.storage.v1.FillRequest\x1a\x18.storage.v1.FillResponse\x129\x0a\x04Trim\x12\x17.storage.v1.TrimRequest\x1a\x18.storage.v1.TrimResponse\x129\x0a\x04Seal\x12\x17.storage.v1.SealRequest\x1a\x18.storage.v1.SealResponse\x12N\x0a\x0bGetMetadata\x12\x1e.storage.v1.GetMetadataRequest\x1a\x1f.storage.v1.GetMetadataResponse\x12W\x0a\x0eGetEntryStates\x12!.storage.v1.GetEntryStatesRequest\x1a\".storage.v1.GetEntryStatesResponseB[ZYgithub.com/0gfoundation/0g-storage-v2-sdk/0g-storage-common/proto/gen/storagev1;storagev1b\x06proto3"
 
 var (
 	file_storage_v1_storage_proto_rawDescOnce sync.Once

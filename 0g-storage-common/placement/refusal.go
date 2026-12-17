@@ -16,21 +16,37 @@ func RefusalOf(err error) (*layoutv1.Refusal, bool) {
 
 // Refuse builds every reasoned refusal the layout sends but an account's
 // (RefuseAccount): code and msg, and a Refusal whose retry is the one rule —
-// true for a reconfiguration in progress, a stripe down and no hot node free
-// alone, which clear with no one acting on the request. Refuse and
-// RefuseAccount are the one encoder in Go, beside RefusalOf, on
-// rpcdetail.Status: the layout builds every refusal through them, and the
-// vector generator writes refusals.json with them. REFUSAL_REASON_ACCOUNT
-// panics: an account refusal without its account reason and console leaves
-// the client nothing to act on, so only RefuseAccount builds one.
+// true for a reconfiguration in progress, a stripe down, no hot node free, an
+// owner's outside admissions busy and a key's KV reads past their rate alone,
+// which clear with no one acting on the request. Refuse and RefuseAccount are
+// the one encoder in Go, beside RefusalOf, on rpcdetail.Status: the layout
+// builds every refusal through them, and the vector generator writes
+// refusals.json with them.
+// REFUSAL_REASON_ACCOUNT panics: an account refusal without its account
+// reason and console leaves the client nothing to act on, so only
+// RefuseAccount builds one.
 func Refuse(code codes.Code, reason layoutv1.RefusalReason, msg string) error {
 	if reason == layoutv1.RefusalReason_REFUSAL_REASON_ACCOUNT {
 		panic("placement: an account refusal is built by RefuseAccount")
 	}
 	retry := reason == layoutv1.RefusalReason_REFUSAL_REASON_RECONFIG_PENDING ||
 		reason == layoutv1.RefusalReason_REFUSAL_REASON_STRIPE_DOWN ||
-		reason == layoutv1.RefusalReason_REFUSAL_REASON_NO_HOT_NODE
+		reason == layoutv1.RefusalReason_REFUSAL_REASON_NO_HOT_NODE ||
+		reason == layoutv1.RefusalReason_REFUSAL_REASON_HOT_BUSY ||
+		reason == layoutv1.RefusalReason_REFUSAL_REASON_KV_READ_RATE
 	return rpcdetail.Status(code, msg, &layoutv1.Refusal{Reason: reason, Retry: retry})
+}
+
+// RefuseMismatch refuses a relayed visibility change that does not order
+// after the file's last one: AUTHORIZATION_MISMATCH, PermissionDenied, not
+// retried, carrying changedAt, max(the visibility row's changed_at, the
+// file's submitted_at − 1), so one re-sign at max(now, changedAt + 1) passes
+// (private-reads-design.md §5.3). The one refusal with a changed_at.
+func RefuseMismatch(changedAt int64, msg string) error {
+	return rpcdetail.Status(codes.PermissionDenied, msg, &layoutv1.Refusal{
+		Reason:    layoutv1.RefusalReason_REFUSAL_REASON_AUTHORIZATION_MISMATCH,
+		ChangedAt: changedAt,
+	})
 }
 
 // The account reasons the layout names itself, resolving a signing key

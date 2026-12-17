@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"slices"
 	"testing"
 
@@ -92,5 +93,77 @@ func TestCheckListSize(t *testing.T) {
 	}
 	if err := CheckListSize(MaxListSize + 1); !errors.Is(err, ErrNotObject) {
 		t.Errorf("CheckListSize(%d) = %v, want ErrNotObject", MaxListSize+1, err)
+	}
+}
+
+// trailerBytes is piece i's trailer in list l.
+func trailerBytes(l List, i int) []byte {
+	tr := Trailer(l.ContentID, i, len(l.Pieces))
+	return tr[:]
+}
+
+// An object's list names its pieces, and each aligned piece's stored last
+// leaf is its trailer's: what the layout checks a claimed piece against
+// (private-reads-design.md §6.3).
+func TestListLocatesPiecesAndTheirTrailers(t *testing.T) {
+	for _, c := range []struct{ chunk, piece int64 }{{256, 512}, {16, 64}} { // at 16 the trailer spans three chunks
+		t.Run(fmt.Sprint(c.chunk), func(t *testing.T) { checkListLocates(t, c.chunk, c.piece) })
+	}
+}
+
+func checkListLocates(t *testing.T, chunk, piece int64) {
+	data := make([]byte, 2*piece+17)
+	for i := range data {
+		data[i] = byte(i * 7)
+	}
+	res, err := Compute(bytes.NewReader(data), int64(len(data)), chunk, piece) // 3 pieces: piece, piece, 17
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := ID(res.List.Encode(), chunk); got != res.ID {
+		t.Fatalf("ID = %x, want Compute's %x", got, res.ID)
+	}
+	for i, h := range res.List.Pieces {
+		if j, ok := res.List.PieceIndex(h); !ok || j != i {
+			t.Errorf("PieceIndex(piece %d) = %d, %v", i, j, ok)
+		}
+	}
+	if _, ok := res.List.PieceIndex(datahash.Hash{1}); ok {
+		t.Error("PieceIndex of a hash the list does not name = found")
+	}
+	for i := range 2 { // the aligned pieces: their stored bytes end with the trailer in a chunk of its own
+		stored := append(bytes.Clone(data[int64(i)*piece:int64(i+1)*piece]), trailerBytes(res.List, i)...)
+		sr, err := datahash.Compute(bytes.NewReader(stored), int64(len(stored)), chunk)
+		if err != nil || sr.DataHash != res.List.Pieces[i] {
+			t.Fatalf("piece %d's stored bytes hash to %x (%v), want the list's %x", i, sr.DataHash, err, res.List.Pieces[i])
+		}
+		if got, last := res.List.TrailerLeaf(i, chunk), sr.Leaves[len(sr.Leaves)-1]; got != last {
+			t.Errorf("TrailerLeaf(%d) = %x, want the stored last leaf %x", i, got, last)
+		}
+	}
+}
+
+// A list naming one hash twice locates the first.
+func TestPieceIndexTakesTheFirstOfRepeatedPieces(t *testing.T) {
+	pieces := hashes(4)
+	pieces[3] = pieces[1]
+	if i, ok := (List{Pieces: pieces}).PieceIndex(pieces[1]); !ok || i != 1 {
+		t.Errorf("PieceIndex of a repeated piece = %d, %v; want 1", i, ok)
+	}
+}
+
+// ID hashes any bytes, a list or not, as a file: the relayer takes a list's
+// hash before decoding it.
+func TestIDOfAnyBytesIsTheirDataHash(t *testing.T) {
+	b := make([]byte, HeaderSize-1)
+	for i := range b {
+		b[i] = byte(i)
+	}
+	want, err := datahash.Compute(bytes.NewReader(b), int64(len(b)), 16)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := ID(b, 16); got != want.DataHash {
+		t.Errorf("ID of %d bytes = %x, want their data hash %x", len(b), got, want.DataHash)
 	}
 }

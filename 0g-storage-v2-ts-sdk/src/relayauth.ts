@@ -1,5 +1,6 @@
 import { secp256k1 } from "@noble/curves/secp256k1.js";
 import { TypedDataEncoder, getBytes, type TypedDataField } from "ethers";
+import { UsageError } from "./errors.js";
 
 // The statements a user signs for a relayer to carry (relayer-design.md §3),
 // as Go's relayauth package encodes and signs them: EIP-712 typed data, so a
@@ -12,11 +13,26 @@ import { TypedDataEncoder, getBytes, type TypedDataField } from "ethers";
 //   HotDownload(bytes32 dataHash,uint64 signedAt)
 //   Standing(uint64 signedAt)
 //   List(uint64 signedAt)
+//   KVCall(address instance,string method,bytes32 bodyHash,uint64 signedAt)
+//   Publish(bytes32 dataHash,uint64 signedAt)
+//   PublishObject(bytes32 dataHash,uint64 signedAt)
+//   Unpublish(bytes32 dataHash,uint64 signedAt)
+//   EndReadGrants(bytes32 dataHash,uint64 signedAt)
+//   Read(bytes32 dataHash,uint64 signedAt,uint64 expiresAt)
+//   ReadObject(bytes32 objectId,uint64 signedAt,uint64 expiresAt)
 //
 // signed by the user's key as 65 bytes, R ‖ S ‖ V with V in {0, 1}. A
 // HotDownload has a Delete's fields: only its type hash tells it apart. A
 // Standing and a List name no content, so they too differ in their type
-// hashes alone.
+// hashes alone. A KVCall is one call to a guarded KV instance
+// (kv-remote-access-design.md §4): the instance's operator address, the
+// call's full gRPC path and the SHA-256 of its first message as sent. No
+// relayer carries it. The visibility statements (private-reads-design.md
+// §8.4) open a file to every reader, as a file or as an object, close it, or
+// end its read grants; each has a Delete's fields and its own type hash. A
+// Read and a ReadObject are read grants (§6.1): a bearer token for one
+// file's bytes, or an object and its pieces, until expiresAt. No relayer
+// carries them as a signed call's statement; they travel as encoded grants (below).
 
 export const NAME = "0G Storage";
 export const VERSION = "1";
@@ -36,13 +52,20 @@ export interface Domain {
 // ticket to a paid download of dataHash, billed to the signer
 // (hot-storage-design.md §3.1), a Standing the read of the signer's account's
 // standing and a List the listing of its files (storage-accounts-design.md
-// §6). signedAt is unix seconds.
+// §6), a KVCall one call to a KV instance; a Publish, a PublishObject, an
+// Unpublish and an EndReadGrants change the visibility of the signer's file
+// with dataHash; a Read grants dataHash's bytes and a ReadObject the object
+// objectId until expiresAt. signedAt and expiresAt are unix seconds.
 export type Statement =
   | { kind: "Upload"; dataHash: Uint8Array; fileSize: bigint; signedAt: bigint }
   | { kind: "Delete"; dataHash: Uint8Array; signedAt: bigint }
   | { kind: "HotDownload"; dataHash: Uint8Array; signedAt: bigint }
   | { kind: "Standing"; signedAt: bigint }
-  | { kind: "List"; signedAt: bigint };
+  | { kind: "List"; signedAt: bigint }
+  | { kind: "KVCall"; instance: string; method: string; bodyHash: Uint8Array; signedAt: bigint }
+  | { kind: "Publish" | "PublishObject" | "Unpublish" | "EndReadGrants"; dataHash: Uint8Array; signedAt: bigint }
+  | { kind: "Read"; dataHash: Uint8Array; signedAt: bigint; expiresAt: bigint }
+  | { kind: "ReadObject"; objectId: Uint8Array; signedAt: bigint; expiresAt: bigint };
 
 const TYPES: Record<Statement["kind"], TypedDataField[]> = {
   Upload: [{ name: "dataHash", type: "bytes32" }, { name: "fileSize", type: "uint64" }, { name: "signedAt", type: "uint64" }],
@@ -50,6 +73,18 @@ const TYPES: Record<Statement["kind"], TypedDataField[]> = {
   HotDownload: [{ name: "dataHash", type: "bytes32" }, { name: "signedAt", type: "uint64" }],
   Standing: [{ name: "signedAt", type: "uint64" }],
   List: [{ name: "signedAt", type: "uint64" }],
+  KVCall: [
+    { name: "instance", type: "address" },
+    { name: "method", type: "string" },
+    { name: "bodyHash", type: "bytes32" },
+    { name: "signedAt", type: "uint64" },
+  ],
+  Publish: [{ name: "dataHash", type: "bytes32" }, { name: "signedAt", type: "uint64" }],
+  PublishObject: [{ name: "dataHash", type: "bytes32" }, { name: "signedAt", type: "uint64" }],
+  Unpublish: [{ name: "dataHash", type: "bytes32" }, { name: "signedAt", type: "uint64" }],
+  EndReadGrants: [{ name: "dataHash", type: "bytes32" }, { name: "signedAt", type: "uint64" }],
+  Read: [{ name: "dataHash", type: "bytes32" }, { name: "signedAt", type: "uint64" }, { name: "expiresAt", type: "uint64" }],
+  ReadObject: [{ name: "objectId", type: "bytes32" }, { name: "signedAt", type: "uint64" }, { name: "expiresAt", type: "uint64" }],
 };
 
 const domainOf = (d: Domain) => ({ name: NAME, version: VERSION, chainId: d.chainId, verifyingContract: d.verifyingContract });
@@ -62,10 +97,20 @@ function valueOf(s: Statement): Record<string, unknown> {
       return { dataHash: s.dataHash, fileSize: s.fileSize, signedAt: s.signedAt };
     case "Delete":
     case "HotDownload":
+    case "Publish":
+    case "PublishObject":
+    case "Unpublish":
+    case "EndReadGrants":
       return { dataHash: s.dataHash, signedAt: s.signedAt };
     case "Standing":
     case "List":
       return { signedAt: s.signedAt };
+    case "KVCall":
+      return { instance: s.instance, method: s.method, bodyHash: s.bodyHash, signedAt: s.signedAt };
+    case "Read":
+      return { dataHash: s.dataHash, signedAt: s.signedAt, expiresAt: s.expiresAt };
+    case "ReadObject":
+      return { objectId: s.objectId, signedAt: s.signedAt, expiresAt: s.expiresAt };
   }
 }
 
@@ -92,4 +137,76 @@ export function sign(d: Domain, s: Statement, key: Uint8Array): Uint8Array {
   sig.set(rec.subarray(1), 0); // noble puts V first; the statement has it last
   sig[64] = rec[0]!;
   return sig;
+}
+
+// A read grant's sizes and its longest life (private-reads-design.md §6.1):
+// type (1) ‖ hash (32) ‖ signedAt (8) ‖ expiresAt (8) ‖ signature (65),
+// integers big-endian, as unpadded base64url.
+export const GRANT_SIZE = 114;
+export const GRANT_ENCODED_LEN = 152;
+// MAX_GRANT_LIFE_SECS is the longest a grant may live, from its signedAt to
+// its expiresAt: the layout's [read] grant_max_secs ceiling and the bound on
+// a share.
+export const MAX_GRANT_LIFE_SECS = 604800n;
+
+const GRANT_READ = 1;
+const GRANT_READ_OBJECT = 2;
+const GRANT_TEXT = /^[A-Za-z0-9_-]{152}$/;
+
+// Grant is a signed Read (object false) or ReadObject statement: a bearer
+// token that lets whoever holds it download one file, or an object and its
+// pieces, until expiresAt, billed to the signer's account. It names no
+// reader. hash is the file's data hash or the object id. The SDK signs,
+// encodes and decodes grants and verifies none: the relayer and the layout
+// check them.
+export interface Grant {
+  object: boolean;
+  hash: Uint8Array;
+  signedAt: bigint;
+  expiresAt: bigint;
+  signature: Uint8Array;
+}
+
+const statementOfGrant = (g: Omit<Grant, "signature">): Statement =>
+  g.object
+    ? { kind: "ReadObject", objectId: g.hash, signedAt: g.signedAt, expiresAt: g.expiresAt }
+    : { kind: "Read", dataHash: g.hash, signedAt: g.signedAt, expiresAt: g.expiresAt };
+
+// signGrant signs g's Read or ReadObject statement under d with key.
+export function signGrant(d: Domain, g: Omit<Grant, "signature">, key: Uint8Array): Grant {
+  return { object: g.object, hash: g.hash, signedAt: g.signedAt, expiresAt: g.expiresAt, signature: sign(d, statementOfGrant(g), key) };
+}
+
+// encodeGrant is g's 152 characters, as a link's ?grant= carries them.
+export function encodeGrant(g: Grant): string {
+  const b = Buffer.alloc(GRANT_SIZE);
+  b[0] = g.object ? GRANT_READ_OBJECT : GRANT_READ;
+  b.set(g.hash, 1);
+  b.writeBigUInt64BE(g.signedAt, 33);
+  b.writeBigUInt64BE(g.expiresAt, 41);
+  b.set(g.signature, 49);
+  return b.toString("base64url");
+}
+
+// decodeGrant parses a grant from exactly its 152 characters: padding, the
+// standard alphabet, whitespace, another length and a type other than 1 or 2
+// are refused, so a grant pasted with a stray character never reads as a
+// neighbouring one. It checks the form alone, never the signature.
+export function decodeGrant(s: string): Grant {
+  // Node's base64url decoder skips what it does not know, so the text is
+  // checked before it is decoded.
+  if (!GRANT_TEXT.test(s)) {
+    throw new UsageError(`a read grant is ${GRANT_ENCODED_LEN} base64url characters, without padding or spaces`);
+  }
+  const b = Buffer.from(s, "base64url");
+  if (b.length !== GRANT_SIZE || (b[0] !== GRANT_READ && b[0] !== GRANT_READ_OBJECT)) {
+    throw new UsageError("a read grant's type is 1 (a file) or 2 (an object)");
+  }
+  return {
+    object: b[0] === GRANT_READ_OBJECT,
+    hash: new Uint8Array(b.subarray(1, 33)),
+    signedAt: b.readBigUInt64BE(33),
+    expiresAt: b.readBigUInt64BE(41),
+    signature: new Uint8Array(b.subarray(49)),
+  };
 }

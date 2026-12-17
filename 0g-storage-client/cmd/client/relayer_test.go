@@ -17,6 +17,7 @@ import (
 	"github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-client/internal/relayfake"
 	"github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-client/transfer"
 	layoutv1 "github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-common/proto/gen/layoutv1"
+	"github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-common/relayauth"
 )
 
 // relayerArgs go through f, signing on its domain.
@@ -74,8 +75,8 @@ func parseRelayerFlags(t *testing.T, args ...string) relayerFlags {
 // -relayer "" is the direct path whatever the layout.
 func TestRelayerFlagsDefaultToTheTestnet(t *testing.T) {
 	rf := parseRelayerFlags(t)
-	if rf.effective() != "https://galileo-storage-v2-relayer.0g.ai" || *rf.chainID != 16602 || *rf.payouts != testnetStoragePayouts || rf.names() {
-		t.Fatalf("defaults: relayer %q (named %v) -chain-id %d -payouts %s", rf.effective(), rf.names(), *rf.chainID, *rf.payouts)
+	if rf.effective() != "https://galileo-storage-v2-relayer.0g.ai" || *rf.chainID != 16602 || *rf.payouts != relayauth.TestnetStoragePayouts {
+		t.Fatalf("defaults: relayer %q -chain-id %d -payouts %s", rf.effective(), *rf.chainID, *rf.payouts)
 	}
 	rf = parseRelayerFlags(t, "-payouts", relayfake.Domain.VerifyingContract.Hex())
 	if c, err := rf.client(nil); c == nil || err != nil {
@@ -83,14 +84,14 @@ func TestRelayerFlagsDefaultToTheTestnet(t *testing.T) {
 	}
 	for _, args := range [][]string{{"-layout", "127.0.0.1:9100"}, {"-relayer", ""}, {"-relayer", "", "-layout", "127.0.0.1:9100"}} {
 		rf := parseRelayerFlags(t, args...)
-		if c, err := rf.client(nil); c != nil || err != nil || rf.names() {
-			t.Fatalf("%q gave %v, %v (named %v); want the direct path, no relayer named", args, c, err, rf.names())
+		if c, err := rf.client(nil); c != nil || err != nil {
+			t.Fatalf("%q gave %v, %v; want the direct path", args, c, err)
 		}
 	}
 	rf = parseRelayerFlags(t, "-layout", "127.0.0.1:9100", "-relayer", "https://relayer.example", "-chain-id", "7",
 		"-payouts", relayfake.Domain.VerifyingContract.Hex())
-	if rf.effective() != "https://relayer.example" || !rf.names() {
-		t.Fatalf("-layout and -relayer: relayer %q (named %v)", rf.effective(), rf.names())
+	if rf.effective() != "https://relayer.example" {
+		t.Fatalf("-layout and -relayer: relayer %q", rf.effective())
 	}
 	if c, err := rf.client(nil); c == nil || err != nil {
 		t.Fatalf("-relayer https://relayer.example gave %v, %v", c, err)
@@ -114,7 +115,7 @@ func TestRelayerFlagsRefused(t *testing.T) {
 			"list":   func() int { c, _, _ := runVerb(list, append(flags, "-user-key", key)...); return c },
 			"download": func() int {
 				var stderr strings.Builder
-				return runDownload(append(flags, "-hash", hash, "-out", filepath.Join(t.TempDir(), "out")), &stderr)
+				return runDownload(append(flags, "-hash", hash, "-user-key", key, "-out", filepath.Join(t.TempDir(), "out")), &stderr)
 			},
 		} {
 			if code := run(); code != 2 {
@@ -170,8 +171,8 @@ func TestRelayerOfAnotherDomainRefused(t *testing.T) {
 }
 
 // upload -relayer stores the file through the relayer, billed to the key's
-// address, and writes the manifest from the reservation's start and the
-// moved map, as a direct upload writes it.
+// address, completes it with the moved map, and writes the manifest, as a
+// direct upload writes it.
 func TestUploadThroughTheRelayer(t *testing.T) {
 	f := relayfake.New(t)
 	f.OnPart = func(_ *relayfake.Upload, from, _ int) *relayfake.PartPlan {
@@ -183,16 +184,19 @@ func TestUploadThroughTheRelayer(t *testing.T) {
 		t.Fatalf("exit %d, stdout %q, stderr %q", code, stdout, stderr)
 	}
 	m, err := transfer.LoadManifest(manifest)
-	if err != nil || m.Validate() != nil || len(m.Positions) != 4 || m.Positions[2] != 77 || m.Positions[3] != 3 {
-		t.Fatalf("manifest = %+v, %v; want chunk 2 where it moved", m, err)
+	if err != nil || m.Validate() != nil || m.FileSize != int64(len("the quick brown")) {
+		t.Fatalf("manifest = %+v, %v; want the file's", m, err)
+	}
+	if cs := f.Completes(); len(cs) == 0 || cs[len(cs)-1][2] != 77 || len(cs[len(cs)-1]) != 1 {
+		t.Fatalf("completions %v; want chunk 2 completed where it moved", cs)
 	}
 	if u := f.Upload(1); u.User.Hex() != user || !u.Available {
 		t.Fatalf("the upload is %s's, available %v; want %s's", u.User.Hex(), u.Available, user)
 	}
 }
 
-// A dedup through the relayer keeps a manifest of this content and removes
-// one of other content, which the relayer's API cannot rewrite.
+// A dedup through the relayer saves the manifest the client computed, over
+// whatever was at the path: the relayer is asked for nothing more.
 func TestUploadThroughTheRelayerDedup(t *testing.T) {
 	f := relayfake.New(t)
 	file, manifest, key, _ := relayedFile(t, "dedup me")
@@ -200,21 +204,19 @@ func TestUploadThroughTheRelayerDedup(t *testing.T) {
 	if code, _, stderr := runVerb(upload, args...); code != 0 {
 		t.Fatalf("first upload: exit %d, %s", code, stderr)
 	}
-	code, stdout, _ := runVerb(upload, args...)
-	if code != 0 || !strings.Contains(stdout, "fileId=1 dedup") {
-		t.Fatalf("again: exit %d, stdout %q", code, stdout)
-	}
-	if m, err := transfer.LoadManifest(manifest); err != nil || len(m.Positions) != 2 {
-		t.Fatalf("the manifest of this content = %+v, %v; want it kept", m, err)
+	mine, err := transfer.LoadManifest(manifest)
+	if err != nil {
+		t.Fatal(err)
 	}
 	if err := otherManifest.Save(manifest); err != nil {
 		t.Fatal(err)
 	}
-	if code, _, stderr := runVerb(upload, args...); code != 0 || !strings.Contains(stderr, "removed the manifest") {
-		t.Fatalf("over another manifest: exit %d, stderr %q", code, stderr)
+	code, stdout, _ := runVerb(upload, args...)
+	if code != 0 || !strings.Contains(stdout, "fileId=1 dedup") {
+		t.Fatalf("again: exit %d, stdout %q", code, stdout)
 	}
-	if _, err := os.Stat(manifest); !errors.Is(err, fs.ErrNotExist) {
-		t.Fatalf("stat %s = %v, want the other content's manifest removed", manifest, err)
+	if m, err := transfer.LoadManifest(manifest); err != nil || !sameContent(m, mine) {
+		t.Fatalf("the manifest after the dedup = %+v, %v; want this content's %+v", m, err, mine)
 	}
 }
 
@@ -231,7 +233,7 @@ func TestUploadThroughTheRelayerFails(t *testing.T) {
 	if code != 1 || !strings.Contains(stdout, "not yet available") {
 		t.Fatalf("exit %d, stdout %q; want 1 and not yet available", code, stdout)
 	}
-	if m, err := transfer.LoadManifest(manifest); err != nil || len(m.Positions) != 2 {
+	if m, err := transfer.LoadManifest(manifest); err != nil || m.FileSize != 8 || m.Validate() != nil {
 		t.Fatalf("manifest = %+v, %v; want the manifest so far", m, err)
 	}
 	g := relayfake.New(t)
@@ -257,7 +259,7 @@ func TestUploadThroughTheRelayerMismatches(t *testing.T) {
 	if code != 1 || !strings.Contains(stdout, "not yet available") || !strings.Contains(stdout, "HASH_MISMATCH") {
 		t.Fatalf("hash mismatch: exit %d, stdout %q; want 1, not yet available, naming HASH_MISMATCH", code, stdout)
 	}
-	if m, err := transfer.LoadManifest(manifest); err != nil || len(m.Positions) != 2 {
+	if m, err := transfer.LoadManifest(manifest); err != nil || m.FileSize != 8 || m.Validate() != nil {
 		t.Fatalf("manifest = %+v, %v; want the manifest so far", m, err)
 	}
 	g := relayfake.New(t)
@@ -273,12 +275,12 @@ func TestUploadThroughTheRelayerMismatches(t *testing.T) {
 	}
 }
 
-// download -hash -relayer writes the file the relayer streams to -out;
-// -relayer with -manifest is a usage error naming the relayed reads, a
-// manifest's positions being read directly.
+// download -hash reads the key's file hot through the relayer, on a ticket
+// the key signs for, and writes it to -out.
 func TestDownloadThroughTheRelayer(t *testing.T) {
 	f := relayfake.New(t)
-	file, manifest, key, _ := relayedFile(t, "the quick brown fox")
+	f.AddHotNode(t, 7)
+	file, manifest, key, user := relayedFile(t, "the quick brown fox")
 	if code, _, stderr := runVerb(upload, append(relayerArgs(f), "-file", file, "-user-key", key)...); code != 0 {
 		t.Fatalf("upload: exit %d, %s", code, stderr)
 	}
@@ -288,15 +290,14 @@ func TestDownloadThroughTheRelayer(t *testing.T) {
 	}
 	out := filepath.Join(t.TempDir(), "out")
 	var stderr strings.Builder
-	if code := runDownload(append(relayerArgs(f), "-hash", m.DataHash, "-out", out), &stderr); code != 0 {
+	if code := runDownload(append(relayerArgs(f), "-hash", m.DataHash, "-user-key", key, "-out", out), &stderr); code != 0 {
 		t.Fatalf("download: exit %d, %s", code, stderr.String())
 	}
 	if b, err := os.ReadFile(out); err != nil || string(b) != "the quick brown fox" {
 		t.Fatalf("-out holds %q, %v", b, err)
 	}
-	stderr.Reset()
-	if code := runDownload(append(relayerArgs(f), "-manifest", manifest, "-out", out), &stderr); code != 2 || !strings.Contains(stderr.String(), "-hash or -object") {
-		t.Fatalf("download -manifest -relayer: exit %d, stderr %q; want the usage error naming -hash and -object", code, stderr.String())
+	if got := f.TicketAsks(); len(got) != 1 || got[0].User.Hex() != user {
+		t.Fatalf("tickets %+v; want one, signed by %s", got, user)
 	}
 }
 
@@ -321,8 +322,9 @@ func TestDeleteThroughTheRelayer(t *testing.T) {
 	}
 }
 
-// list -relayer prints the key's files newest first, a page at a time, the
-// next page's -before last; another key lists none of them.
+// list -relayer prints the key's files newest first, each with its
+// visibility, a page at a time, the next page's -before last; another key
+// lists none of them.
 func TestListThroughTheRelayer(t *testing.T) {
 	f := relayfake.New(t)
 	k, _ := testKeyHex(t)
@@ -336,10 +338,12 @@ func TestListThroughTheRelayer(t *testing.T) {
 			t.Fatalf("upload: exit %d, %s", code, stderr)
 		}
 	}
+	f.SetVisibility(3, relayfake.FileVisibility{Public: true})
 	code, stdout, stderr := runVerb(list, append(relayerArgs(f), "-user-key", key, "-limit", "2")...)
 	lines := strings.Split(strings.TrimSuffix(stdout, "\n"), "\n")
 	if code != 0 || len(lines) != 3 || !strings.Contains(lines[0], "fileId=3 ") || !strings.Contains(lines[0], "size=2 ") ||
-		!strings.Contains(lines[0], "availableAt=2026-09-21T") || !strings.Contains(lines[1], "fileId=2 ") || lines[2] != "client: list: more: -before 2" {
+		!strings.Contains(lines[0], "availableAt=2026-09-21T") || !strings.HasSuffix(lines[0], " visibility=public") ||
+		!strings.Contains(lines[1], "fileId=2 ") || !strings.HasSuffix(lines[1], " visibility=private") || lines[2] != "client: list: more: -before 2" {
 		t.Fatalf("first page: exit %d, stdout %q, stderr %q", code, stdout, stderr)
 	}
 	if code, stdout, _ := runVerb(list, append(relayerArgs(f), "-user-key", key, "-before", "2")...); code != 0 || strings.Count(stdout, "\n") != 1 || !strings.Contains(stdout, "fileId=1 ") {
@@ -385,7 +389,7 @@ func TestListNeedsNoUser(t *testing.T) {
 	t.Cleanup(gs.Stop)
 	k, user := testKeyHex(t)
 	code, stdout, stderr := runVerb(list, "-layout", lis.Addr().String(), "-insecure-transport", "-user-key", keyFile(t, k, 0o600), "-limit", "1", "-before", "12")
-	want := "client: list: fileId=9 dataHash=" + strings.Repeat("00", 32) + " size=320 availableAt=2026-09-21T14:13:20Z\nclient: list: more: -before 9\n"
+	want := "client: list: fileId=9 dataHash=" + strings.Repeat("00", 32) + " size=320 availableAt=2026-09-21T14:13:20Z visibility=private\nclient: list: more: -before 9\n"
 	if code != 0 || stdout != want {
 		t.Fatalf("exit %d, stdout %q, stderr %q; want %q", code, stdout, stderr, want)
 	}

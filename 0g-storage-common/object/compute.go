@@ -94,8 +94,7 @@ func Compute(r io.Reader, size, chunkSize, pieceSize int64) (Result, error) {
 		stored := append(kept, leaves(append(tail, tr[:]...), chunkSize)...)
 		res.List.Pieces[n-1] = datahash.Of(chunkSize, lastSize+TrailerSize, datahash.Root(stored))
 	}
-	list := res.List.Encode()
-	res.ID = datahash.Of(chunkSize, int64(len(list)), datahash.Root(leaves(list, chunkSize)))
+	res.ID = ID(res.List.Encode(), chunkSize)
 	return res, nil
 }
 

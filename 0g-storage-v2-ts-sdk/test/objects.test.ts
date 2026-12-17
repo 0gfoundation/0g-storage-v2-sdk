@@ -1,7 +1,8 @@
+import { Code } from "@connectrpc/connect";
 import { describe, expect, it } from "vitest";
 import type { Deletion } from "../src/client.js";
 import { dataHashOf, equal, leaf, numChunks, root } from "../src/datahash.js";
-import { IntegrityError, NoSuchFileError, NotAnObjectError, UsageError } from "../src/errors.js";
+import { IntegrityError, NoSuchFileError, NotAnObjectError, RefusedError, UsageError } from "../src/errors.js";
 import { TRAILER_SIZE, encodeList, hashObject, pieceSource, type HashedObject } from "../src/object.js";
 import { deleteObject, downloadObject, uploadObject, type Files } from "../src/objects.js";
 import { openSource, type Source } from "../src/source.js";
@@ -21,13 +22,14 @@ const short = (h: Uint8Array) => hex(h).slice(0, 4);
 // a file is its bytes under their data hash at chunkSize. An upload of bytes
 // that hash otherwise than asked is an IntegrityError, and of content stored
 // already a dedup; a delete is the owner's, reported again afterwards. Every
-// call is recorded, as "upload <hash>", "dedup <hash>", "download <hash>"
-// and "delete <hash>"; fail, when set, fails a call.
+// call is recorded, as "upload <hash>", "dedup <hash>", "download <hash>",
+// "delete <hash>" and "list"; fail, when set, fails a call.
 class FakeFiles implements Files {
   readonly stored = new Map<string, Uint8Array>();
   readonly deleted = new Map<string, Deletion>();
   readonly calls: string[] = [];
   writes = 0; // chunks written to a download's sink
+  readonly lists: (Uint8Array | undefined)[] = []; // the object list each download was handed
   fail: ((call: string) => Error | undefined) | undefined;
   constructor(readonly chunkSize = 16n, readonly maxFileSize = 1n << 20n) {}
 
@@ -50,8 +52,9 @@ class FakeFiles implements Files {
     this.deleted.delete(hex(dataHash));
   }
 
-  async download(dataHash: Uint8Array, sink: { write(b: Uint8Array): Promise<void> }, sized: (size: bigint) => void): Promise<void> {
+  async download(dataHash: Uint8Array, sink: { write(b: Uint8Array): Promise<void> }, sized: (size: bigint) => void, _signal?: AbortSignal, objectList?: Uint8Array): Promise<void> {
     this.call(`download ${short(dataHash)}`);
+    this.lists.push(objectList);
     const b = this.stored.get(hex(dataHash));
     if (!b) throw new NoSuchFileError(`no file with data hash ${hex(dataHash)}`);
     sized(BigInt(b.length));
@@ -59,6 +62,10 @@ class FakeFiles implements Files {
       this.writes++;
       await sink.write(b.subarray(off, off + Number(this.chunkSize)));
     }
+  }
+
+  async checkRead(): Promise<void> {
+    this.call("list");
   }
 
   async delete(dataHash: Uint8Array): Promise<Deletion | undefined> {
@@ -174,14 +181,22 @@ describe("downloadObject", () => {
     expect(files.calls).toEqual([`download ${short(h.id)}`, ...h.list.pieces.map((p) => `download ${short(p)}`)]);
   });
 
-  it("fails naming the first piece missing; the pieces before it may be written", async () => {
+  it("hands each piece's download the list's bytes, and the list's own none", async () => {
+    const data = content(2 * 64 + 20);
+    const { files, h } = await stored(data);
+    await downloadObject(files, h.id, collect());
+    const list = encodeList(h.list);
+    expect(files.lists).toEqual([undefined, list, list, list]);
+  });
+
+  it("fails naming the first piece missing, or not readable with this key or grant; the pieces before it may be written", async () => {
     const data = content(2 * 64 + 20);
     const { files, h } = await stored(data);
     files.stored.delete(hex(h.list.pieces[1]!));
     files.stored.delete(hex(h.list.pieces[2]!));
     const err = await downloadObject(files, h.id, collect()).catch((e) => e);
     expect(err).toBeInstanceOf(NoSuchFileError);
-    expect(err.message).toMatch(/piece 1 of 3/);
+    expect(err.message).toMatch(/piece 1 of 3 \([0-9a-f]{64}\) is not stored: .*, or it is not readable with this key or grant$/);
   });
 
   it("refuses a piece of another size before any of it is written", async () => {
@@ -247,5 +262,18 @@ describe("deleteObject", () => {
     files.calls.length = 0;
     await expect(deleteObject(files, hashOf(text, 16n))).rejects.toThrow(NotAnObjectError);
     expect(files.calls.filter((c) => c.startsWith("delete"))).toEqual([]);
+  });
+
+  it("deletes nothing for a key that may not read: its list reads as no file, and the listing's limit_read refusal is thrown", async () => {
+    const { files, h } = await stored(content(2 * 64 + 20));
+    const limitRead = new RefusedError("the key may not read", { code: Code.PermissionDenied, reason: "limit_read" });
+    files.fail = (c) => (c === "list" ? limitRead : undefined);
+    files.download = async (dataHash) => {
+      throw new NoSuchFileError(`no file with data hash ${hex(dataHash)}`); // AuthorizeHotDownload's answer to a key that may not read
+    };
+    files.calls.length = 0;
+    await expect(deleteObject(files, h.id)).rejects.toBe(limitRead);
+    expect(files.calls.filter((c) => c.startsWith("delete"))).toEqual([]);
+    expect(files.stored.size).toBe(4);
   });
 });

@@ -23,7 +23,7 @@ func newTestLoad(t *testing.T, i *kvexample.Instance, args ...string) (*load, *b
 	fs := flag.NewFlagSet("kvload test", flag.ContinueOnError)
 	fs.SetOutput(&log)
 	l := newLoad(fs)
-	args = append([]string{"-instances", i.Addr() + "," + i.Addr(), "-stream", stream(t, i, t.Name())}, args...)
+	args = append([]string{"-insecure", "-instances", i.Addr() + "," + i.Addr(), "-stream", stream(t, i, t.Name())}, args...)
 	done, code := l.target.parse(args, l.valid)
 	if code != exitOK {
 		t.Fatalf("parse %v: exit %d\n%s", args, code, &log)

@@ -28,10 +28,21 @@ type env struct {
 	s   [16]byte
 }
 
-func newEnv(t *testing.T, conn grpc.ClientConnInterface) *env {
+// newEnv is a case's env over conn; at a guarded instance, s signs its
+// client's calls and its raw ones.
+func newEnv(t *testing.T, conn grpc.ClientConnInterface, s *Signer) *env {
 	t.Helper()
 	e := &env{rec: Recording(conn)}
-	e.c = sdk.New(e.rec)
+	var opts []sdk.DialOption
+	if s != nil {
+		opts = append(opts, s.option())
+		conn = s.conn(t, conn)
+	}
+	c, err := sdk.New(e.rec, opts...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.c = c
 	raw := kvinstancev1.NewInstanceClient(conn)
 	e.raw = raw
 	ctx := context.Background()
@@ -61,10 +72,18 @@ func (e *env) put(t *testing.T, key, value string) uint64 {
 	return n
 }
 
-// Run runs every case of the suite, each on an instance newInstance starts.
+// Run runs every case of the suite, each on an instance newInstance starts,
+// an open one.
 func Run(t *testing.T, newInstance func(t *testing.T) grpc.ClientConnInterface) {
+	run(t, func(t *testing.T) (grpc.ClientConnInterface, *Signer) { return newInstance(t), nil })
+}
+
+func run(t *testing.T, newInstance func(t *testing.T) (grpc.ClientConnInterface, *Signer)) {
 	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) { c.run(t, newEnv(t, newInstance(t))) })
+		t.Run(c.name, func(t *testing.T) {
+			conn, s := newInstance(t)
+			c.run(t, newEnv(t, conn, s))
+		})
 	}
 }
 

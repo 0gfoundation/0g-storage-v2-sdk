@@ -1,7 +1,8 @@
 import * as tls from "node:tls";
 import type * as http2 from "node:http2";
 import { Code, ConnectError } from "@connectrpc/connect";
-import { Http2SessionManager, type GrpcTransportOptions, type Http2SessionOptions } from "@connectrpc/connect-node";
+import type { GrpcTransportOptions, Http2SessionOptions } from "@connectrpc/connect-node";
+import { GuardedSessionManager } from "../h2sessions.js";
 import type { Identity } from "./binding.js";
 
 export type SessionManager = NonNullable<GrpcTransportOptions["sessionManager"]>;
@@ -28,7 +29,7 @@ export function dialTarget(url: URL): { host: string; port: number } {
 // later call: a manager aborted is done.
 export class VerifiedSessionManager implements SessionManager {
   readonly authority: string;
-  private readonly inner: Http2SessionManager;
+  private readonly inner: GuardedSessionManager;
   private staged: tls.TLSSocket | undefined;
   private staging: { done: Promise<void>; sock: tls.TLSSocket; fail: (why: string) => void } | undefined;
   private aborted = false;
@@ -40,7 +41,7 @@ export class VerifiedSessionManager implements SessionManager {
     pings: Http2SessionOptions,
     private readonly connectTimeoutMs: number,
   ) {
-    this.inner = new Http2SessionManager(url, pings, { createConnection: () => this.take() });
+    this.inner = new GuardedSessionManager(url, pings, { createConnection: () => this.take() });
     this.authority = this.inner.authority;
   }
 

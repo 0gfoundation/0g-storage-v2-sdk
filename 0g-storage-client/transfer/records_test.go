@@ -28,7 +28,7 @@ func TestUploadRecordSendsItsKVBlock(t *testing.T) {
 	if err != nil {
 		t.Fatalf("UploadRecord: %v", err)
 	}
-	if id == 0 || m.FileSize != 150 || len(m.Positions) != 3 {
+	if id == 0 || m.FileSize != 150 || len(srv.completeCallAt(srv.completeCallCount()-1).Positions) != 3 {
 		t.Fatalf("UploadRecord = %d, %+v; want a file of 150 bytes in 3 chunks", id, m)
 	}
 	kv := srv.lastSubmit().GetKv()

@@ -1,6 +1,6 @@
 import { equal } from "./datahash.js";
 import {
-  IntegrityError, RefusedError, StorageError, codeOf, isOverwrite, isTransient, isWrongEpoch, permanentCapabilityRefusal,
+  IntegrityError, RefusedError, StorageError, codeOf, isOverwrite, isTransient, isUnanswered, isWrongEpoch, permanentCapabilityRefusal,
 } from "./errors.js";
 import type { Env } from "./env.js";
 import { EntryState, RefusalReason as NodeReason } from "./gen/storage/v1/storage_pb.js";
@@ -60,12 +60,14 @@ export async function chainWrite(env: Env, grants: Grants, pos: bigint, payload:
 
 // writeReplica writes payload to one replica. A transient failure is retried
 // after a backoff (retryBackoffMs doubling to retryMaxBackoffMs) for
-// retriesPerReplica retries and until the chunk's window closes. It resolves
-// once the replica holds the bytes, and throws:
+// retriesPerReplica retries and until the chunk's window closes. Each write
+// the replica answers, whatever the answer, takes it out of the write
+// cooldown. It resolves once the replica holds the bytes, and throws:
 //   - wrongEpoch, for chainWrite;
-//   - NotCommitted, for the upload to re-token: no ack within the budget, a
-//     refusal without retry (a full node; an expired capability), or a
-//     position found fenced;
+//   - NotCommitted, for the upload to re-token: no ack within the budget
+//     (unanswered, the replica then joins the write cooldown), a refusal
+//     without retry (a full node; an expired capability), or a position
+//     found fenced;
 //   - anything else to fail the upload: other bytes at the position, a
 //     capability refused for good, the signal's reason.
 async function writeReplica(env: Env, grants: Grants, epoch: bigint, node: NodeRef, pos: bigint, payload: Uint8Array, until: number, signal?: AbortSignal): Promise<void> {
@@ -80,15 +82,17 @@ async function writeReplica(env: Env, grants: Grants, epoch: bigint, node: NodeR
     }
     try {
       await env.transport.write(node, { epoch, position: pos, payload, capability: grants.for(pos) }, Date.now() + rpcDeadlineMs(t, payload.length), signal);
+      if (!signal?.aborted) env.writeCooldown.note(node, undefined);
       return;
     } catch (err) {
       signal?.throwIfAborted();
+      env.writeCooldown.note(node, err);
       if (isWrongEpoch(err)) throw wrongEpoch;
       if (isOverwrite(err)) {
         // The position holds an entry: what kind decides everything.
         let held;
         try {
-          held = await env.transport.read(node, { epoch, position: pos }, Date.now() + rpcDeadlineMs(t, payload.length), signal);
+          held = await env.transport.read(node, { epoch, position: pos, ticket: grants.for(pos) }, Date.now() + rpcDeadlineMs(t, payload.length), signal);
         } catch (re) {
           signal?.throwIfAborted();
           lastErr = re;
@@ -108,5 +112,9 @@ async function writeReplica(env: Env, grants: Grants, epoch: bigint, node: NodeR
       lastErr = err;
     }
   }
+  // Given up on, after its retries and the chunk's window: unanswered, the
+  // replica joins the write cooldown, and the chunks after this one whose
+  // chains hold it re-token at once instead of waiting it out each.
+  if (isUnanswered(lastErr)) env.writeCooldown.gaveUp(node);
   throw new NotCommitted(pos, node.endpoint, lastErr);
 }

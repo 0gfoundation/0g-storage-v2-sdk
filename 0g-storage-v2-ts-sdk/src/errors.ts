@@ -53,13 +53,18 @@ export class RefusedError extends StorageError {
 
 // InsufficientBalanceError is an account refusal for one of the verdict's
 // reasons or the runway (verdictReasons): the account's owner pays, or waits
-// for resetsAt, at consoleUrl. Through a relayer it is every 402, an upload's
-// or a hot download's (hot-storage-design.md §12).
+// for resetsAt, at consoleUrl. Through a relayer it is every 402, an
+// upload's, a hot download's or a delete's (hot-storage-design.md §12).
 export class InsufficientBalanceError extends RefusedError {}
 
+// OwnerCannotPayError is a download the file's owner cannot pay for now
+// (private-reads-design.md §7.4, §12.1): the reader's own standing is not
+// the cause, and only the owner can lift it.
+export class OwnerCannotPayError extends RefusedError {}
+
 // verdictReasons are why the account service's verdict stops new priced
-// usage, and runway, the payer's balance short of the storage it pays for
-// (storage-accounts-design.md §10): the account reasons an
+// usage and deletes, and runway, the payer's balance short of the storage
+// it pays for (storage-accounts-design.md §10): the account reasons an
 // InsufficientBalanceError carries. An account refusal for another (a key or
 // an account the layout does not take, a limit, the account service out of
 // reach) is a RefusedError.
@@ -70,7 +75,7 @@ const verdictReasons: ReadonlySet<string> = new Set([
 
 // accountFields is an account refusal's fields as RefusedError holds them:
 // empty strings and a zero resetsAt, the protocol's unset, are undefined.
-function accountFields(accountReason: string | undefined, resetsAt: bigint | number | undefined, consoleUrl: string | undefined): AccountRefusal {
+export function accountFields(accountReason: string | undefined, resetsAt: bigint | number | undefined, consoleUrl: string | undefined): AccountRefusal {
   return {
     accountReason: accountReason || undefined,
     resetsAt: resetsAt ? new Date(Number(resetsAt) * 1000) : undefined,
@@ -165,7 +170,9 @@ export type ChunkRange = [from: number, to: number];
 // later unchanged; an account refusal (reason ACCOUNT) names its account
 // reason, resetsAt (Unix seconds) and the console. A part that ended early
 // says which of its chunks committed and where chunks moved; an INCOMPLETE
-// completion which chunks are missing.
+// completion which chunks are missing; an out-of-order visibility change's
+// AUTHORIZATION_MISMATCH the file's changedAt, unix seconds, which a
+// re-signed statement must pass (private-reads-design.md §5.3).
 export interface RelayerAnswer {
   code: string;
   reason: string;
@@ -177,6 +184,7 @@ export interface RelayerAnswer {
   stored?: ChunkRange[];
   moved?: Map<number, bigint>;
   missing?: ChunkRange[];
+  changedAt?: number;
 }
 
 // RelayerError is a relayer request that did not succeed: its HTTP status
@@ -210,8 +218,10 @@ export function isRelayerTransient(err: unknown): boolean {
   return err instanceof RelayerError && (err.answer.retry || err.status === 0 || err.status === 429 || err.status === 503);
 }
 
-// The refusal details a status may carry.
-export interface LayoutRefusal { reason: LayoutReason; retry: boolean; accountReason: string; resetsAt: bigint; consoleUrl: string }
+// The refusal details a status may carry. A layout refusal's changedAt is set
+// on an out-of-order visibility change's AUTHORIZATION_MISMATCH alone: the
+// time a re-signed statement must pass (private-reads-design.md §5.3).
+export interface LayoutRefusal { reason: LayoutReason; retry: boolean; accountReason: string; resetsAt: bigint; consoleUrl: string; changedAt: bigint }
 export interface NodeRefusal { reason: NodeReason; retry: boolean; currentEpoch: bigint }
 
 function connectError(err: unknown): ConnectError | undefined {
@@ -226,7 +236,7 @@ export function codeOf(err: unknown): Code | undefined {
 // layoutRefusal is the layout.v1.Refusal err's status carries, if any.
 export function layoutRefusal(err: unknown): LayoutRefusal | undefined {
   const d = connectError(err)?.findDetails(LayoutRefusalSchema)[0];
-  return d && { reason: d.reason, retry: d.retry, accountReason: d.accountReason, resetsAt: d.resetsAt, consoleUrl: d.consoleUrl };
+  return d && { reason: d.reason, retry: d.retry, accountReason: d.accountReason, resetsAt: d.resetsAt, consoleUrl: d.consoleUrl, changedAt: d.changedAt };
 }
 
 // nodeRefusal is the storage.v1.Refusal err's status carries, if any.
@@ -311,7 +321,8 @@ export function publicError(err: unknown, context: string): unknown {
 // or a hot node's: the class the direct path throws for the same reason,
 // carrying the code and any account refusal's fields the relayer named. A
 // 402, or an account refusal for one of the verdict's reasons, is an
-// InsufficientBalanceError; a chunk unlike its leaf an IntegrityError,
+// InsufficientBalanceError, but an owner's OWNER_CANNOT_PAY, an
+// OwnerCannotPayError; a chunk unlike its leaf an IntegrityError,
 // final; any other reason a RefusedError (NO_HOT_NODE, TICKET_INVALID,
 // TICKET_EXPIRED and AT_CAPACITY among them); no such file a
 // NoSuchFileError; anything else a StorageError. A replica holding other
@@ -323,6 +334,7 @@ function relayerPublicError(e: RelayerError, context: string): StorageError {
   const { reason, retry, accountReason } = e.answer;
   const opts = { cause: e, code: typeof named === "number" ? named : Code.Unknown };
   const account = accountFields(accountReason, e.answer.resetsAt, e.answer.consoleUrl);
+  if (reason === "OWNER_CANNOT_PAY") return new OwnerCannotPayError(msg, { ...opts, reason, retry });
   if (e.status === 402 || (reason === "ACCOUNT" && verdictReasons.has(accountReason ?? ""))) {
     return new InsufficientBalanceError(msg, { ...opts, reason, retry, ...account });
   }

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -35,7 +36,7 @@ func testKey(t *testing.T) *ecdsa.PrivateKey {
 }
 
 // fast waits milliseconds where a client waits seconds.
-var fast = Options{Wait: 200 * time.Millisecond, Backoff: time.Millisecond, MaxBackoff: 4 * time.Millisecond}
+var fast = Options{Wait: 200 * time.Millisecond, Backoff: time.Millisecond, MaxBackoff: 4 * time.Millisecond, HotWait: 300 * time.Millisecond}
 
 // client is a client of url signing with the test key under the fake's
 // domain, opts over fast.
@@ -360,12 +361,16 @@ func TestListFilesIsSignedByTheKey(t *testing.T) {
 		t.Fatal(err)
 	}
 	user := crypto.PubkeyToAddress(testKey(t).PublicKey)
+	f.SetVisibility(3, relayfake.FileVisibility{Public: true, Object: true})
 	first, err := c.ListFiles(context.Background(), 2, 0)
 	if err != nil || len(first.Files) != 2 || first.Files[0].FileID != 3 || first.Files[1].FileID != 2 || first.Next != 2 {
 		t.Fatalf("first page = %+v, %v; want files 3 and 2, next 2", first, err)
 	}
-	if f := first.Files[0]; f.FileSize != 2 || len(f.DataHash) != 32 || !f.AvailableAt.Equal(time.Unix(1_790_000_003, 0)) {
+	if f := first.Files[0]; f.FileSize != 2 || len(f.DataHash) != 32 || !f.AvailableAt.Equal(time.Unix(1_790_000_003, 0)) || !f.Public || !f.Object {
 		t.Fatalf("file 3 listed as %+v", f)
+	}
+	if f := first.Files[1]; f.Public || f.Object {
+		t.Fatalf("file 2 listed as %+v; want it private", f)
 	}
 	last, err := c.ListFiles(context.Background(), 0, first.Next)
 	if err != nil || len(last.Files) != 1 || last.Files[0].FileID != 1 || last.Next != 0 {
@@ -446,5 +451,28 @@ func TestNoKeyNoSignedRequests(t *testing.T) {
 	}
 	if _, err := c.Delete(context.Background(), make([]byte, 32)); err == nil || !strings.Contains(err.Error(), "key") {
 		t.Fatalf("Delete without a key = %v, want it refused", err)
+	}
+}
+
+// The fake relayer, as the relayer, serves no free download and no file
+// info: both are the API's JSON 404, a route it does not have, even for a
+// stored file.
+func TestRelayfakeServesNoFreeDownload(t *testing.T) {
+	f := relayfake.New(t)
+	h := hex.EncodeToString(uploaded(t, f, []byte("the quick brown fox")))
+	for _, path := range []string{"/v1/files/" + h, "/v1/files/" + h + "/info"} {
+		resp, err := http.Get(f.URL() + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var e relaywire.Error
+		err = json.NewDecoder(resp.Body).Decode(&e)
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusNotFound || err != nil || e.Code != "NotFound" {
+			t.Errorf("GET %s = %d %+v, %v; want the JSON 404 NotFound", path, resp.StatusCode, e, err)
+		}
+	}
+	if got := f.Calls(); slices.Contains(got, "download") || slices.Contains(got, "file info") {
+		t.Fatalf("calls %v; want neither a download nor a file info served", got)
 	}
 }

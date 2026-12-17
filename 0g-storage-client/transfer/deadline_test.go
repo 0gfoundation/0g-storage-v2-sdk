@@ -3,6 +3,7 @@ package transfer
 import (
 	"bytes"
 	"context"
+	"encoding/hex"
 	"errors"
 	"io"
 	"net"
@@ -89,7 +90,7 @@ func TestChainRead_SlowLinkCompletes(t *testing.T) {
 	res := slowChain(t, f, 300*time.Millisecond)
 	p := newPoolOpts(t, Options{RPCTimeout: 100 * time.Millisecond, MinTransferRate: 1000})
 
-	got, err := chainRead(context.Background(), p, res, 1, 500, equal(payload))
+	got, err := chainRead(context.Background(), p, res, 1, 500, equal(payload), nil)
 	if err != nil {
 		t.Fatalf("chainRead over a slow link: %v", err)
 	}
@@ -102,22 +103,27 @@ func TestChainRead_SlowLinkCompletes(t *testing.T) {
 // left of the file: a short last chunk no replica answers fails after its
 // replicas' tries at about RPCTimeout each, where a whole chunk at this rate
 // would be given a minute more for each.
-func TestDownload_ALastChunksReadWaitsForItsLength(t *testing.T) {
+func TestReadRange_ALastChunksReadWaitsForItsLength(t *testing.T) {
 	_, s0, s1 := newStripes()
-	conn, _ := startClusterConn(t, 64<<10, s0, s1)
+	conn, srv := startClusterConn(t, 64<<10, s0, s1)
 	opts := insecureOpts
 	opts.RPCTimeout, opts.MinTransferRate = 100*time.Millisecond, 1<<10
 	c := newTestClient(t, conn, opts)
 	m := clientUpload(t, c, mkData(64<<10+10))
-	for _, u := range [][3]*fakeUnit{s0, s1}[m.Positions[1]%2] {
+	for _, u := range [][3]*fakeUnit{s0, s1}[m.positions[1]%2] {
 		u.setSilent(true)
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	err := c.Download(ctx, m, io.Discard)
+	srv.serveFileByHash(m)
+	hash, err := hex.DecodeString(m.DataHash)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = readRange(ctx, c, hash, 0, m.FileSize, io.Discard)
 	var unavailable ErrChunkUnavailable
 	if !errors.As(err, &unavailable) || unavailable.Index != 1 {
-		t.Fatalf("Download = %v; want chunk 1 unavailable after its replicas' tries", err)
+		t.Fatalf("read = %v; want chunk 1 unavailable after its replicas' tries", err)
 	}
 }

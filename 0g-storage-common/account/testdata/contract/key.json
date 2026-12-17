@@ -3,7 +3,7 @@
  "principal":{"id":"0193a8f0-6c1e-7a00-8000-00000000000c","kind":"member",
               "user_id":"0193a8f0-6c1e-7a00-8000-00000000000d","role":"owner","status":"active"},
  "account":{"id":"0193a8f0-6c1e-7a00-8000-00000000000a","kind":"org","status":"active","email_bound":true},
- "flags":{"delete":true,"hot":true,"kv":false,"upload":true},
+ "flags":{"delete":true,"hot":true,"kv":false,"publish":true,"read":true,"upload":true},
  "limits":{"hot_tickets_per_minute":{"account":600,"principal":600,"key":60}},
  "verdict":{"account_id":"0193a8f0-6c1e-7a00-8000-00000000000a",
             "principal_id":"0193a8f0-6c1e-7a00-8000-00000000000c",

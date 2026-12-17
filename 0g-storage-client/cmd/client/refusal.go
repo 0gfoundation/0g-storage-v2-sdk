@@ -1,12 +1,15 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"log"
 	"os"
 	"strings"
 	"time"
 
+	"github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-client/relayclient"
+	"github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-client/transfer"
 	"github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-common/placement"
 	layoutv1 "github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-common/proto/gen/layoutv1"
 )
@@ -92,14 +95,52 @@ func hint(r refusal) string {
 	return ""
 }
 
-// hintLine is "client: <verb>: <hint>\n" for an account refusal in err with
-// a hint, else "": the line every failing request prints after its error.
-func hintLine(verb string, err error) string {
-	r, ok := accountRefusal(err)
-	if !ok {
+// The hints of a failed download that is no account refusal.
+const (
+	hintNotFound       = "not found, or not readable with this key or grant: pass -user-key with a key of the account that uploaded it, or -grant with a grant shared for it"
+	hintOwnerCannotPay = "the file's owner cannot pay for downloads now (its funds, a budget, its storage.hot or its standing): only the owner can change that"
+	hintBadGrant       = "the -grant does not open this file: check it was shared for this -hash or -object and has not expired"
+	hintNoDownloads    = "this deployment serves no downloads: it runs no hot storage"
+	hintNoHotNode      = "no hot node can serve the file now: run it again later"
+)
+
+// downloadHint is what to do about a failed download that is no account
+// refusal, or "": no file the key or grant reads (the relayer's 404; an
+// object's missing piece says what to do itself), an owner that cannot pay
+// (relayclient.ErrOwnerCannotPay), a grant that does not open the file
+// (READ_GRANT_INVALID, READ_GRANT_EXPIRED), a deployment that runs no hot
+// storage (relayclient.ErrNoDownloads), or no hot node to serve it
+// (NO_HOT_NODE). None names another path: there is none.
+func downloadHint(err error) string {
+	var missing transfer.ErrPieceMissing
+	var e *relayclient.Error
+	switch {
+	case errors.As(err, &missing):
 		return ""
+	case errors.Is(err, transfer.ErrNoSuchFile):
+		return hintNotFound
+	case errors.Is(err, relayclient.ErrOwnerCannotPay):
+		return hintOwnerCannotPay
+	case errors.As(err, &e) && (e.Reason == "READ_GRANT_INVALID" || e.Reason == "READ_GRANT_EXPIRED"):
+		return hintBadGrant
+	case errors.Is(err, relayclient.ErrNoDownloads):
+		return hintNoDownloads
+	case errors.As(err, &e) && e.Reason == "NO_HOT_NODE":
+		return hintNoHotNode
 	}
-	h := hint(r)
+	return ""
+}
+
+// hintLine is "client: <verb>: <hint>\n" for an account refusal in err with
+// a hint, or a download's failure downloadHint names, else "": the line
+// every failing request prints after its error.
+func hintLine(verb string, err error) string {
+	h := ""
+	if r, ok := accountRefusal(err); ok {
+		h = hint(r)
+	} else if verb == "download" {
+		h = downloadHint(err)
+	}
 	if h == "" {
 		return ""
 	}

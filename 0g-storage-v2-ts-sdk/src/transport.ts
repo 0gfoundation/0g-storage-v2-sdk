@@ -1,9 +1,10 @@
 import { createClient, type Client } from "@connectrpc/connect";
-import { Http2SessionManager, createGrpcTransport, type Http2SessionOptions } from "@connectrpc/connect-node";
+import { createGrpcTransport, type Http2SessionOptions } from "@connectrpc/connect-node";
 import { getAddress, isAddress } from "ethers";
 import { LAYOUT_CERT_CONTEXT, LAYOUT_PROVIDER_ID, NODE_CERT_CONTEXT, readBinding, type Identity } from "./auth/binding.js";
 import { VerifiedSessionManager, type SessionManager } from "./auth/session.js";
 import { StorageError, UsageError } from "./errors.js";
+import { GuardedSessionManager } from "./h2sessions.js";
 import { LayoutService } from "./gen/layout/v1/layout_pb.js";
 import { StorageUnit, type EntryState } from "./gen/storage/v1/storage_pb.js";
 import { MAX_MESSAGE_SIZE, nodeKey, type NodeRef } from "./layout.js";
@@ -16,9 +17,13 @@ export interface WriteRequest {
   capability: Uint8Array;
 }
 
+// ReadRequest's ticket is what a secure node admits the read by: a read
+// ticket, or the write capability of the uploader's own range; empty for
+// none, as an insecure node needs.
 export interface ReadRequest {
   epoch: bigint;
   position: bigint;
+  ticket: Uint8Array;
 }
 
 export interface ChunkRead {
@@ -40,7 +45,8 @@ export interface NodeTransport {
 }
 
 // TransportSecurity is how connections are made: verified TLS presenting
-// identity (none: anonymous, which reads need no more), or plaintext h2c for
+// identity (none: anonymous, enough for the open calls, such as GetLayout
+// and GetPrices; every lookup of a file needs a key), or plaintext h2c for
 // local development.
 export type TransportSecurity = { insecure: false; identity: Identity | undefined } | { insecure: true };
 
@@ -57,7 +63,7 @@ function pings(t: Tuning): Http2SessionOptions {
 function session(endpoint: string, security: TransportSecurity, t: Tuning, check: (der: Uint8Array) => string | undefined): { url: string; sm: SessionManager & { abort(reason?: Error): void } } {
   if (security.insecure) {
     const url = `http://${endpoint}`;
-    return { url, sm: new Http2SessionManager(url, pings(t)) };
+    return { url, sm: new GuardedSessionManager(url, pings(t)) };
   }
   const url = `https://${endpoint}`;
   return { url, sm: new VerifiedSessionManager(new URL(url), security.identity, check, pings(t), t.rpcTimeoutMs) };

@@ -11,8 +11,6 @@ import (
 	"strings"
 	"sync"
 
-	"google.golang.org/grpc"
-
 	"github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-common/datahash"
 	"github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-common/layout"
 	"github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-common/placement"
@@ -322,19 +320,20 @@ func (p *fileOp) coolingChain(ctx context.Context, res Resolver, pos uint64) (la
 	return p.cooled(replicas)
 }
 
-// storedChunks tells an upload which of its chunks, at positions, are
-// already stored, so that only the rest are written. The layout is asked, by
-// a CompleteUpload of every chunk's position carrying auth, which positions
-// do not hold the chunk's leaf as DATA on every replica — the probe an upload
+// storedChunks tells an upload which of its chunks, at positions, are already
+// stored, so that only the rest are written. The layout is asked, by a
+// CompleteUpload of every chunk's position carrying auth, which positions do
+// not hold the chunk's leaf as DATA on every replica — the probe an upload
 // completes with — and a chunk whose position it does not name is stored. An
 // AVAILABLE answer means every chunk is, and the upload is complete (an
 // earlier attempt missed only the completion). Unless always, a read of the
-// first position's head decides first: a fresh reservation (an EMPTY head)
-// asks nothing and has nothing stored, and a head that cannot be read is
-// errHeadUnread. A failure to ask is returned as it is, for the caller to
-// judge. CompleteUpload takes every chunk's position or none, so the question
-// cannot be asked in pieces; its answer, one failure per replica of each
-// missing position, can outgrow one message for a large file.
+// first position's head decides first, read with p's capability covering it: a
+// fresh reservation (an EMPTY head) asks nothing and has nothing stored, and a
+// head that cannot be read is errHeadUnread. A failure to ask is returned as
+// it is, for the caller to judge. CompleteUpload takes every chunk's position
+// or none, so the question cannot be asked in pieces; its answer, one failure
+// per replica of each missing position, can outgrow one message for a large
+// file.
 func storedChunks(ctx context.Context, cli layoutv1.LayoutServiceClient, p *fileOp, res Resolver, auth *layoutv1.RelayAuthorization, fileID uint64, positions []uint64, always bool) (stored []bool, available bool, err error) {
 	n := len(positions)
 	if n == 0 {
@@ -349,7 +348,7 @@ func storedChunks(ctx context.Context, cli layoutv1.LayoutServiceClient, p *file
 		if len(replicas) == 0 {
 			return nil, false, fmt.Errorf("%w: resolve pos %d: no replicas", errHeadUnread, head)
 		}
-		if _, state, err := readOneReplica(ctx, p, epoch, replicas[0], head, p.chunkSize); err != nil {
+		if _, state, err := readOneReplica(ctx, p, epoch, replicas[0], head, p.chunkSize, p.capability(head)); err != nil {
 			return nil, false, fmt.Errorf("%w: read pos %d on %s: %w", errHeadUnread, head, replicas[0].Endpoint, err)
 		} else if state == storagev1.EntryState_ENTRY_STATE_EMPTY {
 			return nil, false, nil
@@ -477,9 +476,8 @@ func (e ErrNotAvailable) Unreachable() bool {
 //
 //   - Dedup: the user already has a file with this data hash, which commits
 //     to the content, the size and the chunk size. UploadFile performs no
-//     writes and returns its file id with a Manifest holding only DataHash:
-//     this call chunked nothing of its own, so it has no positions or
-//     ChunkSize to report. The stored file's manifest is FileManifest's.
+//     writes and returns its file id with the Manifest it computed while
+//     hashing, marked Dedup: the data hash proves it the stored file's.
 //   - Miss or resume: the missing chunks are written from the reservation's
 //     start — a fresh reservation for a miss, the SAME reservation as the
 //     incomplete prior attempt for a resume — cut at the chunk size the hashes
@@ -508,16 +506,18 @@ func (e ErrNotAvailable) Unreachable() bool {
 // longer names are closed. SubmitUpload/CompleteUpload themselves are single
 // RPCs issued directly against ctx, with no extra timeout layered on top.
 func (c *Client) UploadFile(ctx context.Context, user string, r io.ReadSeeker, size int64) (fileID uint64, m Manifest, err error) {
-	return c.upload(ctx, user, r, size, nil, nil)
+	fileID, m, _, err = c.upload(ctx, user, r, size, nil, nil)
+	return fileID, m, err
 }
 
 // upload is UploadFile, and with kv set UploadRecord: kv rides on the
 // SubmitUploadRequest, marking the upload as a KV record. With want set, r
 // must hash to it: bytes that hash otherwise are ErrChanged, before
-// SubmitUpload.
-func (c *Client) upload(ctx context.Context, user string, r io.ReadSeeker, size int64, kv *layoutv1.KVRecordSpec, want []byte) (fileID uint64, m Manifest, err error) {
+// SubmitUpload. It answers the positions the upload completed with too, which
+// the tests read; UploadFile drops them.
+func (c *Client) upload(ctx context.Context, user string, r io.ReadSeeker, size int64, kv *layoutv1.KVRecordSpec, want []byte) (fileID uint64, m Manifest, positions []uint64, err error) {
 	if err := c.checkUploader("upload file"); err != nil {
-		return 0, Manifest{}, err
+		return 0, Manifest{}, nil, err
 	}
 	opts, pc := c.opts, c.pc
 
@@ -530,56 +530,57 @@ func (c *Client) upload(ctx context.Context, user string, r io.ReadSeeker, size 
 		chunkSize, cerr = pc.ChunkSize(rctx)
 		return cerr
 	}); err != nil {
-		return 0, Manifest{}, fmt.Errorf("transfer: upload file: chunk size: %w", err)
+		return 0, Manifest{}, nil, fmt.Errorf("transfer: upload file: chunk size: %w", err)
 	}
 	// Each of the file's lists must travel in one message: a file of more
 	// chunks could not even submit its chunk hashes. Refuse it before reading
 	// a byte, naming the limit, not at the transport after hashing it all.
 	if n, err := NumChunks(size, chunkSize); err == nil && n > layout.MaxChunksPerFile {
-		return 0, Manifest{}, fmt.Errorf("transfer: upload file: %d bytes is %d chunks of %d bytes, more chunks than one message carries (layout.MaxChunksPerFile = %d); at most %d bytes at this chunk size",
+		return 0, Manifest{}, nil, fmt.Errorf("transfer: upload file: %d bytes is %d chunks of %d bytes, more chunks than one message carries (layout.MaxChunksPerFile = %d); at most %d bytes at this chunk size",
 			size, n, chunkSize, layout.MaxChunksPerFile, int64(layout.MaxChunksPerFile)*chunkSize)
 	}
 	sum, err := datahash.Compute(r, size, chunkSize)
 	if err != nil {
-		return 0, Manifest{}, fmt.Errorf("transfer: upload file: hash: %w", err)
+		return 0, Manifest{}, nil, fmt.Errorf("transfer: upload file: hash: %w", err)
 	}
 	if want != nil && !bytes.Equal(sum.DataHash[:], want) {
-		return 0, Manifest{}, fmt.Errorf("transfer: upload file: %w: they hash to %x, not %x", ErrChanged, sum.DataHash, want)
+		return 0, Manifest{}, nil, fmt.Errorf("transfer: upload file: %w: they hash to %x, not %x", ErrChanged, sum.DataHash, want)
 	}
 	chunkHashes := datahash.Pack(sum.Leaves)
 
 	b, err := c.begin(ctx, nil, user, size, sum.DataHash[:], sum.Leaves, false, nil, kv)
 	if err != nil {
-		return 0, Manifest{}, fmt.Errorf("transfer: upload file: %w", err)
+		return 0, Manifest{}, nil, fmt.Errorf("transfer: upload file: %w", err)
 	}
 	fileID = b.FileID
 	if b.ChunkSize != chunkSize {
-		return fileID, Manifest{}, fmt.Errorf("transfer: upload file: the layout cut at %d bytes after GetLayout reported %d", b.ChunkSize, chunkSize)
+		return fileID, Manifest{}, nil, fmt.Errorf("transfer: upload file: the layout cut at %d bytes after GetLayout reported %d", b.ChunkSize, chunkSize)
 	}
 	if b.Dedup && !b.Completed {
 		if kv != nil {
-			return 0, Manifest{}, fmt.Errorf("transfer: upload record: the layout deduped a KV record onto file %d; a record is never deduped", fileID)
+			return 0, Manifest{}, nil, fmt.Errorf("transfer: upload record: the layout deduped a KV record onto file %d; a record is never deduped", fileID)
 		}
-		return fileID, Manifest{DataHash: hex.EncodeToString(sum.DataHash[:])}, nil
+		return fileID, Manifest{ChunkSize: chunkSize, FileSize: size, DataHash: hex.EncodeToString(sum.DataHash[:]),
+			ChunkHashes: chunkHashes, Dedup: true}, nil, nil
 	}
-	positions, err := c.writeMissing(ctx, b.Upload, b.Missing, sum.Leaves, r)
+	positions, err = c.writeMissing(ctx, b.Upload, b.Missing, sum.Leaves, r)
 	if err != nil {
-		return fileID, Manifest{}, fmt.Errorf("transfer: upload file: %w", err)
+		return fileID, Manifest{}, nil, fmt.Errorf("transfer: upload file: %w", err)
 	}
 
-	m = Manifest{ChunkSize: b.ChunkSize, FileSize: size, Positions: positions,
+	m = Manifest{ChunkSize: b.ChunkSize, FileSize: size,
 		DataHash: hex.EncodeToString(sum.DataHash[:]), ChunkHashes: chunkHashes}
 	if err := m.Validate(); err != nil {
-		return fileID, Manifest{}, fmt.Errorf("transfer: upload file: %w", err)
+		return fileID, Manifest{}, nil, fmt.Errorf("transfer: upload file: %w", err)
 	}
 	if b.Completed {
-		return fileID, m, nil
+		return fileID, m, positions, nil
 	}
 
 	if err := c.Complete(ctx, nil, fileID, positions); err != nil {
-		return fileID, m, err
+		return fileID, m, positions, err
 	}
-	return fileID, m, nil
+	return fileID, m, positions, nil
 }
 
 // writeMissing writes the upload's missing chunks, read again from r, the
@@ -623,38 +624,6 @@ func (c *Client) writeMissing(ctx context.Context, up Upload, missing []ChunkRan
 	return positions, nil
 }
 
-// FileManifest builds the manifest of the stored file fileID from the
-// layout's GetFile, at the layout's chunk size, riding out a layout restart as
-// UploadFile's control-plane calls do. option is as in UploadFile.
-func FileManifest(ctx context.Context, conn grpc.ClientConnInterface, fileID uint64, option ...Options) (Manifest, error) {
-	opts, err := resolveOptions(option)
-	if err != nil {
-		return Manifest{}, err
-	}
-	var resp *layoutv1.GetFileResponse
-	if err := retryControlPlane(ctx, opts, "file manifest: get file", isTransient, func(c context.Context) error {
-		var e error
-		resp, e = layoutv1.NewLayoutServiceClient(conn).GetFile(c, &layoutv1.GetFileRequest{FileId: fileID})
-		return e
-	}); err != nil {
-		return Manifest{}, fmt.Errorf("transfer: file %d: get file: %w", fileID, err)
-	}
-	var chunkSize int64
-	if err := retryControlPlane(ctx, opts, "file manifest: chunk size", isTransient, func(c context.Context) error {
-		var e error
-		chunkSize, e = placement.New(conn).ChunkSize(c)
-		return e
-	}); err != nil {
-		return Manifest{}, fmt.Errorf("transfer: file %d: chunk size: %w", fileID, err)
-	}
-	m := Manifest{ChunkSize: chunkSize, FileSize: resp.GetFileSize(), Positions: resp.GetPositions(),
-		DataHash: hex.EncodeToString(resp.GetDataHash()), ChunkHashes: resp.GetChunkHashes()}
-	if err := m.Validate(); err != nil {
-		return Manifest{}, fmt.Errorf("transfer: file %d: %w", fileID, err)
-	}
-	return m, nil
-}
-
 // toProbeFailureInfo converts the wire ProbeFailure slice from a
 // CompleteUploadResponse into the dependency-free ProbeFailureInfo slice
 // carried by ErrNotAvailable. A nil/empty input returns nil.
@@ -676,37 +645,6 @@ func toProbeFailureInfo(failures []*layoutv1.ProbeFailure) []ProbeFailureInfo {
 	return out
 }
 
-// Download reassembles the file described by m into w, over c's connections
-// and from c's cached layout: a reader needs no layout service while that
-// layout still places m (a stale one is refreshed at the first node that
-// answers WRONG_EPOCH). It reads chunks
-// concurrently (bounded by opts.DownloadConcurrency) and writes each to w as
-// soon as every chunk before it is written, so the output is byte-identical to
-// the uploaded file regardless of completion order, and at most
-// opts.DownloadConcurrency chunks are held in memory. The first chunk that
-// cannot be read cancels the remaining reads and is returned; the chunks
-// before it may already be in w, so a caller writing to a file should discard
-// it on error.
-//
-// The file is checked chunk by chunk: m.Validate proves the manifest's
-// ChunkHashes produce its DataHash, and each chunk must hash to its leaf, so a
-// replica serving other bytes is skipped like an unreachable one and a chunk
-// no replica can serve fails with ErrChunkUnavailable. No unverified byte
-// reaches w.
-func (c *Client) Download(ctx context.Context, m Manifest, w io.Writer) error {
-	if err := c.pool.checkOpen(); err != nil {
-		return err
-	}
-	if err := m.Validate(); err != nil {
-		return fmt.Errorf("transfer: download: %w", err)
-	}
-	leaves, err := datahash.Unpack(m.ChunkHashes)
-	if err != nil {
-		return fmt.Errorf("transfer: download: %w", err)
-	}
-	return c.downloadChunks(ctx, [][]uint64{m.Positions}, leaves, m.ChunkSize, m.FileSize, 0, len(m.Positions), w)
-}
-
 // ErrChunkUnavailable reports a chunk no replica of any copy could serve with
 // bytes matching its leaf hash. Tried names every replica tried, copy by copy,
 // with the position read and the answer: unreachable, EMPTY or HOLE, or bytes
@@ -724,26 +662,6 @@ func (e ErrChunkUnavailable) Error() string {
 
 func (e ErrChunkUnavailable) Unwrap() []error { return e.errs }
 
-// DownloadByHash downloads the file whose data hash is dataHash from any
-// AVAILABLE copy the layout lists, checking every chunk against its leaf as it
-// arrives. The layout's chunk-hash list is refused unless it produces
-// dataHash. A chunk that fails on one replica is read from the next, then from
-// the same chunk of the next copy; one no replica of any copy can serve fails
-// with ErrChunkUnavailable. No unverified byte reaches w. A hash with no
-// AVAILABLE copy fails with the layout's NotFound. Like UploadFile, it reads
-// from the current layout, closing the connections of nodes it no longer
-// names.
-func (c *Client) DownloadByHash(ctx context.Context, dataHash []byte, w io.Writer) error {
-	f, err := c.FileByHash(ctx, dataHash)
-	if err != nil {
-		return err
-	}
-	if err := retryControlPlane(ctx, c.opts, "download: layout", isTransient, c.resolver().Refresh); err != nil {
-		return fmt.Errorf("transfer: download: layout: %w", err)
-	}
-	return c.ReadRange(ctx, f, 0, f.FileSize, w)
-}
-
 // downloadChunks fetches chunks [lo, hi) of a fileSize-byte file, cut at
 // chunkSize, from copies (each a positions list in chunk order, all holding
 // the same bytes) and writes each to w as soon as it is the next in order.
@@ -753,7 +671,7 @@ func (c *Client) DownloadByHash(ctx context.Context, dataHash []byte, w io.Write
 // reads; the chunks before it may already be in w. A done ctx ends it
 // with ctx's error. At most opts.DownloadConcurrency chunks are held at once,
 // fetched or in flight, so memory does not grow with the file.
-func (c *Client) downloadChunks(ctx context.Context, copies [][]uint64, leaves []datahash.Hash, chunkSize, fileSize int64, lo, hi int, w io.Writer) error {
+func (c *Client) downloadChunks(ctx context.Context, copies [][]uint64, tickets []*copyTickets, leaves []datahash.Hash, chunkSize, fileSize int64, lo, hi int, w io.Writer) error {
 	opts := c.opts
 	n := hi - lo
 	if n <= 0 {
@@ -804,7 +722,7 @@ func (c *Client) downloadChunks(ctx context.Context, copies [][]uint64, leaves [
 			defer wg.Done()
 			for i := range idxCh {
 				n := min(chunkSize, fileSize-int64(i)*chunkSize)
-				data, err := readChunk(fetchCtx, p, res, copies, i, n, leaves)
+				data, err := readChunk(fetchCtx, p, res, copies, tickets, i, n, leaves)
 				results <- fetched{i, data, err}
 			}
 		}()
@@ -848,21 +766,29 @@ func (c *Client) downloadChunks(ctx context.Context, copies [][]uint64, leaves [
 }
 
 // readChunk reads chunk i, n bytes long, from the first copy that serves it,
-// checked against leaves[i]. When none does it returns ErrChunkUnavailable
+// checked against leaves[i]; copy k's reads take their tickets from
+// tickets[k], none when tickets is nil. When none does it returns ErrChunkUnavailable
 // naming every replica tried; when ctx is done it returns ctx's error, since
 // the other copies would fail the same way.
-func readChunk(ctx context.Context, p *fileOp, res Resolver, copies [][]uint64, i int, n int64, leaves []datahash.Hash) ([]byte, error) {
+func readChunk(ctx context.Context, p *fileOp, res Resolver, copies [][]uint64, tickets []*copyTickets, i int, n int64, leaves []datahash.Hash) ([]byte, error) {
 	want := leaves[i]
 	verify := func(b []byte) bool { return datahash.Leaf(b) == want }
 	unavailable := ErrChunkUnavailable{Index: i}
-	for _, positions := range copies {
+	for k, positions := range copies {
 		pos := positions[i]
-		data, err := chainRead(ctx, p, res, pos, n, verify)
+		var tk *copyTickets
+		if tickets != nil {
+			tk = tickets[k]
+		}
+		data, err := chainRead(ctx, p, res, pos, n, verify, tk)
 		if err == nil {
 			return data, nil
 		}
 		if ctx.Err() != nil {
 			return nil, fmt.Errorf("transfer: download chunk %d at pos %d: %w", i, pos, ctx.Err())
+		}
+		if errors.As(err, new(ErrReadRefused)) {
+			return nil, err // a defect: no other copy is read
 		}
 		unavailable.Tried = append(unavailable.Tried, triedReplicas(pos, err)...)
 		unavailable.errs = append(unavailable.errs, err)

@@ -3,7 +3,7 @@ import { create } from "@bufbuild/protobuf";
 import { Code, ConnectError } from "@connectrpc/connect";
 import { findTrailerError } from "@connectrpc/connect/protocol-grpc";
 import {
-  InsufficientBalanceError, IntegrityError, NoSuchFileError, RefusedError, RelayerError, StorageError, isCompleteTransient,
+  InsufficientBalanceError, IntegrityError, NoSuchFileError, OwnerCannotPayError, RefusedError, RelayerError, StorageError, isCompleteTransient,
   isNodeFull, isOverwrite, isRelayerTransient, isTransient, isUnanswered, isWrongEpoch, layoutRefusal, nodeRefusal,
   permanentCapabilityRefusal, publicError,
 } from "../src/errors.js";
@@ -13,7 +13,7 @@ import { vector } from "./support/vectors.js";
 
 interface RefusalVector {
   name: string; code: number; message: string; reason: string; retry: boolean; status: string;
-  account_reason?: string; resets_at?: number; console_url?: string;
+  account_reason?: string; resets_at?: number; console_url?: string; changed_at?: number;
 }
 
 // The account service's verdict reasons and the runway: an account refusal
@@ -40,6 +40,7 @@ describe("the layout's refusals, as refusals.json carries them", () => {
     const r = layoutRefusal(err);
     expect(r && `REFUSAL_REASON_${LayoutReason[r.reason]}`).toBe(v.reason);
     expect(r?.retry).toBe(v.retry);
+    expect(r?.changedAt).toBe(BigInt(v.changed_at ?? 0));
     expect(isTransient(err)).toBe(v.retry);
     const pub = publicError(err, "submit") as RefusedError;
     expect(pub).toBeInstanceOf(verdictReasons.includes(v.account_reason ?? "") ? InsufficientBalanceError : RefusedError);
@@ -198,6 +199,17 @@ describe("the relayer's refusals", () => {
     expect(pub.cause).toBe(err);
     expect(pub.message).toBe(`upload: ${err.message}`);
     if (reason) expect(pub).toMatchObject({ reason, retry: err.answer.retry });
+  });
+
+  it("makes OWNER_CANNOT_PAY its own error, not the reader's InsufficientBalanceError, and exports it", async () => {
+    const answer = { code: "FailedPrecondition", reason: "OWNER_CANNOT_PAY", message: "the file's owner cannot pay for downloads now", retry: false };
+    const owner = publicError(new RelayerError(402, answer), "download") as RefusedError;
+    expect(owner).toBeInstanceOf(OwnerCannotPayError);
+    expect(owner).not.toBeInstanceOf(InsufficientBalanceError);
+    expect(owner).toMatchObject({ code: Code.FailedPrecondition, reason: "OWNER_CANNOT_PAY", retry: false });
+    expect(owner.message).toBe("download: the file's owner cannot pay for downloads now");
+    expect(publicError(relayedAccount(402, "FailedPrecondition", "no_funds"), "download")).toBeInstanceOf(InsufficientBalanceError);
+    expect((await import("../src/index.js")).OwnerCannotPayError).toBe(OwnerCannotPayError);
   });
 
   it("carries an account refusal's reason, resets_at and console from the relayer's body", () => {

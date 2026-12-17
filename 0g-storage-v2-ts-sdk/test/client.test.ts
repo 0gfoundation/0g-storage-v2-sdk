@@ -18,6 +18,7 @@ import { openSource } from "../src/source.js";
 import { FakeCluster } from "./support/cluster.js";
 import { accountRefused, fast } from "./support/fakes.js";
 import { FakeRelayer } from "./support/relayer.js";
+import { holdsKey, views } from "./support/secret.js";
 import { serveLayout, serveNode, type Served } from "./support/servers.js";
 import { hex, unhex } from "./support/vectors.js";
 
@@ -38,22 +39,39 @@ function client(c: FakeCluster, anonymous = false) {
 }
 
 describe("StorageClient over a fake cluster", () => {
-  it("uploads, finds, downloads and deletes a file", async () => {
+  it("uploads, finds and deletes a file", async () => {
     const c = new FakeCluster([[1, 2, 3], [4, 5, 6]]);
     const sdk = client(c);
-    const data = bytes(10);
-    const up = await sdk.upload(data);
+    const up = await sdk.upload(bytes(10));
     expect(up.dedup).toBe(false);
     expect(await sdk.fileStatus(up.dataHash)).toEqual({ status: "AVAILABLE", size: 10n, chunks: 3, fileIds: [up.fileId], dataHash: up.dataHash });
     expect(await sdk.fileStatus({ fileId: up.fileId })).toMatchObject({ status: "AVAILABLE", size: 10n, chunks: 3, dataHash: up.dataHash });
-    const dir = await mkdtemp(join(tmpdir(), "0g-test-"));
-    await sdk.download(up.dataHash, join(dir, "out"));
-    expect(new Uint8Array(await readFile(join(dir, "out")))).toEqual(data);
     const d = await sdk.delete(up.dataHash);
     expect(d).toMatchObject({ fileId: up.fileId, deletedNow: true });
     expect(d.deletedAt).toBeInstanceOf(Date);
     expect(await sdk.delete(up.dataHash)).toMatchObject({ deletedNow: false });
     await expect(sdk.fileStatus(up.dataHash)).rejects.toThrow(NoSuchFileError);
+  });
+
+  it("answers when a file's upload began and finished by id, and neither by hash", async () => {
+    const c = new FakeCluster([[1, 2, 3], [4, 5, 6]]);
+    const sdk = client(c);
+    const up = await sdk.upload(bytes(10));
+    expect(await sdk.fileStatus({ fileId: up.fileId })).toMatchObject({
+      status: "AVAILABLE",
+      submittedAt: new Date(1_699_999_001_000),
+      availableAt: new Date(1_700_000_001_000),
+    });
+    const byHash = await sdk.fileStatus(up.dataHash);
+    expect(byHash.submittedAt).toBeUndefined();
+    expect(byHash.availableAt).toBeUndefined();
+    // The layout's answer for a file still pending: available_at 0.
+    const f = c.files[0]!;
+    f.status = FileStatus.PENDING;
+    delete f.availableAt;
+    const pending = await sdk.fileStatus({ fileId: up.fileId });
+    expect(pending).toMatchObject({ status: "PENDING", submittedAt: new Date(1_699_999_001_000) });
+    expect("availableAt" in pending).toBe(false);
   });
 
   it("uploads as the key's address", async () => {
@@ -62,19 +80,31 @@ describe("StorageClient over a fake cluster", () => {
     expect(c.files[0]!.user).toBe(addressOf(key));
   });
 
-  it("needs userKey to upload or delete, but not to download", async () => {
+  it("needs userKey to upload, delete or look a file up", async () => {
     const c = new FakeCluster([[1]]);
     const up = await client(c).upload(bytes(3));
     const anon = client(c, true);
     await expect(anon.upload(bytes(3))).rejects.toThrow(UsageError);
     await expect(anon.delete(up.dataHash)).rejects.toThrow(UsageError);
-    await expect(anon.fileStatus(up.dataHash)).resolves.toMatchObject({ status: "AVAILABLE" });
+    await expect(anon.fileStatus(up.dataHash)).rejects.toThrow(new UsageError("fileStatus needs userKey"));
+    await expect(anon.fileStatus({ fileId: up.fileId })).rejects.toThrow(UsageError);
+    expect(c.calls.filter((m) => m === "GetFile" || m === "GetFileByHash")).toEqual([]);
   });
 
   it("names a refused balance, its account reason and the console", async () => {
     const c = new FakeCluster([[1]]);
     c.onSubmit = () => accountRefused("no_funds");
     const err = await client(c).upload(bytes(3)).catch((e) => e);
+    expect(err).toBeInstanceOf(InsufficientBalanceError);
+    expect(err).toMatchObject({ reason: "ACCOUNT", accountReason: "no_funds", consoleUrl: "https://console.example", retry: false, code: Code.FailedPrecondition });
+  });
+
+  it("names a refused delete's account reason and the console", async () => {
+    const c = new FakeCluster([[1]]);
+    const sdk = client(c);
+    const up = await sdk.upload(bytes(3));
+    c.onDelete = () => accountRefused("no_funds");
+    const err = await sdk.delete(up.dataHash).catch((e) => e);
     expect(err).toBeInstanceOf(InsufficientBalanceError);
     expect(err).toMatchObject({ reason: "ACCOUNT", accountReason: "no_funds", consoleUrl: "https://console.example", retry: false, code: Code.FailedPrecondition });
   });
@@ -119,8 +149,16 @@ describe("listFiles", () => {
     expect(first.files.map((f) => f.fileId)).toEqual([d, b]);
     expect(first.next).toBe(b);
     expect(await sdk.listFiles({ limit: 2, before: first.next! })).toEqual({
-      files: [{ fileId: a, dataHash: ups[0]!.dataHash, size: 5n, availableAt: new Date(Number(1_700_000_000n + a) * 1000) }],
+      files: [{ fileId: a, dataHash: ups[0]!.dataHash, size: 5n, availableAt: new Date(Number(1_700_000_000n + a) * 1000), public: false, object: false }],
     });
+  });
+
+  it("lists each file's public and object bits", async () => {
+    const c = new FakeCluster([[1]]);
+    const sdk = client(c);
+    const up = await sdk.upload(bytes(10));
+    Object.assign(c.files.find((f) => f.fileId === up.fileId)!, { public: true, object: true });
+    expect((await sdk.listFiles()).files).toEqual([expect.objectContaining({ fileId: up.fileId, public: true, object: true })]);
   });
 
   it("leaves pending and deleted files out", async () => {
@@ -205,7 +243,7 @@ describe("StorageClient through a relayer", () => {
     expect(fake.calls).toEqual(["begin", "part 0", "complete", "list", "delete"]);
     expect(fake.uploads[0]!.user).toBe(addressOf(key));
     await expect(sdk.fileStatus(up.dataHash)).rejects.toThrow(NoSuchFileError); // asked of the layout, which never saw it
-    expect(c.calls).toEqual([]);
+    expect(c.calls).toEqual(["GetFileByHash"]);
     await sdk.close();
   });
 
@@ -214,6 +252,15 @@ describe("StorageClient through a relayer", () => {
     fake.onPart = () => ({ store: 0, refuse: { status: 402, code: "FailedPrecondition", reason: "ACCOUNT", accountReason: "no_funds", consoleUrl: "https://console.example" } });
     await expect(sdk.upload(bytes(10))).rejects.toThrow(InsufficientBalanceError);
     await expect(sdk.delete("ab".repeat(32))).rejects.toThrow(NoSuchFileError);
+    await sdk.close();
+  });
+
+  it("throws a relayed delete refused for want of funds as an InsufficientBalanceError", async () => {
+    const sdk = await relayed(new FakeCluster([[1]]));
+    fake.onDelete = () => ({ status: 402, code: "FailedPrecondition", reason: "ACCOUNT", accountReason: "no_funds", consoleUrl: "https://console.example" });
+    const err = await sdk.delete("ab".repeat(32)).catch((e) => e);
+    expect(err).toBeInstanceOf(InsufficientBalanceError);
+    expect(err).toMatchObject({ reason: "ACCOUNT", accountReason: "no_funds", consoleUrl: "https://console.example" });
     await sdk.close();
   });
 
@@ -226,47 +273,61 @@ describe("StorageClient through a relayer", () => {
     await sdk.close();
   });
 
-  it("downloads files through the relayer, to a stream and to a path; one that fails leaves nothing at the path", async () => {
+  it("downloads files hot, on tickets signed by the user's key, to a stream and to a path; one that fails leaves nothing at the path", async () => {
     const c = new FakeCluster([[1]]);
     const sdk = await relayed(c);
+    await fake.addHotNode(7n);
     const data = bytes(10);
     const up = await sdk.upload(data);
+    fake.calls.length = 0;
     const out = collector();
     await sdk.download(up.dataHash, out.w);
     expect(out.got()).toEqual(data);
     const dir = await mkdtemp(join(tmpdir(), "relayed-"));
     await sdk.download(up.dataHash, join(dir, "f"));
     expect(new Uint8Array(await readFile(join(dir, "f")))).toEqual(data);
-    fake.onDownload = () => ({ body: bytes(10, 2) });
+    expect(fake.calls).toEqual(["ticket", "ticket"]);
+    expect(fake.ticketAsks.map((a) => a.user)).toEqual([addressOf(key), addressOf(key)]);
+    fake.onHotGet = () => ({ body: bytes(10, 2) });
     await expect(sdk.download(up.dataHash, join(dir, "g"))).rejects.toThrow(IntegrityError);
     expect(await readdir(dir)).toEqual(["f"]);
     await expect(sdk.download("ab".repeat(32), collector().w)).rejects.toThrow(NoSuchFileError);
+    expect(fake.calls).not.toContain("download");
     expect(c.calls).toEqual([]);
     await sdk.close();
   });
 
-  it("downloads an object through the relayer, its list and each piece", async () => {
+  it("downloads an object hot, its list and each piece on a ticket of its own", async () => {
     const c = new FakeCluster([[1]]);
     const sdk = await relayed(c);
+    await fake.addHotNode(7n);
     const data = bytes(150);
     const up = await sdk.uploadObject(data, { pieceSize: 64n });
     fake.calls.length = 0;
     const out = collector();
     await sdk.downloadObject(up.objectId, out.w);
     expect(out.got()).toEqual(data);
-    expect(fake.calls).toEqual(Array(4).fill(["info", "download"]).flat());
+    expect(fake.calls).toEqual(Array(4).fill("ticket"));
+    // Each piece's ask carries the list's bytes, so a ReadObject grant or an
+    // object publish opens it (private-reads-design.md §6.3); the list's own
+    // ask carries none.
+    const listed = fake.uploads.find((u) => hex(u.dataHash) === up.objectId)!;
+    const list = new Uint8Array(Buffer.concat([...listed.bytes.keys()].sort((x, y) => x - y).map((i) => listed.bytes.get(i)!)));
+    expect(fake.ticketAsks.map((t) => t.objectList)).toEqual([undefined, list, list, list]);
     expect(c.calls).toEqual([]);
     await sdk.close();
   });
 
-  it("deletes an object's files through the relayer, its list read through it as every download is", async () => {
+  it("deletes an object's files through the relayer, its list read hot on a ticket the key signs", async () => {
     const c = new FakeCluster([[1]]);
     const sdk = await relayed(c);
+    await fake.addHotNode(7n);
     const up = await sdk.uploadObject(bytes(150), { pieceSize: 64n });
     fake.calls.length = 0;
     const d = await sdk.deleteObject(up.objectId);
     expect([d.list?.deletedNow, d.pieces.length]).toEqual([true, 3]);
-    expect(fake.calls).toEqual(["info", "download", "delete", "delete", "delete", "delete"]);
+    expect(fake.calls).toEqual(["ticket", "delete", "delete", "delete", "delete"]);
+    expect(fake.ticketAsks.map((a) => a.user)).toEqual([addressOf(key)]);
     expect(fake.uploads.every((u) => u.deleted)).toBe(true);
     expect(c.calls).toEqual([]);
     await sdk.close();
@@ -282,76 +343,97 @@ describe("StorageClient through a relayer", () => {
   it("deletes an object whose upload stopped part way: a piece never begun counts as gone", async () => {
     const c = new FakeCluster([[1]]);
     const sdk = await relayed(c);
+    await fake.addHotNode(7n);
     const data = bytes(150);
     await expect(sdk.uploadObject(changingFile(data, 140), { pieceSize: 64n })).rejects.toThrow(IntegrityError);
     const h = await hashObject(await openSource(data), 4n, 64n);
     fake.calls.length = 0;
     const d = await sdk.deleteObject(h.id);
     expect([d.list?.deletedNow, d.pieces.map((p) => p?.deletedNow)]).toEqual([true, [true, true, undefined]]);
-    expect(fake.calls).toEqual(["info", "download", "delete", "delete", "delete", "delete"]);
+    expect(fake.calls).toEqual(["ticket", "delete", "delete", "delete", "delete"]);
     await sdk.close();
   });
 
-  it("downloads a file hot, on tickets signed by the user's key, to a stream and to a path; nothing is read through the relayer itself", async () => {
-    const c = new FakeCluster([[1]]);
-    const sdk = await relayed(c);
-    await fake.addHotNode(7n);
-    const data = bytes(10);
-    const up = await sdk.upload(data);
-    fake.calls.length = 0;
-    const out = collector();
-    await sdk.download(up.dataHash, out.w, { hot: true });
-    expect(out.got()).toEqual(data);
-    const dir = await mkdtemp(join(tmpdir(), "hot-"));
-    await sdk.download(up.dataHash, join(dir, "f"), { hot: true });
-    expect(new Uint8Array(await readFile(join(dir, "f")))).toEqual(data);
-    expect(fake.calls).toEqual(["ticket", "ticket"]);
-    expect(fake.ticketAsks.map((a) => a.user)).toEqual([addressOf(key), addressOf(key)]);
-    expect(c.calls).toEqual([]);
-    await sdk.close();
-  });
-
-  it("downloads an object hot, its list and each piece on a ticket of its own", async () => {
-    const sdk = await relayed(new FakeCluster([[1]]));
-    await fake.addHotNode(7n);
-    const data = bytes(150);
-    const up = await sdk.uploadObject(data, { pieceSize: 64n });
-    fake.calls.length = 0;
-    const out = collector();
-    await sdk.downloadObject(up.objectId, out.w, { hot: true });
-    expect(out.got()).toEqual(data);
-    expect(fake.calls).toEqual(Array(4).fill("ticket"));
-    await sdk.close();
-  });
-
-  it("throws a refused hot download as the relayer's class, naming the free path, and leaves nothing at the path", async () => {
+  it("throws a refused download as the relayer's class, naming no other path, and leaves nothing at the path", async () => {
     const sdk = await relayed(new FakeCluster([[1]]));
     const up = await sdk.upload(bytes(10));
     const dir = await mkdtemp(join(tmpdir(), "hot-"));
-    const none = await sdk.download(up.dataHash, join(dir, "f"), { hot: true }).catch((e) => e);
+    const none = await sdk.download(up.dataHash, join(dir, "f")).catch((e) => e);
     expect(none).toBeInstanceOf(RefusedError);
-    expect(none).toMatchObject({ reason: "NO_HOT_NODE", message: expect.stringContaining("without hot") });
+    expect(none).toMatchObject({ reason: "NO_HOT_NODE", message: expect.not.stringContaining("without hot") });
     await fake.addHotNode(7n);
     fake.onTicket = () => ({ status: 402, code: "FailedPrecondition", reason: "ACCOUNT", accountReason: "account_budget", resetsAt: 1767225600, consoleUrl: "https://console.example" });
-    const short = await sdk.download(up.dataHash, join(dir, "f"), { hot: true }).catch((e) => e);
+    const short = await sdk.download(up.dataHash, join(dir, "f")).catch((e) => e);
     expect(short).toBeInstanceOf(InsufficientBalanceError);
     expect(short).toMatchObject({ accountReason: "account_budget", resetsAt: new Date(1767225600 * 1000), consoleUrl: "https://console.example" });
-    expect(short.message).toContain("without hot");
+    expect(short.message).not.toContain("without hot");
+    fake.onTicket = () => ({ status: 501, code: "Unimplemented", reason: "" });
+    const off = await sdk.download(up.dataHash, join(dir, "f")).catch((e) => e);
+    expect(off).toBeInstanceOf(StorageError);
+    expect(off).not.toBeInstanceOf(RefusedError);
+    expect(off.message).toMatch(/^download: this deployment serves no downloads: /);
     expect(await readdir(dir)).toEqual([]);
-    expect(fake.calls).not.toContain("download");
     await sdk.close();
   });
 
-  it("needs userKey and a relayer for a hot download, refused before anything is asked", async () => {
+  // A grant for others' files and the owner a public link names
+  // (private-reads-design.md §12.1); the fake checks neither.
+  const GRANT = "G".repeat(152);
+  const OWNER = "11111111-2222-4333-8444-555555555555";
+
+  // anonymous is a client over c whose relayer, the fake's, holds no key.
+  async function anonymous(c: FakeCluster) {
+    fake = new FakeRelayer();
+    const r = new RelayerClient(relayerURL(await fake.start()), fake.domain, undefined, fast);
+    await fake.addHotNode(7n);
+    return StorageClient.fromParts({ env: c.env(fast), key: undefined, relayer: r, close: () => r.close() });
+  }
+
+  it("downloads without a userKey as an anonymous reader, sending grant and owner", async () => {
+    const sdk = await anonymous(new FakeCluster([[1]]));
+    const data = bytes(10);
+    const u = fake.serve(data);
+    const out = join(await mkdtemp(join(tmpdir(), "anon-")), "out");
+    await sdk.download(hex(u.dataHash), out, { grant: GRANT, owner: OWNER });
+    expect(new Uint8Array(await readFile(out))).toEqual(data);
+    expect(fake.ticketAsks).toEqual([expect.objectContaining({ anonymous: true, avoid: [], grant: GRANT, owner: OWNER })]);
+    expect(fake.ticketAsks[0]!.user).toBeUndefined();
+    await sdk.close();
+  });
+
+  it("reads an object without a userKey, the list's ask with the grant and owner and no list, each piece's with the list too", async () => {
+    const c = new FakeCluster([[1]]);
+    const sdk = await anonymous(c);
+    const owner = new RelayerClient(relayerURL(fake.url), fake.domain, key, fast);
+    const data = bytes(150);
+    const up = await StorageClient.fromParts({ env: c.env(fast), key, relayer: owner, close: () => owner.close() }).uploadObject(data, { pieceSize: 64n });
+    await owner.close();
+    fake.onHotGet = (_p, n) => (n === 2 ? { hangUp: true } : undefined); // piece 1's first GET: renewed avoiding node 7
+    await fake.addHotNode(8n);
+    const out = collector();
+    await sdk.downloadObject(up.objectId, out.w, { grant: GRANT, owner: OWNER });
+    expect(out.got()).toEqual(data);
+    const listed = fake.uploads.find((u) => hex(u.dataHash) === up.objectId)!;
+    const list = new Uint8Array(Buffer.concat([...listed.bytes.keys()].sort((x, y) => x - y).map((i) => listed.bytes.get(i)!)));
+    const asks = fake.ticketAsks.map((t) => ({ anonymous: t.anonymous, avoid: t.avoid, grant: t.grant, owner: t.owner, objectList: t.objectList }));
+    const piece = { anonymous: true, avoid: [], grant: GRANT, owner: OWNER, objectList: list };
+    expect(asks).toEqual([{ ...piece, objectList: undefined }, piece, piece, { ...piece, avoid: [7n] }, piece]);
+    await sdk.close();
+  });
+
+  it("needs a relayer to download, refused before anything is asked", async () => {
     const c = new FakeCluster([[1]]);
     fake = new FakeRelayer();
-    const anonymous = new RelayerClient(relayerURL(await fake.start()), fake.domain, undefined, fast);
-    const sdk = StorageClient.fromParts({ env: c.env(fast), key: undefined, relayer: anonymous, close: () => anonymous.close() });
-    await expect(sdk.download("ab".repeat(32), collector().w, { hot: true })).rejects.toThrow(UsageError);
-    await expect(sdk.downloadObject("ab".repeat(32), collector().w, { hot: true })).rejects.toThrow(UsageError);
-    await expect(client(c).download("ab".repeat(32), collector().w, { hot: true })).rejects.toThrow(/relayer/);
-    expect([fake.calls, c.calls]).toEqual([[], []]);
-    await sdk.close();
+    await fake.start();
+    for (const sdk of [client(c), client(c, true)]) {
+      await expect(sdk.download("ab".repeat(32), collector().w)).rejects.toThrow(new UsageError("a download goes through a relayer: set relayer"));
+      await expect(sdk.downloadObject("ab".repeat(32), collector().w)).rejects.toThrow(/relayer/);
+    }
+    // An object's delete reads its list hot: without a relayer, it deletes nothing.
+    const up = await client(c).uploadObject(bytes(30), { pieceSize: 64n });
+    c.calls.length = 0;
+    await expect(client(c).deleteObject(up.objectId)).rejects.toThrow(/relayer/);
+    expect(c.calls).toEqual([]);
   });
 
   it("signs under its own chain id and StoragePayouts alone: a relayer of another is refused before anything is signed", async () => {
@@ -364,7 +446,7 @@ describe("StorageClient through a relayer", () => {
 });
 
 describe("objects", () => {
-  it("stores, reads and deletes an object directly, a file at a time", async () => {
+  it("stores an object directly, a file at a time", async () => {
     const c = new FakeCluster([[1, 2, 3]]);
     const sdk = client(c);
     const data = bytes(150);
@@ -372,17 +454,6 @@ describe("objects", () => {
     expect(up).toMatchObject({ size: 150n, pieces: 3 });
     expect(up.objectId).toMatch(/^[0-9a-f]{64}$/);
     expect(c.files.map((f) => [f.user, f.status])).toEqual(Array(4).fill([addressOf(key), FileStatus.AVAILABLE]));
-    const dir = await mkdtemp(join(tmpdir(), "0g-test-"));
-    await sdk.downloadObject(up.objectId, join(dir, "out"));
-    expect(new Uint8Array(await readFile(join(dir, "out")))).toEqual(data);
-    const parts: Buffer[] = [];
-    await sdk.downloadObject(up.objectId, new Writable({ write(chunk, _e, cb) { parts.push(chunk); cb(); } }));
-    expect(new Uint8Array(Buffer.concat(parts))).toEqual(data);
-    const d = await sdk.deleteObject(up.objectId);
-    expect([d.list?.deletedNow, d.pieces.map((p) => p?.deletedNow)]).toEqual([true, [true, true, true]]);
-    expect(c.files.every((f) => f.deletedAt !== undefined)).toBe(true);
-    await expect(sdk.downloadObject(up.objectId, join(dir, "gone"))).rejects.toThrow(NoSuchFileError);
-    expect(await readdir(dir)).toEqual(["out"]);
   });
 
   it("fails naming the piece whose bytes changed after the hashing pass, before that piece is submitted", async () => {
@@ -397,15 +468,12 @@ describe("objects", () => {
     expect(await client(c).uploadObject(bytes(150))).toMatchObject({ pieces: 3 });
   });
 
-  it("needs userKey to upload or delete an object, not to download one", async () => {
+  it("needs userKey to upload or delete an object, not to read one", async () => {
     const c = new FakeCluster([[1]]);
     const up = await client(c).uploadObject(bytes(30), { pieceSize: 64n });
     const anon = client(c, true);
-    await expect(anon.uploadObject(bytes(30))).rejects.toThrow(UsageError);
-    await expect(anon.deleteObject(up.objectId)).rejects.toThrow(UsageError);
-    const parts: Buffer[] = [];
-    await anon.downloadObject(up.objectId, new Writable({ write(chunk, _e, cb) { parts.push(chunk); cb(); } }));
-    expect(new Uint8Array(Buffer.concat(parts))).toEqual(bytes(30));
+    await expect(anon.uploadObject(bytes(30))).rejects.toThrow(new UsageError("uploadObject needs userKey"));
+    await expect(anon.deleteObject(up.objectId)).rejects.toThrow(new UsageError("deleteObject needs userKey"));
   });
 });
 
@@ -538,6 +606,17 @@ describe("StorageClient.connect", () => {
     await sdk.close();
   });
 
+  // As for the KV client (kv-remote-access-design.md §2 goal 5): no log of
+  // a client holds its key, through its relayer, layout or node parts.
+  it("holds the key in nothing a logger, util.inspect or JSON reaches", async () => {
+    const sdk = await StorageClient.connect({ userKey: hex(key), layout: "127.0.0.1:1", relayer: "https://relayer.example", serviceAddress: addressOf(key) });
+    try {
+      for (const [i, text] of views(sdk).entries()) expect(holdsKey(text, key), `view ${i}`).toBe(false);
+    } finally {
+      await sdk.close();
+    }
+  });
+
   it("refuses a bad key, address or setting", async () => {
     await expect(StorageClient.connect({ userKey: "12" })).rejects.toThrow(UsageError);
     await expect(StorageClient.connect({ layout: "http://x" })).rejects.toThrow(UsageError);
@@ -623,7 +702,7 @@ describe("StorageClient over TLS", () => {
     served = [];
   });
 
-  it("uploads and downloads through verified connections", async () => {
+  it("uploads through verified connections", async () => {
     const c = new FakeCluster([[1, 2], [3, 4]]);
     for (const [id, n] of c.nodes) {
       const opKey = unhex(id.toString(16).padStart(2, "0").repeat(32));
@@ -643,10 +722,8 @@ describe("StorageClient over TLS", () => {
     try {
       const data = bytes(9);
       const up = await sdk.upload(data);
-      const dir = await mkdtemp(join(tmpdir(), "0g-test-"));
-      await sdk.download(up.dataHash, join(dir, "out"));
-      expect(new Uint8Array(await readFile(join(dir, "out")))).toEqual(data);
       expect(c.files[0]!.user).toBe(addressOf(key));
+      expect(c.files[0]!.dataHash).toEqual(unhex(up.dataHash));
     } finally {
       await sdk.close();
     }
@@ -673,3 +750,15 @@ function changingFile(data: Uint8Array, changeAt: number): FileHandle {
   } as unknown as FileHandle;
 }
 
+
+describe("a userKey that is neither a key nor a readable file", () => {
+  // No error quotes the value it refuses: a key with a typo is still most of
+  // a key (kv-remote-access-design.md §10).
+  it("is refused without being quoted", async () => {
+    const bad = "0x" + "zz".repeat(32);
+    const err = await StorageClient.connect({ userKey: bad }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(UsageError);
+    expect((err as Error).message).not.toContain("zz");
+    expect((err as Error).message).toContain("ENOENT");
+  });
+});

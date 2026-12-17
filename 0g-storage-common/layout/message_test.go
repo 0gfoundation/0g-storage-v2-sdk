@@ -17,12 +17,35 @@ import (
 // at; the layout's config refuses a larger value whose Commit would not fit.
 const maxCommitKeys = 10_000
 
+// The message-shape constants are the spec's (private-reads-design.md §4.3,
+// §10.3, §10.6): a change is a protocol change, made here and in the spec
+// together.
+func TestMessageShapeConstants(t *testing.T) {
+	if MaxCopiesPerLookup != 4 || MaxTicketsPerCopy != 32 || MaxTicketsPerPage != 128 || MaxPublicCandidates != 32 {
+		t.Fatalf("copies %d, tickets per copy %d, tickets per page %d, public candidates %d; want 4, 32, 128, 32",
+			MaxCopiesPerLookup, MaxTicketsPerCopy, MaxTicketsPerPage, MaxPublicCandidates)
+	}
+}
+
+// widestTickets are n read tickets at their widest: every integer at
+// MaxUint64 and a 134-byte token (readticket.Size, which this package does
+// not import: the SDK copy leaves readticket out).
+func widestTickets(n int) []*layoutv1.ReadTicket {
+	ts := make([]*layoutv1.ReadTicket, n)
+	for i := range ts {
+		ts[i] = &layoutv1.ReadTicket{StartPos: math.MaxUint64, Count: math.MaxUint64, Token: make([]byte, 134), ExpiresAt: math.MaxUint64}
+	}
+	return ts
+}
+
 // A file's lists travel whole in one message each: CompleteUpload and the
 // GetEntryStates probe (positions; states, lengths and leaves back),
 // SubmitUpload (chunk hashes), GetFile (positions and chunk hashes), and
 // GetFileByHash (the chunk hashes once, the positions of MaxCopiesPerLookup
 // copies). MaxChunksPerFile is the most chunks for which the widest of them
 // still fits MaxMessageSize, with every position at its widest varint.
+// Each lookup copy also carries MaxTicketsPerCopy read tickets at their
+// widest, as does a GetReadTickets answer (private-reads-design.md §10.3).
 func TestMaxChunksPerFileFitsEveryMessageListingAFile(t *testing.T) {
 	n := MaxChunksPerFile
 	widest := make([]uint64, n)
@@ -32,7 +55,7 @@ func TestMaxChunksPerFileFitsEveryMessageListingAFile(t *testing.T) {
 	hashes := make([]byte, n*datahash.Size)
 	copies := make([]*layoutv1.FileCopy, MaxCopiesPerLookup)
 	for i := range copies {
-		copies[i] = &layoutv1.FileCopy{FileId: math.MaxUint64, Positions: widest}
+		copies[i] = &layoutv1.FileCopy{FileId: math.MaxUint64, Positions: widest, Tickets: widestTickets(MaxTicketsPerCopy)}
 	}
 	states := make([]storagev1.EntryState, n)
 	lens := make([]int64, n)
@@ -59,6 +82,7 @@ func TestMaxChunksPerFileFitsEveryMessageListingAFile(t *testing.T) {
 		},
 		"GetFileByHashResponse":  &layoutv1.GetFileByHashResponse{FileSize: math.MaxInt64, ChunkSize: math.MaxInt64, ChunkHashes: hashes, Copies: copies},
 		"GetEntryStatesRequest":  &storagev1.GetEntryStatesRequest{Epoch: math.MaxUint64, Positions: widest},
+		"GetReadTicketsResponse": &layoutv1.GetReadTicketsResponse{Tickets: widestTickets(MaxTicketsPerCopy)},
 		"GetEntryStatesResponse": &storagev1.GetEntryStatesResponse{States: states, PayloadLens: lens, LeafHashes: hashes},
 	} {
 		if size := proto.Size(m); size > MaxMessageSize {
@@ -72,7 +96,11 @@ func TestMaxChunksPerFileFitsEveryMessageListingAFile(t *testing.T) {
 // widest every key sits in a stream of its own. A KVSync page and a Commit
 // reply carry whole log entries, each with its record's positions and chunk
 // hashes, so their pages are bounded by bytes with at least one entry: the one
-// entry of a record of MaxChunksPerFile chunks must fit on its own.
+// entry of a record of MaxChunksPerFile chunks must fit on its own. That entry
+// also carries every count a commit names, its tag, and a whole page's
+// MaxTicketsPerPage read tickets, more than one entry carries
+// (MaxTicketsPerCopy, private-reads-design.md §11.2); the page's own bound by
+// bytes is the layout's.
 func TestKVMessagesFitMaxMessageSize(t *testing.T) {
 	keys := make([]*kvv1.StreamKeys, maxCommitKeys)
 	counts := make([]*kvv1.StreamBytes, maxCommitKeys)
@@ -94,11 +122,12 @@ func TestKVMessagesFitMaxMessageSize(t *testing.T) {
 		Commit: math.MaxUint64, Kind: kvv1.EntryKind_ENTRY_KIND_COMMIT, Record: math.MaxUint64,
 		DataHash: make([]byte, datahash.Size), Size: math.MaxInt64, Positions: positions,
 		ChunkHashes: make([]byte, n*datahash.Size), CommitterPrincipal: "0x" + strings.Repeat("f", 40),
-		FormatVersion: math.MaxUint32, WriteKeysHash: make([]byte, 32),
+		FormatVersion: math.MaxUint32, Counts: counts, WriteKeysHash: make([]byte, 32), Tag: make([]byte, 16),
+		Tickets: widestTickets(MaxTicketsPerPage),
 	}
 	for name, m := range map[string]proto.Message{
 		"CommitRequest":  commit,
-		"KVSyncResponse": &kvv1.KVSyncResponse{Entries: []*kvv1.LogEntry{entry}, Last: math.MaxUint64},
+		"KVSyncResponse": &kvv1.KVSyncResponse{Entries: []*kvv1.LogEntry{entry}, Last: math.MaxUint64, FromTag: make([]byte, 16)},
 		"CommitResponse": &kvv1.CommitResponse{Outcome: kvv1.Outcome_OUTCOME_COMMITTED, Commit: math.MaxUint64, Entries: []*kvv1.LogEntry{entry}},
 	} {
 		if size := proto.Size(m); size > MaxMessageSize {

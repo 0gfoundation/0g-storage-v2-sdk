@@ -49,7 +49,7 @@ func TestUsageErrors(t *testing.T) {
 		{nil, "usage"},
 		{[]string{"nope"}, "nope"},
 		{[]string{"create-stream"}, "-name"},
-		{[]string{"create-stream", "-instance", "a:1,b:2", "-name", "x"}, "-instance"},
+		{[]string{"create-stream", "-insecure", "-instance", "a:1,b:2", "-name", "x"}, "-instance"},
 		{[]string{"grant", "-stream", "00"}, "-stream"},
 		{[]string{"grant", "-stream", strings.Repeat("ab", 16), "-writer", "bob"}, "-writer"},
 		{[]string{"grant", "-stream", strings.Repeat("ab", 16), "-writer", "0x" + strings.Repeat("ab", 20)}, "-writer"},

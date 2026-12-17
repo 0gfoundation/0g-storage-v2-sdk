@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 
 	"google.golang.org/grpc"
@@ -16,7 +17,8 @@ import (
 
 // Q-20: Start runs the binary ZG_KV_INSTANCE_BIN names, reads the address
 // it prints and dials it: the instance answers Status, naming its
-// operator; the process is killed and reaped when its test ends.
+// operator; the process is stopped with SIGTERM, never SIGKILL, so it can
+// remove its temporary directory, and reaped when its test ends.
 func TestStartServesTheExampleUntilItsTestEnds(t *testing.T) {
 	var i *Instance
 	t.Run("started", func(t *testing.T) {
@@ -31,6 +33,10 @@ func TestStartServesTheExampleUntilItsTestEnds(t *testing.T) {
 	})
 	if i == nil || i.cmd.ProcessState == nil {
 		t.Fatal("the example outlived its test")
+	}
+	ws := i.cmd.ProcessState.Sys().(syscall.WaitStatus)
+	if !ws.Exited() && !(ws.Signaled() && ws.Signal() == syscall.SIGTERM) {
+		t.Fatalf("the example ended %v; want an exit, or SIGTERM's default action", i.cmd.ProcessState)
 	}
 }
 

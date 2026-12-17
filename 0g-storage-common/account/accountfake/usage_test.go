@@ -714,6 +714,49 @@ func TestFakeSponsorPaysForItsWindows(t *testing.T) {
 	}
 }
 
+// An outside reader's hot item names its account's own id as its principal
+// and no key (private-reads-design.md §7.2): the fake, its usage handling
+// unchanged, applies it and counts it in the payer's live balance (the
+// sponsor's while a sponsorship covers the account, and its cap) and the
+// account's budget, and toward no principal or key: an account's id is none
+// of its principals.
+func TestAccountFakeCountsAnOutsideItemAtTheAccountAlone(t *testing.T) {
+	for _, sponsored := range []bool{false, true} {
+		w := newWorld(t)
+		w.f.SetBudget(LevelAccount, w.a, 1000, 0)
+		w.f.SetBudget(LevelPrincipal, w.p, 100, 0)
+		w.f.SetBudget(LevelKey, w.k, 100, 0)
+		w.f.SetBalance(w.a, 10_000)
+		var sp string
+		if sponsored {
+			sp = w.f.Sponsor(w.sponsor, w.a, 2000)
+		}
+		outside := w.itemByKey(500)
+		outside.PrincipalID, outside.KeyID = w.a, ""
+		if got := w.report(t, outside); kinds(got.Outcomes)[0] != account.OutcomeApplied {
+			t.Fatalf("sponsored %v: the outside item: %q; want applied", sponsored, kinds(got.Outcomes))
+		}
+		left := func(s *account.Scope) int64 { return *s.LeftMicros }
+		v := w.keyBundle(t).Verdict
+		if left(v.Scopes.Account) != 500 || left(v.Scopes.Principal) != 100 || left(v.Scopes.Key) != 100 {
+			t.Errorf("sponsored %v: scopes %s; want the account's 500 left, the principal's and key's 100 each", sponsored, js(v.Scopes))
+		}
+		payerLive := int64(9_500)
+		if sponsored {
+			payerLive = 49_999_500
+			if left(v.Scopes.Sponsorship) != 1500 {
+				t.Errorf("sponsorship %s: %s; want 1500 of its cap left", sp, js(v.Scopes.Sponsorship))
+			}
+		}
+		if v.LiveMicros != payerLive {
+			t.Errorf("sponsored %v: the payer's live balance %d; want %d", sponsored, v.LiveMicros, payerLive)
+		}
+		if got := w.verdicts(t, account.VerdictEntry{AccountID: w.a})[0]; sponsored && got.PayerID != w.sponsor {
+			t.Errorf("sponsored: payer %s; want the sponsor", got.PayerID)
+		}
+	}
+}
+
 // POST /v1/usage:void answers a void as productapi.void at 49551b2f does:
 // an outcome per event id, in order, each naming its id as sent: an item
 // kept is voided, out of spend, its id staying consumed, so resent it

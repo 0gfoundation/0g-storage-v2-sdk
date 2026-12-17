@@ -42,6 +42,88 @@ func TestTheGuideTeachesTheAccountModel(t *testing.T) {
 	}
 }
 
+// TestTheGuideTeachesPrivateReads pins the client README to private reads:
+// files are private to their account until published or shared, and every
+// download goes through a relayer to hot nodes; storage nodes and hot
+// providers still hold the bytes in plaintext; the whole download is checked
+// and a range read trusts the hot node; nothing teaches files public by
+// default, a free download or a manifest of positions.
+func TestTheGuideTeachesPrivateReads(t *testing.T) {
+	b, err := os.ReadFile("../../README.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	guide := strings.Join(strings.Fields(string(b)), " ")
+	for _, want := range []string{
+		"Files are private to their account", "not found, or not readable with this key",
+		"hold the bytes in plaintext", "sees every file that is downloaded",
+		"trusts the hot node", "NO_HOT_NODE", "relayclient.ErrNoDownloads",
+		"billed as a download",
+	} {
+		if !strings.Contains(guide, want) {
+			t.Errorf("the guide never says %q", want)
+		}
+	}
+	if m := regexp.MustCompile(`-hot\b|download -manifest|positions=\[|free download|Downloads are free|Files are public|Anyone can download|where each chunk was stored`).FindString(guide); m != "" {
+		t.Errorf("the guide still teaches %q", m)
+	}
+}
+
+// TestTheGuideDownloadsWithAKeyAGrantOrNeither pins the client README's
+// download to its three readers: a key of the file's account, a grant
+// shared for it, or neither for a public file (-owner naming who pays); the
+// listing's visibility; and the refusals only a reader from outside the
+// account meets, with the hints the CLI prints for them.
+func TestTheGuideDownloadsWithAKeyAGrantOrNeither(t *testing.T) {
+	b, err := os.ReadFile("../../README.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	guide := strings.Join(strings.Fields(string(b)), " ")
+	for _, want := range []string{
+		"./client download -grant <grant> -hash <hash> -out photo.jpg",
+		"./client download -owner <account id> -hash <hash> -out photo.jpg",
+		"Without `-user-key` the download is anonymous",
+		"visibility=private", "visibility=public", "visibility=object",
+		"OWNER_CANNOT_PAY", hintOwnerCannotPay, hintNotFound, hintBadGrant,
+		"HOT_BUSY", "waits up to 3 minutes for a live hot node", "`Retry-After`",
+	} {
+		if !strings.Contains(guide, want) {
+			t.Errorf("the guide never says %q", want)
+		}
+	}
+}
+
+// TestTheGuideSharesAndPublishes pins the client README's sharing: share
+// prints a grant and its link, end-links its cutoff and the clock-behind
+// warning, publish the public link, upload -public what a failed publish
+// leaves; the outside readers' bill and the browser's unverified bytes; and
+// the relayclient calls behind each verb.
+func TestTheGuideSharesAndPublishes(t *testing.T) {
+	b, err := os.ReadFile("../../README.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	guide := strings.Join(strings.Fields(string(b)), " ")
+	for _, want := range []string{
+		"## Share and publish",
+		"./client share -user-key user.key -hash <hash>", "# grant=", "# link=", "# expiresAt=",
+		"./client end-links -user-key user.key -hash <hash>", "links signed at or before",
+		"client: end-links: warning:",
+		"./client publish -user-key user.key -hash <hash>", "./client publish -user-key user.key -object -hash <id>",
+		"?owner=", "./client unpublish -user-key user.key -hash <hash>",
+		"./client upload -user-key user.key -file photo.jpg -public", "is stored and private",
+		"never `share -object`", "unverified", "storage.publish", "set an account budget",
+		"`SetPublic(ctx, dataHash, public)`", "`PublishObject(ctx, objectID)`", "`EndLinks(ctx, dataHash)`",
+		"`Share(ctx, dataHash, expiresIn)`", "`ShareObject(ctx, objectID, expiresIn)`",
+		"Options.ShareExpiry", "relayclient.ErrShareExpiry",
+	} {
+		if !strings.Contains(guide, want) {
+			t.Errorf("the guide never says %q", want)
+		}
+	}
+}
+
 // TestTheInstallLinesNameOneRelease pins Install to a single release: the
 // archive, the source checkout and the library's go get name one version.
 // go get takes the library's packages, transfer, relayclient and register,

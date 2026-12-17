@@ -33,8 +33,9 @@ func asObject(ctx context.Context, files transfer.Files, size int64, asked bool)
 // deleted: an object writes no manifest, so a -manifest given is said to be
 // left unwritten. A relayer of another signing domain than -chain-id and
 // -payouts is the usage error 2; any other failure exits 1, and running the
-// same upload again resumes it.
-func runObjectUpload(ctx context.Context, files transfer.Files, f *os.File, size int64, manifest string, stdout, stderr io.Writer) int {
+// same upload again resumes it. A stored object is then handed to after,
+// if any, by its id, whose exit code is the upload's.
+func runObjectUpload(ctx context.Context, files transfer.Files, f *os.File, size int64, manifest string, stdout, stderr io.Writer, after afterUpload) int {
 	o, err := transfer.UploadObject(ctx, files, f, size, 0)
 	if otherDomain(stderr, "upload", err) {
 		return 2
@@ -48,6 +49,9 @@ func runObjectUpload(ctx context.Context, files transfer.Files, f *os.File, size
 		fmt.Fprintf(stderr, "client: upload: an object writes no manifest; %s was not written\n", manifest)
 	}
 	fmt.Fprintf(stdout, "client: upload: object %x stored: size=%d pieces=%d\n", o.ID, o.Size, o.Pieces)
+	if after != nil {
+		return after(o.ID, true)
+	}
 	return 0
 }
 
@@ -62,14 +66,15 @@ func readObject(ctx context.Context, files transfer.FileReader, id []byte, w io.
 }
 
 // runObjectDelete deletes the caller's object id from files
-// (transfer.DeleteObject): every piece, then its list. It prints what it
+// (transfer.DeleteObject), its list read through lists, the relayer's hot
+// reader: every piece, then its list. It prints what it
 // deleted and how far the erasure of its files from the storage nodes has
 // got, or, run again, the earlier delete. A relayer of another signing
 // domain than -chain-id and -payouts is the usage error 2; no object of the
 // caller's with that id, or any other failure, exits 1, and a delete that
 // failed part way finishes when run again.
-func runObjectDelete(ctx context.Context, files transfer.Files, id []byte, stdout, stderr io.Writer) int {
-	d, err := transfer.DeleteObject(ctx, files, id)
+func runObjectDelete(ctx context.Context, files transfer.Files, lists transfer.FileReader, id []byte, stdout, stderr io.Writer) int {
+	d, err := transfer.DeleteObject(ctx, files, lists, id)
 	switch {
 	case otherDomain(stderr, "delete", err):
 		return 2

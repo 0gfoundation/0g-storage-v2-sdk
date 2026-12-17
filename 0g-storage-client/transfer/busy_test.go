@@ -22,7 +22,7 @@ func TestChainRead_BusyCopyIsAskedOnce(t *testing.T) {
 	head.busy = true
 	res := chainOf(t, 1, head, mid, tail)
 
-	got, err := chainRead(context.Background(), newPool(t), res, pos, 0, func(b []byte) bool { return bytes.Equal(b, good) })
+	got, err := chainRead(context.Background(), newPool(t), res, pos, 0, func(b []byte) bool { return bytes.Equal(b, good) }, nil)
 	if err != nil || !bytes.Equal(got, good) {
 		t.Fatalf("chainRead = %q, %v; want the chunk", got, err)
 	}
@@ -52,7 +52,7 @@ func TestChainRead_BusySpillSpreadsOverTheChain(t *testing.T) {
 	served := map[*fakeUnit]int{}
 	for pos := range uint64(n) {
 		want := []byte(fmt.Sprint("chunk ", pos))
-		if got, err := chainRead(context.Background(), p, res, pos, 0, func(b []byte) bool { return bytes.Equal(b, want) }); err != nil || !bytes.Equal(got, want) {
+		if got, err := chainRead(context.Background(), p, res, pos, 0, func(b []byte) bool { return bytes.Equal(b, want) }, nil); err != nil || !bytes.Equal(got, want) {
 			t.Fatalf("pos %d: chainRead = %q, %v", pos, got, err)
 		}
 		served[[]*fakeUnit{head, mid, tail}[placement.FirstReplica(pos, 3)]]++
@@ -83,7 +83,7 @@ func TestChainRead_AllBusyIsTriedAgainAfterAPause(t *testing.T) {
 	p := newPoolOpts(t, Options{RetryBackoff: pause})
 
 	start := time.Now()
-	got, err := chainRead(context.Background(), p, res, pos, 0, func(b []byte) bool { return bytes.Equal(b, good) })
+	got, err := chainRead(context.Background(), p, res, pos, 0, func(b []byte) bool { return bytes.Equal(b, good) }, nil)
 	if err != nil || !bytes.Equal(got, good) {
 		t.Fatalf("chainRead = %q, %v; want the chunk once a copy frees", got, err)
 	}
@@ -110,7 +110,7 @@ func TestChainRead_StaysBusyFailsAfterItsRetries(t *testing.T) {
 	}
 	res := chainOf(t, 1, units...)
 
-	_, err := chainRead(context.Background(), newPool(t), res, pos, 0, func([]byte) bool { return true })
+	_, err := chainRead(context.Background(), newPool(t), res, pos, 0, func([]byte) bool { return true }, nil)
 	if err == nil {
 		t.Fatal("chainRead served a chunk no copy would")
 	}
@@ -134,32 +134,12 @@ func TestChainRead_BusyBesideAnAnswerIsNotWaitedFor(t *testing.T) {
 	mid.busy, tail.busy = true, true
 	res := chainOf(t, 1, head, mid, tail)
 
-	if _, err := chainRead(context.Background(), newPool(t), res, pos, 0, func(b []byte) bool { return string(b) == "good" }); err == nil {
+	if _, err := chainRead(context.Background(), newPool(t), res, pos, 0, func(b []byte) bool { return string(b) == "good" }, nil); err == nil {
 		t.Fatal("chainRead served a chunk no copy would")
 	}
 	for name, u := range map[string]*fakeUnit{"head": head, "mid": mid, "tail": tail} {
 		if n := u.count("Read"); n != 1 {
 			t.Errorf("%s Reads = %d, want 1: no second try", name, n)
 		}
-	}
-}
-
-// An audit read (ReadReplica) waits out its one copy being busy too, rather
-// than failing the copy for it; no other replica is asked.
-func TestChainRead_ReadReplicaWaitsOutItsBusyCopy(t *testing.T) {
-	clk := &seqClock{}
-	head, mid, tail := newFakeUnit(clk), newFakeUnit(clk), newFakeUnit(clk)
-	const pos = uint64(4)
-	good := []byte("good")
-	head.store[pos], mid.store[pos], tail.store[pos] = good, good, good
-	mid.busyReads = 1
-	res := chainOf(t, 1, head, mid, tail)
-
-	got, err := chainRead(context.Background(), newPoolOpts(t, Options{ReadReplica: 2}), res, pos, 0, func(b []byte) bool { return bytes.Equal(b, good) })
-	if err != nil || !bytes.Equal(got, good) {
-		t.Fatalf("chainRead from provider 2 = %q, %v; want the chunk", got, err)
-	}
-	if mid.count("Read") != 2 || len(head.methods()) != 0 || len(tail.methods()) != 0 {
-		t.Fatalf("reads: head %v, mid %v, tail %v; want provider 2 (mid) alone, twice", head.methods(), mid.methods(), tail.methods())
 	}
 }

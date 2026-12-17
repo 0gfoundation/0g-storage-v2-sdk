@@ -12,11 +12,15 @@ archives; this module holds no Rust. The instance's
 configuration key, sizing and metrics.
 
 - `sdk`: the client — reads at a commit, transactions, `RunTxn`, which
-  re-runs a transaction on a conflict, bulk loads, the stream calls.
+  re-runs a transaction on a conflict, bulk loads, the stream calls — over
+  TLS, or plaintext to loopback, signing every call with a storage key for
+  a guarded instance.
 - `sdk/sdktest`: the SDK's contract suite, what any instance must do for
   the SDK, and the proxy its tests fault the transport through.
 - `internal/kvexample`: starts the instance the SDK is tested against and
   drives its fakes.
+- `internal/fakegate`: a guarded instance's gate in Go, which the signing
+  tests of `sdk` and `cmd/kvload` call through.
 - `cmd/kvload`: smoke and load tests of running instances, through the SDK
   alone.
 
@@ -80,8 +84,15 @@ While the account takes nothing new (out of funds, a budget spent, short of
 the runway, …), the instance keeps serving reads, and refuses commits and
 stream creation with the account's reason. Granting, revoking and
 `DropStream` still work, so a stopped owner can drop streams to cut its cost.
-A revoked key is the same: reads go on, and every commit is refused
-`key_revoked` until the instance restarts with a new key. When the account
+A revoked key, or one with `storage.kv` turned off, is not: the instance
+reads storage with tickets the layout gives its key, so replay and every
+`Get` of a record whose tickets it no longer holds answer the refusal
+(`key_revoked`, `limit_kv`) until the key is accepted again. It never
+halts: it resumes with no restart once `storage.kv` is back on, and a
+revoked key needs a restart with a new key. One key re-tickets at most 50
+records a second, so after a restart a large working set reads at that
+pace (the [instance's guide](../0g-storage-kv/instance/README.md#the-instances-key)
+has the numbers). When the account
 closes, the layout hides its streams within seconds and drops them when its
 data is erased. `sdk.RefusalOf` gives the layout's Refusal: its reason,
 `ACCOUNT` for these, with the account reason, when it lifts and the
@@ -91,8 +102,9 @@ console.
 
 ```toml
 [kv]
-# The API is unauthenticated: whoever reaches it commits with kv.key.
-# Keep it on loopback, beside your app.
+# Open on loopback: whoever reaches the port commits with kv.key, so it
+# stays beside your app. To reach it from other hosts, guard it: see
+# "Reach an instance from other hosts".
 listen = "127.0.0.1:7600"
 data_dir = "kv-data"
 # The testnet's layout service; without a port it is 443.
@@ -119,6 +131,17 @@ Relative paths are from the directory it starts in. It logs `kv: serving`
 with its key's address (`operator`), then replays the layout's commit log into
 `data_dir`.
 
+If the layout's database is restored from a backup, or wiped, an instance
+whose store is ahead of it halts at its next fresh read, Commit or start:
+`kv_replay_halted` reads 1 on the metrics address, and commits and fresh
+reads fail `FAILED_PRECONDITION` with `replay halted: …`. Don't wait for
+that: once the layout's operator gives the backup's last commit, B, an
+instance whose `kv_applied_commit` is above B needs the steps now. The
+instance's README says
+[what to do](../0g-storage-kv/instance/README.md#when-replay-halts): stop it,
+remove its store (`kv-data/store` with the `data_dir` above) and start it:
+it replays the log from entry 1.
+
 The instance dials the layout service and every storage node itself, at the
 endpoints the layout names; no relayer is involved. Its host needs outbound
 access to the layout (port 443 on the testnet) and to each storage node's
@@ -142,15 +165,17 @@ creator of the streams it creates, is each one's first stream admin, but
 writes to one only once it is a writer:
 
 ```bash
-id=$(./kvload create-stream -name notes)        # prints the stream's id
-./kvload grant -stream "$id" -writer <principal id>   # the one client register printed
-./kvload cap -stream "$id" -writer <principal id> -bytes-per-day 104857600   # optional
-./kvload put -stream "$id" -key hello -value world
-./kvload get -stream "$id" -key hello           # world
+id=$(./kvload create-stream -insecure -name notes)        # prints the stream's id
+./kvload grant -insecure -stream "$id" -writer <principal id>   # the one client register printed
+./kvload cap -insecure -stream "$id" -writer <principal id> -bytes-per-day 104857600   # optional
+./kvload put -insecure -stream "$id" -key hello -value world
+./kvload get -insecure -stream "$id" -key hello           # world
 ```
 
 `kvload` dials the instance at `127.0.0.1:7600` unless `-instance` names
-another. Granting another instance's principal, the one its own
+another. It dials TLS unless `-insecure` asks for plaintext, which goes to a
+loopback address alone; an open instance serves plaintext on loopback, so
+a local run passes `-insecure`. Granting another instance's principal, the one its own
 `client register` printed, lets that instance write as well. `kvload cap`,
 or the SDK's `SetWriterCap`, caps a writer at so many record bytes a UTC day
 (100 MiB here; 0 admits nothing; `-clear`, or `ClearWriterCap`, lifts it): a
@@ -188,8 +213,8 @@ creating one, a grant or offer to it may be refused for up to a minute. A cap
 goes on a writer only: `kvload cap` or `SetWriterCap` on a principal that is
 not a writer of the stream is refused `FailedPrecondition`.
 
-`kvload` creates and drops streams (`kvload drop -stream "$id"`, the
-owner's call), grants and caps writers, and puts and gets. The other calls
+`kvload` creates and drops streams (`kvload drop -insecure -stream "$id"`,
+the owner's call), grants and caps writers, and puts and gets. The other calls
 are the SDK's alone: `GetStream`, `GrantAdmin`, `RevokeAdmin`,
 `RenounceAdmin`, `RevokeWriter`, `OfferOwnership`, `WithdrawOffer`,
 `AcceptOwnership`, deletes, scans, bulk loads and multi-key transactions.
@@ -198,15 +223,17 @@ Nothing lists an account's streams: keep their ids.
 **6. Use it from Go.** Add the SDK to your module, with Go 1.25 or newer:
 
 ```bash
-go get github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-kv/sdk@v0.3.1
+go get github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-kv/sdk@v0.4.0
 ```
 
 ```go
-conn, err := grpc.NewClient("127.0.0.1:7600", grpc.WithTransportCredentials(insecure.NewCredentials()))
+// An open instance on this host serves plaintext, which Dial takes by
+// name, to a loopback address alone.
+kv, err := sdk.Dial("127.0.0.1:7600", sdk.WithInsecure())
 if err != nil {
 	return err
 }
-kv := sdk.New(conn)
+defer kv.Close()
 // The stream's id as create-stream printed it: after a key rotation,
 // sdk.StreamID with kv.key's address names another stream.
 id, err := hex.DecodeString("<the id create-stream printed>")
@@ -232,8 +259,8 @@ stream, and with it the rent its records cost.
 ## The SDK in a few lines
 
 ```go
-conn, _ := grpc.NewClient("127.0.0.1:7600", grpc.WithTransportCredentials(insecure.NewCredentials()))
-kv := sdk.New(conn)
+kv, _ := sdk.Dial("127.0.0.1:7600", sdk.WithInsecure())
+defer kv.Close()
 info, _ := kv.CreateStream(ctx, "accounts")
 stream := [16]byte(info.Stream)
 _, _ = kv.GrantWriter(ctx, stream, info.CreatorPrincipal)
@@ -269,6 +296,68 @@ it) or its upload or a stream call (a status the instance passed on). An
 account refusal also says why, when it lifts and where its owner acts: the
 Refusal's `account_reason`, `resets_at` and `console_url`.
 
+## Reach an instance from other hosts
+
+An open instance listens on loopback and acts for whoever reaches it. A
+guarded instance serves TLS, itself or behind a TLS-ending proxy on its
+host, and admits only calls signed by a live storage key of its own
+account: the instance's [README](../0g-storage-kv/instance/README.md) says how to
+guard one. Each call is signed by the caller's own storage key, the one its
+account registered with `client register`; there is no other credential.
+The key's level, which follows its account in the console, bounds what it
+may call:
+
+| Level | The key | It may also call |
+|---|---|---|
+| read | has `storage.read` and `storage.kv` on | `Status`, `Begin`, `Get`, `Scan`, `GetStream`, and a `Commit` that writes nothing |
+| write | has the same flags | every `Commit` |
+| manage | may write, and its principal is an admin or an owner of the account | `CreateStream`, `GrantAdmin`, `RenounceAdmin`, `GrantWriter`, `RevokeWriter`, `SetWriterCap` |
+| own | may write, and its principal is an owner of the account | `RevokeAdmin`, `OfferOwnership`, `WithdrawOffer`, `AcceptOwnership`, `DropStream` |
+
+Read and write take the same flags today, so a key that may read may write.
+Guarding an instance admits every live key of its account at its level; a
+key that must not use it has `storage.kv` or `storage.read` turned off in
+the console, which stops every call within about 30 seconds while the
+layout's account feed works, about 335 seconds while the feed is down, and
+about 630 seconds while the layout cannot reach the account service.
+
+A client is given the key, the instance's operator address (the instance
+logs it at start as `operator`, and `Status` answers it) and, for a private
+CA, the roots that verify the instance; without them it verifies against
+the system roots:
+
+```go
+key, err := crypto.HexToECDSA(callerKeyHex) // the caller's storage key, from your secret store
+if err != nil {
+	return err
+}
+roots := x509.NewCertPool()
+roots.AppendCertsFromPEM(caPEM)
+kv, err := sdk.Dial("kv.example.com:7600",
+	sdk.WithKey(key, relayauth.Testnet(), common.HexToAddress("<the instance's operator address>")),
+	sdk.WithRootCAs(roots))
+```
+
+`relayauth` is `0g-storage-common/relayauth`, beside the SDK; `Testnet()` is
+the testnet's signing domain. `kvload` takes the same:
+
+```sh
+kvload get -instance kv.example.com:7600 -user-key caller.key \
+	-operator <the instance's operator address> -ca ca.pem -stream "$id" -key hello
+```
+
+A call the instance refuses comes back `Unauthenticated` (no signature, a
+key of another account, revoked or expired, or a bad signature) or
+`PermissionDenied`, whose message starts `key level` (a level below the
+method's; the layout's own refusals name the principal and the stream).
+When the instance's clock differs from the caller's, the client corrects
+its own from the refusal and signs again once. A client given another
+instance's operator address fails with an `*sdk.InstanceMismatchError`
+naming the right one, and one signing under another domain with an
+`*sdk.DomainMismatchError` naming both; neither is sent again, and `RunTxn`
+re-runs no refusal. A Commit refused before its upload is a plain error:
+nothing was committed.
+
 ## kvload
 
 `kvload` drives instances through the SDK: the stream calls and a put and
@@ -276,12 +365,27 @@ get for smoke tests, and two checked workloads. Every call has a deadline
 (`-timeout`); an unknown outcome is resolved with its record, never re-run.
 
 ```sh
-id=$(kvload create-stream -instance 127.0.0.1:7600 -name bank)
-kvload grant -instance 127.0.0.1:7600 -stream "$id" -writer <each instance's principal id>
-kvload bank -instances 127.0.0.1:7600,127.0.0.1:7601 -stream "$id" \
+id=$(kvload create-stream -insecure -instance 127.0.0.1:7600 -name bank)
+kvload grant -insecure -instance 127.0.0.1:7600 -stream "$id" -writer <each instance's principal id>
+kvload bank -insecure -instances 127.0.0.1:7600,127.0.0.1:7601 -stream "$id" \
 	-accounts 1000 -initial 1000 -workers 32 -duration 10m -report 10s
-kvload counter -instances 127.0.0.1:7600,127.0.0.1:7601 -stream "$id" -key hits -workers 16 -duration 5m
+kvload counter -insecure -instances 127.0.0.1:7600,127.0.0.1:7601 -stream "$id" -key hits -workers 16 -duration 5m
 ```
+
+Every command takes the transport and signing flags, for `-instance` and
+every address of `-instances` alike:
+
+- `-insecure`: plaintext, to a loopback address alone; without it, TLS
+  verified against the system roots, or `-ca <path>`'s PEM roots.
+- `-user-key <path>`: a file holding the caller's storage key in hex, which
+  group and others cannot read; it signs every call, for a guarded
+  instance. `KVLOAD_USER_KEY` holds the key itself and wins. The key is
+  never a flag's value: a command line is visible to every user of the
+  host.
+- `-operator <address>` with `-instance`, or `-operators` with
+  `-instances` (as many, comma-separated, in the same order): each
+  instance's operator address, required with a key.
+- `-chain-id` and `-payouts`: the signing domain, the testnet's by default.
 
 `bank` seeds `-accounts` accounts of `-initial` each in one transaction
 (at most the instance's `max_commit_keys`), or reuses those the stream
@@ -298,9 +402,11 @@ the exit status is 1 on any violation.
 
 ## Tests
 
-The SDK is tested against the Rust instance alone: `kvtest`'s example
-binary, the real engine and API over in-memory fakes of the layout and the
-storage nodes, which its tests drive through control lines on its stdin.
+The signing and TLS tests of `sdk` and `cmd/kvload` run against
+`internal/fakegate`, a guarded instance's gate in Go. The rest run against
+the Rust instance: `kvtest`'s example binary, the real engine and API over
+in-memory fakes of the layout and the storage nodes, which its tests drive
+through control lines on its stdin.
 `go test` does not build it; `ZG_KV_INSTANCE_BIN` names it (a relative
 path is from this directory), and a test fails without it rather than
 skip.

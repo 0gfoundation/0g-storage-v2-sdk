@@ -116,6 +116,25 @@ const MaxChunksPerFile = MaxChunkSize / (datahash.Size + MaxCopiesPerLookup*bina
 // copy's positions travel in it, beside the file's chunk hashes.
 const MaxCopiesPerLookup = 4
 
+// MaxTicketsPerCopy is how many read tickets one copy carries in a lookup:
+// its reservation's range first, then its runs' in position order; a copy
+// with more ranges is read further through GetReadTickets
+// (private-reads-design.md §10.3). 4 copies × 32 tickets × about 150 bytes
+// is about 19 KB, within MaxMessageSize's headroom over the chunk hashes and
+// positions MaxChunksPerFile is sized for. It also bounds a GetReadTickets
+// answer and one KV log entry's tickets (§11.2, §13.1).
+const MaxTicketsPerCopy = 32
+
+// MaxTicketsPerPage is the most read tickets one call carries, and so the
+// most the layout signs for it: a lookup's copies, or the entries of a
+// KVSync page or a Commit reply (private-reads-design.md §10.6, §11.2).
+const MaxTicketsPerPage = MaxCopiesPerLookup * MaxTicketsPerCopy
+
+// MaxPublicCandidates is how many public or object-publish copies one hot
+// download tries, the reader's own account's first, then the oldest, before
+// it answers (private-reads-design.md §4.3).
+const MaxPublicCandidates = 32
+
 // MaxFilesAvailable is how many data hashes one FilesAvailable call names
 // (hot-storage-design.md §7.4): a hot node revalidates its cache in batches
 // of it, each one query at the layout and a few dozen kilobytes each way.

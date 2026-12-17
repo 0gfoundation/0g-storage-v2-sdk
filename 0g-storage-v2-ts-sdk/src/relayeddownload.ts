@@ -1,59 +1,34 @@
 import { Code } from "@connectrpc/connect";
 import type { Response } from "undici";
 import { Leaves, equal, numChunks, toHex } from "./datahash.js";
-import type { DownloadOptions, Sink } from "./download.js";
+import type { DownloadOptions, Sink } from "./sink.js";
 import { IntegrityError, NoSuchFileError, RelayerError, StorageError } from "./errors.js";
-import type { RelayerClient } from "./relayer.js";
-import { sleep } from "./retry.js";
 import type { Tuning } from "./tuning.js";
 
-// downloadRelayed writes the file with dataHash to sink as the relayer
-// streams it (GET /v1/files/{dataHash}, relayer-design.md §6.3), each chunk
-// checked by the relayer against its leaf, and checks what it wrote against
-// dataHash as it goes: a file of other bytes, or of another length, is an
-// IntegrityError once its last byte is written. sized, when given, sees the
-// file's size before any byte is asked for, and may refuse it by throwing. A
-// stream cut short, or silent for relayerBodyIdleMs, is resumed where it was
-// cut, with Range and If-Match naming the first answer's ETag, so that the
-// rest is of the same content; a resume finding other content fails.
-// Resumes go on while they bring bytes, until none came for
-// controlPlaneWaitMs. Bytes reach sink before the whole file is checked: to
-// a path, the caller writes beside it and renames once this succeeds.
-export async function downloadRelayed(r: RelayerClient, dataHash: Uint8Array, sink: Sink, t: Tuning, opts: DownloadOptions = {}, sized?: (size: bigint) => void): Promise<void> {
-  let info: { fileSize: bigint; chunkSize: bigint };
-  try {
-    info = await r.fileInfo(dataHash, opts.signal);
-  } catch (e) {
-    throw noSuchFile(e, dataHash);
-  }
-  sized?.(info.fileSize);
-  const streams = { open: (from: bigint, etag: string | undefined, signal: AbortSignal) => r.stream(dataHash, from, etag, signal) };
-  await new RelayedDownload(streams, "the relayer", dataHash, sink, t, opts, info.fileSize, info.chunkSize).run();
-}
-
-// noSuchFile is a relayer's 404 for the file with dataHash as the
-// NoSuchFileError the direct path throws, and any other failure as it came.
+// noSuchFile is a relayer's or hot node's 404 for the file with dataHash as
+// a NoSuchFileError, and any other failure as it came. The 404 is also a
+// file this key, grant or owner may not read (private-reads-design.md
+// §12.1): the error names the key and grant options.
 export function noSuchFile(e: unknown, dataHash: Uint8Array): unknown {
-  return e instanceof RelayerError && e.status === 404 ? new NoSuchFileError(`no file with data hash ${toHex(dataHash)}`, { cause: e, code: Code.NotFound }) : e;
+  if (!(e instanceof RelayerError && e.status === 404)) return e;
+  return new NoSuchFileError(`not found, or not readable with this key or grant (userKey, grant): no file with data hash ${toHex(dataHash)}`, { cause: e, code: Code.NotFound });
 }
 
-// Streams are where a download's streams come from: the relayer's, or hot
-// nodes' on tickets (hot.ts).
-export interface Streams {
+// Sources are where a download's bytes come from: hot nodes on tickets
+// (hot.ts).
+export interface Sources {
   // open asks for the file from byte from, against etag, an If-Match, when
   // given.
   open(from: bigint, etag: string | undefined, signal: AbortSignal): Promise<Response>;
-  // failed, when given, decides what follows a failed stream
-  // (hot-storage-design.md §3.5): err is why it failed; cut, whether it
-  // was cut after its answer came rather than refused or unanswered; got,
-  // the bytes it brought. Resolving, the rest is asked for again of
-  // whatever open asks now; throwing fails the download. Without it, a cut
-  // stream resumes as relayer-design.md §6.3 says, and any other failure
-  // is final.
-  failed?(err: unknown, cut: boolean, got: bigint, signal?: AbortSignal): Promise<void>;
+  // failed decides what follows a failed request (hot-storage-design.md
+  // §3.5): err is why it failed; cut, whether it was cut after its answer
+  // came rather than refused or unanswered; got, the bytes it brought.
+  // Resolving, the rest is asked for again of whatever open asks now;
+  // throwing fails the download.
+  failed(err: unknown, cut: boolean, got: bigint, signal?: AbortSignal): Promise<void>;
 }
 
-// RelayedDownload is one download, from via's streams: the bytes written so
+// RelayedDownload is one download, from via's sources: the bytes written so
 // far, the ETag the first answer named, the leaves of what was written, and
 // the chunks last reported done.
 export class RelayedDownload {
@@ -64,7 +39,7 @@ export class RelayedDownload {
   private readonly chunks: number;
 
   constructor(
-    private readonly streams: Streams,
+    private readonly sources: Sources,
     private readonly via: string,
     private readonly dataHash: Uint8Array,
     private readonly sink: Sink,
@@ -78,34 +53,21 @@ export class RelayedDownload {
   }
 
   async run(): Promise<void> {
-    const { signal } = this.opts;
-    let byteAt = Date.now(); // when the last byte, or the first request, came
-    for (let cuts = 0; ; cuts++) {
+    for (;;) {
       const before = this.n;
       let cut: unknown;
       let refused: unknown;
       try {
         cut = await this.fetch();
       } catch (e) {
-        if (!this.streams.failed) throw e;
         refused = e;
       }
-      const got = this.n - before;
-      if (got > 0n) {
-        byteAt = Date.now();
-        cuts = 0;
-      }
       if (cut === undefined && refused === undefined) break;
-      const cutOff = () => new StorageError(`download of ${toHex(this.dataHash)} through ${this.via}, at byte ${this.n} of ${this.size}: cut`, { cause: cut });
       // Without an ETag a resume could not ask for the same content.
-      if (refused === undefined && this.etag === undefined) throw cutOff();
-      if (this.streams.failed) {
-        await this.streams.failed(refused ?? cut, refused === undefined, got, signal);
-        continue;
+      if (refused === undefined && this.etag === undefined) {
+        throw new StorageError(`download of ${toHex(this.dataHash)} through ${this.via}, at byte ${this.n} of ${this.size}: cut`, { cause: cut });
       }
-      const pause = Math.min(this.t.controlPlaneBackoffMs * 2 ** cuts, this.t.controlPlaneMaxBackoffMs);
-      if (Date.now() - byteAt + pause > this.t.controlPlaneWaitMs) throw cutOff();
-      await sleep(pause, signal);
+      await this.sources.failed(refused ?? cut, refused === undefined, this.n - before, this.opts.signal);
     }
     const got = this.leaves.sum(this.size);
     if (this.n !== this.size || !equal(got, this.dataHash)) {
@@ -114,8 +76,7 @@ export class RelayedDownload {
     this.progress(this.chunks);
   }
 
-  // progress reports done chunks of the file's, once each count, as the
-  // direct path reports them.
+  // progress reports done chunks of the file's, once each count.
   private progress(done: number): void {
     if (done <= this.reported) return;
     this.reported = done;
@@ -130,7 +91,7 @@ export class RelayedDownload {
   private async fetch(): Promise<unknown> {
     const { signal } = this.opts;
     const idle = new AbortController();
-    const res = await this.streams.open(this.n, this.etag, signal ? AbortSignal.any([signal, idle.signal]) : idle.signal).catch((e: unknown) => {
+    const res = await this.sources.open(this.n, this.etag, signal ? AbortSignal.any([signal, idle.signal]) : idle.signal).catch((e: unknown) => {
       if (this.etag !== undefined && e instanceof RelayerError && e.status === 412) throw new IntegrityError(`resumed against other content than ${this.etag}`, { cause: e });
       throw noSuchFile(e, this.dataHash);
     });

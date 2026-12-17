@@ -1,11 +1,15 @@
 // Package relayclient speaks a relayer's HTTP API (relayer-design.md §6) for
 // one user, whose key signs every request but the open reads: an upload's
 // begin, parts and completion, a delete, a hot download's ticket, the
-// standing and the listing of the account's files. Only a file's download by
-// its data hash, its info and the relayer's own info are open. Requests are
-// signed under the client's own domain, the chain's id and StoragePayouts,
-// never under what a relayer says. The CLI's relayer mode runs on it; the
-// client module never imports the relayer's.
+// standing and the listing of the account's files, a visibility change and
+// an end of a file's links. The key also signs read grants, locally, which
+// share a file by a link (private-reads-design.md §6, §8.2). Files are read
+// from hot nodes alone, on tickets the key signs for, or asked for
+// anonymously by a client without a key, with a grant or a public file's
+// owner; the relayer's own info and prices are open. Requests are signed
+// under the client's own domain, the chain's id and StoragePayouts, never
+// under what a relayer says. The CLI's relayer mode runs on it; the client
+// module never imports the relayer's.
 package relayclient
 
 import (
@@ -17,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -52,9 +57,9 @@ const (
 	// permission refused before a part stores anything. Past it the relayer
 	// is misconfigured, not rotating its key, and the upload fails.
 	DefaultBeginAttempts = 3
-	// DefaultBodyIdle bounds a download's silence: the relayer streams a
-	// file chunk by chunk, each read from a replica within its RPC deadline,
-	// so a stream silent for a minute has stalled, not slowed.
+	// DefaultBodyIdle bounds a download's silence: a hot node streams a
+	// file chunk by chunk, each from its cache or a storage node, so a
+	// stream silent for a minute has stalled, not slowed.
 	DefaultBodyIdle = time.Minute
 	// DefaultHotHeaderTimeout bounds the wait for a hot node's response
 	// headers (hot-storage-design.md §11.1): a node answers a range once it
@@ -66,6 +71,14 @@ const (
 	// fails (hot-storage-design.md §3.5): the file's home node and the next
 	// two in rank.
 	DefaultHotProviders = 3
+	// DefaultHotWait is how long a hot read waits for a live hot node
+	// (private-reads-design.md §12.1): past a restarted layout's first
+	// reports, and past [hot] live_secs, for which the layout keeps naming
+	// a dead node to an outside reader.
+	DefaultHotWait = 3 * time.Minute
+	// DefaultShareExpiry is a share's life when neither Share nor
+	// Options.ShareExpiry names one (private-reads-design.md §12.1).
+	DefaultShareExpiry = 24 * time.Hour
 )
 
 // maxAnswer bounds the JSON answers read: a begin's missing ranges are the
@@ -118,9 +131,21 @@ type Options struct {
 	// HotProviders is how many hot nodes a hot read tries, each on its own
 	// ticket, before it fails; zero selects DefaultHotProviders.
 	HotProviders int
+	// HotWait is how long a hot read waits for a live hot node: an ask
+	// avoiding no provider answered NO_HOT_NODE is asked again, a node the
+	// relayer names again while it gives no answer is waited out uncounted,
+	// and a node's 429 is waited out on the same ticket, each until it
+	// ends. Zero selects DefaultHotWait.
+	HotWait time.Duration
 	// Now is the clock statements are signed at, before the correction a
 	// relayer's Date makes. Nil selects time.Now.
 	Now func() time.Time
+	// ShareExpiry is a share's life when Share is given none. Zero selects
+	// DefaultShareExpiry.
+	ShareExpiry time.Duration
+	// Warn is where EndLinks says this clock is behind the deployment's.
+	// Nil logs it.
+	Warn func(msg string)
 }
 
 func (o Options) withDefaults() Options {
@@ -136,6 +161,8 @@ func (o Options) withDefaults() Options {
 	def(&o.Backoff, transfer.DefaultControlPlaneBackoff)
 	def(&o.MaxBackoff, transfer.DefaultControlPlaneMaxBackoff)
 	def(&o.Rebegin, DefaultRebegin)
+	def(&o.HotWait, DefaultHotWait)
+	def(&o.ShareExpiry, DefaultShareExpiry)
 	if o.BeginAttempts == 0 {
 		o.BeginAttempts = DefaultBeginAttempts
 	}
@@ -147,6 +174,9 @@ func (o Options) withDefaults() Options {
 	}
 	if o.Now == nil {
 		o.Now = time.Now
+	}
+	if o.Warn == nil {
+		o.Warn = func(msg string) { log.Printf("relayclient: WARN %s", msg) }
 	}
 	return o
 }
@@ -179,17 +209,23 @@ type Client struct {
 	// is asked; sameDomain is set once it is found to be the client's.
 	seen       *relaywire.Domain
 	sameDomain bool
+	// lastSigned is each file's last statement's signedAt, which the next
+	// one passes (private-reads-design.md §5.3).
+	lastSigned map[[32]byte]uint64
+	// cutoffs is each file's grant cutoff from the last EndLinks, which a
+	// grant is signed past (§6.4).
+	cutoffs map[[32]byte]uint64
 }
 
-// errNoKey is a request that changes state, a hot download, a standing or a
-// listing, from a client of the open reads.
-var errNoKey = errors.New("relayclient: a relayed upload, delete, hot download, standing or listing needs the user's key")
+// errNoKey is a request that changes state, a standing or a listing, from a
+// client without a key, whose hot downloads are anonymous.
+var errNoKey = errors.New("relayclient: a relayed upload, delete, standing, listing, visibility change or share needs the user's key")
 
 // New returns a client of the relayer at relayer: an https:// URL, or http://
 // for a loopback host alone (a local cluster), since whoever sees a signed
 // request in the clear could replay it within its window
 // (relayer-design.md §7.3). key signs the user's statements under domain;
-// nil makes a client of the open reads only.
+// nil makes a client of the open reads and anonymous hot downloads only.
 func New(relayer string, key *ecdsa.PrivateKey, domain relayauth.Domain, opts Options) (*Client, error) {
 	u, err := url.Parse(relayer)
 	if err != nil || u.Host == "" {
@@ -235,6 +271,11 @@ type Error struct {
 	AccountReason string
 	ResetsAt      int64
 	ConsoleURL    string
+
+	// ChangedAt is a visibility refusal's (AUTHORIZATION_MISMATCH,
+	// private-reads-design.md §5.3): the file's changed_at, unix seconds;
+	// 0 for none.
+	ChangedAt int64
 
 	Stored, Missing relaywire.ChunkRanges
 	Moved           relaywire.Moved
@@ -301,14 +342,31 @@ func (e *Error) Transient() bool {
 }
 
 // request is one request: statement, when set, is what it is signed with for
-// a signedAt; lagging marks a delete, which the layout refuses as signed
-// before its file when the signing clock lags.
+// a signedAt; lagging marks a delete or a visibility change, which the
+// layout refuses as signed before its file when the signing clock lags;
+// file, when set, makes the statement one of a file's, signed on that file's
+// clock, one pointer shared by every attempt of a call.
 type request struct {
 	method, path string
 	body         []byte
 	header       map[string]string
 	statement    func(signedAt uint64) relayauth.Statement
 	lagging      bool
+	file         *fileStatement
+	// date, when set, is set to a successful answer's Date.
+	date *time.Time
+}
+
+// fileStatement is one call's statement on a file: the signedAt it sends,
+// taken once (0 before), and the file's last before it was taken. A retry
+// re-sends at, which the relayer never applied, so a retry after a lost
+// reply is a replay the layout answers as a success.
+type fileStatement struct {
+	hash     [32]byte
+	at, prev uint64
+	// resignedAt is when the call re-signed past a refusal's changedAt,
+	// which it does once; zero before.
+	resignedAt time.Time
 }
 
 const contentJSON = "application/json"
@@ -318,8 +376,13 @@ const contentJSON = "application/json"
 // Date and, when that changes signedAt, is signed and sent once more, as AWS
 // SDKs correct theirs after a skew refusal (relayer-design.md §6.1); so is a
 // delete's refused as signed before its file, when the correction moves
-// signedAt later (§3.4).
+// signedAt later (§3.4). A file's statement refused AUTHORIZATION_MISMATCH
+// with the file's changedAt is signed once more, at once, past it, and that
+// re-sign, refused AUTHORIZATION_EXPIRED as ahead of the window, is sent
+// again unchanged, backing off, until accepted or Options.Wait ends
+// (private-reads-design.md §5.3, §12.1).
 func (c *Client) do(ctx context.Context, r request, out any) error {
+	pauses := 0
 	for again := false; ; again = true {
 		header := map[string]string{}
 		for k, v := range r.header {
@@ -331,6 +394,12 @@ func (c *Client) do(ctx context.Context, r request, out any) error {
 				return errNoKey
 			}
 			signedAt = c.signedAt()
+			if fs := r.file; fs != nil {
+				if fs.at == 0 {
+					fs.at, fs.prev = c.fileSignedAt(fs.hash, 0)
+				}
+				signedAt = fs.at
+			}
 			sig, err := relayauth.Sign(c.domain, r.statement(signedAt), c.key)
 			if err != nil {
 				return err
@@ -340,22 +409,85 @@ func (c *Client) do(ctx context.Context, r request, out any) error {
 		}
 		resp, err := c.send(ctx, r.method, r.path, r.body, header)
 		if err == nil {
+			if r.date != nil {
+				*r.date, _ = http.ParseTime(resp.Header.Get("Date"))
+			}
 			return decode(resp, out, r)
 		}
 		var e *Error
-		if again || r.statement == nil || !errors.As(err, &e) || e.Date.IsZero() {
+		if r.statement == nil || !errors.As(err, &e) {
+			return err
+		}
+		if fs := r.file; fs != nil {
+			switch {
+			case e.Reason == "AUTHORIZATION_MISMATCH" && e.ChangedAt > 0 && fs.resignedAt.IsZero():
+				c.correct(e.Date)
+				fs.at, fs.prev = c.fileSignedAt(fs.hash, uint64(e.ChangedAt)+1)
+				fs.resignedAt = time.Now()
+				continue
+			case e.Reason == "AUTHORIZATION_EXPIRED" && !fs.resignedAt.IsZero():
+				pause := c.opts.backoff(pauses)
+				pauses++
+				if time.Since(fs.resignedAt)+pause > c.opts.Wait {
+					return err
+				}
+				select {
+				case <-ctx.Done():
+					return ctx.Err()
+				case <-time.After(pause):
+				}
+				continue
+			case !fs.resignedAt.IsZero():
+				return err
+			}
+		}
+		if again || e.Date.IsZero() {
 			return err
 		}
 		stale := e.Reason == "AUTHORIZATION_EXPIRED"
 		if !stale && !(e.Reason == "AUTHORIZATION_MISMATCH" && r.lagging) {
 			return err
 		}
-		c.mu.Lock()
-		c.skew = e.Date.Sub(c.opts.Now())
-		c.mu.Unlock()
-		if now := c.signedAt(); (stale && now == signedAt) || (!stale && now <= signedAt) {
+		c.correct(e.Date)
+		now := c.signedAt()
+		if (stale && now == signedAt) || (!stale && now <= signedAt) {
 			return err
 		}
+		if fs := r.file; fs != nil {
+			// The refused signedAt was never applied: the corrected clock,
+			// which may be behind it, replaces it on the file's clock.
+			s := max(now, fs.prev+1)
+			c.fileReSign(fs.hash, fs.at, s)
+			fs.at = s
+		}
+	}
+}
+
+// fileSignedAt takes a signedAt for a statement on file: the signing
+// clock, past the file's last and at least floor. It answers it and the
+// file's last before it, and records it as the last.
+func (c *Client) fileSignedAt(file [32]byte, floor uint64) (s, prev uint64) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.lastSigned == nil {
+		c.lastSigned = map[[32]byte]uint64{}
+	}
+	prev = c.lastSigned[file]
+	s = max(uint64(c.opts.Now().Add(c.skew).Unix()), prev+1, floor)
+	c.lastSigned[file] = s
+	return s, prev
+}
+
+// fileReSign replaces old, a signedAt on file refused and never applied,
+// with s: the file's last becomes s while it is still old, else the later
+// of the two, as another call has signed since.
+func (c *Client) fileReSign(file [32]byte, old, s uint64) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if last := c.lastSigned[file]; last == old {
+		c.lastSigned[file] = s
+	} else {
+		c.lastSigned[file] = max(last, s)
 	}
 }
 
@@ -370,6 +502,16 @@ func decode(resp *http.Response, out any, r request) error {
 		return fmt.Errorf("%w: %s %s: %w", ErrMalformedAnswer, r.method, r.path, err)
 	}
 	return nil
+}
+
+// correct sets the signing clock to an answer's Date, when it has one.
+func (c *Client) correct(date time.Time) {
+	if date.IsZero() {
+		return
+	}
+	c.mu.Lock()
+	c.skew = date.Sub(c.opts.Now())
+	c.mu.Unlock()
 }
 
 // signedAt is the signing clock's unix seconds.
@@ -453,6 +595,7 @@ func refusal(resp *http.Response, text []byte) *Error {
 		e.Code, e.Reason, e.Message, e.Retry = a.Code, a.Reason, a.Message, a.Retry
 		e.AccountReason, e.ResetsAt, e.ConsoleURL = a.AccountReason, a.ResetsAt, a.ConsoleURL
 		e.Stored, e.Moved, e.Missing = a.Stored, a.Moved, a.Missing
+		e.ChangedAt = a.ChangedAt
 	}
 	if s, err := strconv.Atoi(resp.Header.Get("Retry-After")); err == nil && s > 0 {
 		e.RetryAfter = time.Duration(s) * time.Second
@@ -508,7 +651,7 @@ func (c *Client) Info(ctx context.Context) (relaywire.Info, error) {
 	return a, err
 }
 
-// signing is what a begin, a delete, a hot ticket or a standing needs
+// signing is what a begin, a delete, a keyed hot ticket or a standing needs
 // before it is sent: the user's key, and a relayer naming the client's own
 // signing domain (ErrDomainMismatch naming both otherwise). The relayer's domain is
 // asked for once, unless Info has just named it, and a match is remembered.
@@ -595,7 +738,8 @@ func (c *Client) ListFiles(ctx context.Context, limit uint32, before uint64) (tr
 	}
 	l := transfer.Listing{Files: make([]transfer.ListedFile, len(a.Files)), Next: uint64(a.Next)}
 	for i, f := range a.Files {
-		l.Files[i] = transfer.ListedFile{FileID: uint64(f.FileID), DataHash: f.DataHash[:], FileSize: f.FileSize, AvailableAt: time.Unix(f.AvailableAt, 0).UTC()}
+		l.Files[i] = transfer.ListedFile{FileID: uint64(f.FileID), DataHash: f.DataHash[:], FileSize: f.FileSize, AvailableAt: time.Unix(f.AvailableAt, 0).UTC(),
+			Public: f.Public, Object: f.Object}
 	}
 	return l, nil
 }

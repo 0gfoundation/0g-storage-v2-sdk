@@ -80,7 +80,10 @@ func (s *kept) SendMsg(m any) error {
 func TestEachDataPartKeepsItsOwnBytes(t *testing.T) {
 	g := newRig(t)
 	k := &keeper{ClientConnInterface: g.rec}
-	c := sdk.New(k)
+	c, err := sdk.New(k)
+	if err != nil {
+		t.Fatal(err)
+	}
 	ctx := context.Background()
 	value := make([]byte, 3*kvlimits.MaxPartSize+1)
 	for i := range value {

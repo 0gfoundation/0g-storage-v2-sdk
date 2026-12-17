@@ -154,7 +154,9 @@ func (c *Client) begin(ctx context.Context, auth *layoutv1.RelayAuthorization, u
 		return Begun{}, fmt.Errorf("transfer: begin: %w", err)
 	}
 	always := resume || len(moved) > 0
-	stored, available, err := storedChunks(ctx, c.svc, c.pool.op(b.ChunkSize), c.resolver(), auth, b.FileID, positions, always)
+	op := c.pool.op(b.ChunkSize)
+	op.grant(resp.StartPos, uint64(n), resp.WriteCapability)
+	stored, available, err := storedChunks(ctx, c.svc, op, c.resolver(), auth, b.FileID, positions, always)
 	switch {
 	case err == nil:
 	case ctx.Err() != nil:

@@ -35,6 +35,7 @@ const (
 	KVService_ListUncommitted_FullMethodName = "/kv.v1.KVService/ListUncommitted"
 	KVService_ReleaseRecord_FullMethodName   = "/kv.v1.KVService/ReleaseRecord"
 	KVService_KVSync_FullMethodName          = "/kv.v1.KVService/KVSync"
+	KVService_LookupKey_FullMethodName       = "/kv.v1.KVService/LookupKey"
 )
 
 // KVServiceClient is the client API for KVService service.
@@ -49,8 +50,11 @@ const (
 //
 // Who may call what, enforced by the layout's caller gate in secure mode: the
 // stream admin and ownership calls and ListUncommitted require a user-context
-// binding that controls the caller field; Commit and ReleaseRecord require
-// the binding to own the record. GetStream and KVSync are open reads. With
+// binding that controls the caller field, and so does LookupKey, which any
+// storage key of an account may call about its account's keys; Commit and
+// ReleaseRecord require the binding to own the record. GetStream is an open
+// read; KVSync is read-gated under the KV rule: a user-context binding whose
+// key has storage.kv on (private-reads-design.md §11.2). With
 // [auth] insecure = true (dev only) there are no bindings: the caller is the
 // one the request names, unproven, still resolved through the account
 // service.
@@ -124,8 +128,21 @@ type KVServiceClient interface {
 	// no-op for a committed record, which is never released.
 	ReleaseRecord(ctx context.Context, in *ReleaseRecordRequest, opts ...grpc.CallOption) (*ReleaseRecordResponse, error)
 	// KVSync returns the commit log after commit number from, in order, in a
-	// page bounded by bytes that holds at least one entry.
+	// page bounded by bytes that holds at least one entry, and that stops
+	// before its entries would hold more than MaxTicketsPerPage (128) read
+	// tickets; the instance asks again from where it ended.
 	KVSync(ctx context.Context, in *KVSyncRequest, opts ...grpc.CallOption) (*KVSyncResponse, error)
+	// LookupKey answers who key is in the caller's own account, for a KV
+	// instance that admits remote callers (kv-remote-access-design.md §6): its
+	// level, its principal and its expiry, and the domain user statements are
+	// signed under, on every answer. A key of any other account, or none, is
+	// UNKNOWN; the answer never says which. Any storage key of an account may
+	// ask about its account's keys. A key that is not 0x and 40 hex digits is
+	// INVALID_ARGUMENT; a layout in insecure mode, which holds no signing
+	// domain, answers FAILED_PRECONDITION; misses past the asking key's or its
+	// account's rate are RESOURCE_EXHAUSTED with the account refusal
+	// lookup_rate.
+	LookupKey(ctx context.Context, in *LookupKeyRequest, opts ...grpc.CallOption) (*LookupKeyResponse, error)
 }
 
 type kVServiceClient struct {
@@ -296,6 +313,16 @@ func (c *kVServiceClient) KVSync(ctx context.Context, in *KVSyncRequest, opts ..
 	return out, nil
 }
 
+func (c *kVServiceClient) LookupKey(ctx context.Context, in *LookupKeyRequest, opts ...grpc.CallOption) (*LookupKeyResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(LookupKeyResponse)
+	err := c.cc.Invoke(ctx, KVService_LookupKey_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // KVServiceServer is the server API for KVService service.
 // All implementations must embed UnimplementedKVServiceServer
 // for forward compatibility.
@@ -308,8 +335,11 @@ func (c *kVServiceClient) KVSync(ctx context.Context, in *KVSyncRequest, opts ..
 //
 // Who may call what, enforced by the layout's caller gate in secure mode: the
 // stream admin and ownership calls and ListUncommitted require a user-context
-// binding that controls the caller field; Commit and ReleaseRecord require
-// the binding to own the record. GetStream and KVSync are open reads. With
+// binding that controls the caller field, and so does LookupKey, which any
+// storage key of an account may call about its account's keys; Commit and
+// ReleaseRecord require the binding to own the record. GetStream is an open
+// read; KVSync is read-gated under the KV rule: a user-context binding whose
+// key has storage.kv on (private-reads-design.md §11.2). With
 // [auth] insecure = true (dev only) there are no bindings: the caller is the
 // one the request names, unproven, still resolved through the account
 // service.
@@ -383,8 +413,21 @@ type KVServiceServer interface {
 	// no-op for a committed record, which is never released.
 	ReleaseRecord(context.Context, *ReleaseRecordRequest) (*ReleaseRecordResponse, error)
 	// KVSync returns the commit log after commit number from, in order, in a
-	// page bounded by bytes that holds at least one entry.
+	// page bounded by bytes that holds at least one entry, and that stops
+	// before its entries would hold more than MaxTicketsPerPage (128) read
+	// tickets; the instance asks again from where it ended.
 	KVSync(context.Context, *KVSyncRequest) (*KVSyncResponse, error)
+	// LookupKey answers who key is in the caller's own account, for a KV
+	// instance that admits remote callers (kv-remote-access-design.md §6): its
+	// level, its principal and its expiry, and the domain user statements are
+	// signed under, on every answer. A key of any other account, or none, is
+	// UNKNOWN; the answer never says which. Any storage key of an account may
+	// ask about its account's keys. A key that is not 0x and 40 hex digits is
+	// INVALID_ARGUMENT; a layout in insecure mode, which holds no signing
+	// domain, answers FAILED_PRECONDITION; misses past the asking key's or its
+	// account's rate are RESOURCE_EXHAUSTED with the account refusal
+	// lookup_rate.
+	LookupKey(context.Context, *LookupKeyRequest) (*LookupKeyResponse, error)
 	mustEmbedUnimplementedKVServiceServer()
 }
 
@@ -442,6 +485,9 @@ func (UnimplementedKVServiceServer) ReleaseRecord(context.Context, *ReleaseRecor
 }
 func (UnimplementedKVServiceServer) KVSync(context.Context, *KVSyncRequest) (*KVSyncResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method KVSync not implemented")
+}
+func (UnimplementedKVServiceServer) LookupKey(context.Context, *LookupKeyRequest) (*LookupKeyResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method LookupKey not implemented")
 }
 func (UnimplementedKVServiceServer) mustEmbedUnimplementedKVServiceServer() {}
 func (UnimplementedKVServiceServer) testEmbeddedByValue()                   {}
@@ -752,6 +798,24 @@ func _KVService_KVSync_Handler(srv interface{}, ctx context.Context, dec func(in
 	return interceptor(ctx, in, info, handler)
 }
 
+func _KVService_LookupKey_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(LookupKeyRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(KVServiceServer).LookupKey(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: KVService_LookupKey_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(KVServiceServer).LookupKey(ctx, req.(*LookupKeyRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // KVService_ServiceDesc is the grpc.ServiceDesc for KVService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -822,6 +886,10 @@ var KVService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "KVSync",
 			Handler:    _KVService_KVSync_Handler,
+		},
+		{
+			MethodName: "LookupKey",
+			Handler:    _KVService_LookupKey_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

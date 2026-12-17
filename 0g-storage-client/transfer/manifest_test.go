@@ -59,7 +59,6 @@ func TestManifestSaveLoadRoundTrip(t *testing.T) {
 	m := Manifest{
 		ChunkSize: 1024,
 		FileSize:  3 * 1024,
-		Positions: []uint64{10, 20, 30},
 	}
 
 	data := bytes.Repeat([]byte{0x5a}, 3*1024)
@@ -87,21 +86,13 @@ func TestManifestSaveLoadRoundTrip(t *testing.T) {
 	if err := loaded.Validate(); err != nil {
 		t.Fatalf("Validate() after a round trip: %v", err)
 	}
-	if len(loaded.Positions) != len(m.Positions) {
-		t.Fatalf("LoadManifest() Positions = %v; want %v", loaded.Positions, m.Positions)
-	}
-	for i := range m.Positions {
-		if loaded.Positions[i] != m.Positions[i] {
-			t.Fatalf("LoadManifest() Positions[%d] = %d; want %d", i, loaded.Positions[i], m.Positions[i])
-		}
-	}
 }
 
 func TestManifestSaveLoadRoundTripEmptyFile(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "manifest-empty.json")
 
-	m := hashedManifest(t, 1024, 0, nil)
+	m := hashedManifest(t, 1024, 0)
 
 	if err := m.Save(path); err != nil {
 		t.Fatalf("Save() error: %v", err)
@@ -115,39 +106,25 @@ func TestManifestSaveLoadRoundTripEmptyFile(t *testing.T) {
 	if loaded.ChunkSize != m.ChunkSize || loaded.FileSize != m.FileSize {
 		t.Fatalf("LoadManifest() = %+v; want %+v", loaded, m)
 	}
-	if len(loaded.Positions) != 0 {
-		t.Fatalf("LoadManifest() Positions = %v; want empty", loaded.Positions)
-	}
-
 	if err := loaded.Validate(); err != nil {
 		t.Fatalf("Validate() on empty-file manifest: %v", err)
 	}
 }
 
 func TestManifestValidate(t *testing.T) {
-	valid := hashedManifest(t, 1024, 3*1024+1, []uint64{1, 2, 3, 4})
+	valid := hashedManifest(t, 1024, 3*1024+1)
 	if err := valid.Validate(); err != nil {
 		t.Fatalf("Validate() on consistent manifest: %v", err)
 	}
 
-	emptyFile := hashedManifest(t, 1024, 0, nil)
+	emptyFile := hashedManifest(t, 1024, 0)
 	if err := emptyFile.Validate(); err != nil {
 		t.Fatalf("Validate() on empty-file manifest: %v", err)
-	}
-
-	wrongPositions := Manifest{
-		ChunkSize: 1024,
-		FileSize:  3 * 1024,
-		Positions: []uint64{1, 2},
-	}
-	if err := wrongPositions.Validate(); err == nil {
-		t.Fatal("Validate() with wrong Positions length; want error")
 	}
 
 	zeroChunkSize := Manifest{
 		ChunkSize: 0,
 		FileSize:  1024,
-		Positions: []uint64{1},
 	}
 	if err := zeroChunkSize.Validate(); err == nil {
 		t.Fatal("Validate() with zero ChunkSize; want error")
@@ -156,7 +133,6 @@ func TestManifestValidate(t *testing.T) {
 	negativeFileSize := Manifest{
 		ChunkSize: 1024,
 		FileSize:  -1,
-		Positions: nil,
 	}
 	if err := negativeFileSize.Validate(); err == nil {
 		t.Fatal("Validate() with negative FileSize; want error")
@@ -177,9 +153,8 @@ func TestNumChunksNoOverflow(t *testing.T) {
 }
 
 // A manifest must name its data hash and carry the chunk hashes that produce
-// it: Download verifies each chunk against them, so a manifest without them,
-// or with a list that does not produce the hash, is refused before any byte is
-// read.
+// it: a manifest without them, or with a list that does not produce the
+// hash, is refused.
 func TestManifestValidateChecksTheDataHash(t *testing.T) {
 	const chunkSize, size = 1024, 2*1024 + 7
 	data := bytes.Repeat([]byte{0x3c}, size)
@@ -187,7 +162,7 @@ func TestManifestValidateChecksTheDataHash(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	good := Manifest{ChunkSize: chunkSize, FileSize: size, Positions: []uint64{4, 5, 6},
+	good := Manifest{ChunkSize: chunkSize, FileSize: size,
 		DataHash: hex.EncodeToString(sum.DataHash[:]), ChunkHashes: datahash.Pack(sum.Leaves)}
 	if err := good.Validate(); err != nil {
 		t.Fatalf("Validate() on a manifest with its own hashes: %v", err)
@@ -196,13 +171,13 @@ func TestManifestValidateChecksTheDataHash(t *testing.T) {
 	flipped := append([]byte(nil), good.ChunkHashes...)
 	flipped[40] ^= 0x01
 	for name, m := range map[string]Manifest{
-		"tampered chunk hash":  {ChunkSize: chunkSize, FileSize: size, Positions: good.Positions, DataHash: good.DataHash, ChunkHashes: flipped},
-		"missing data hash":    {ChunkSize: chunkSize, FileSize: size, Positions: good.Positions},
-		"missing chunk hashes": {ChunkSize: chunkSize, FileSize: size, Positions: good.Positions, DataHash: good.DataHash},
-		"ragged chunk hashes":  {ChunkSize: chunkSize, FileSize: size, Positions: good.Positions, DataHash: good.DataHash, ChunkHashes: good.ChunkHashes[:70]},
-		"data hash not hex":    {ChunkSize: chunkSize, FileSize: size, Positions: good.Positions, DataHash: "zz" + good.DataHash[2:], ChunkHashes: good.ChunkHashes},
-		"short data hash":      {ChunkSize: chunkSize, FileSize: size, Positions: good.Positions, DataHash: good.DataHash[:32], ChunkHashes: good.ChunkHashes},
-		"other file size":      {ChunkSize: chunkSize, FileSize: size - 1, Positions: good.Positions, DataHash: good.DataHash, ChunkHashes: good.ChunkHashes},
+		"tampered chunk hash":  {ChunkSize: chunkSize, FileSize: size, DataHash: good.DataHash, ChunkHashes: flipped},
+		"missing data hash":    {ChunkSize: chunkSize, FileSize: size},
+		"missing chunk hashes": {ChunkSize: chunkSize, FileSize: size, DataHash: good.DataHash},
+		"ragged chunk hashes":  {ChunkSize: chunkSize, FileSize: size, DataHash: good.DataHash, ChunkHashes: good.ChunkHashes[:70]},
+		"data hash not hex":    {ChunkSize: chunkSize, FileSize: size, DataHash: "zz" + good.DataHash[2:], ChunkHashes: good.ChunkHashes},
+		"short data hash":      {ChunkSize: chunkSize, FileSize: size, DataHash: good.DataHash[:32], ChunkHashes: good.ChunkHashes},
+		"other file size":      {ChunkSize: chunkSize, FileSize: size - 1, DataHash: good.DataHash, ChunkHashes: good.ChunkHashes},
 	} {
 		if err := m.Validate(); err == nil {
 			t.Errorf("%s: Validate() accepted it", name)
@@ -214,7 +189,7 @@ func TestManifestValidateChecksTheDataHash(t *testing.T) {
 // (such as a misspelt data_hsah in place of data_hash) is refused, not read as
 // a manifest with no hashes.
 func TestLoadManifestRefusesUnknownFields(t *testing.T) {
-	m := hashedManifest(t, 1024, 2*1024, []uint64{7, 8})
+	m := hashedManifest(t, 1024, 2*1024)
 	path := filepath.Join(t.TempDir(), "manifest.json")
 	if err := m.Save(path); err != nil {
 		t.Fatal(err)
@@ -222,7 +197,7 @@ func TestLoadManifestRefusesUnknownFields(t *testing.T) {
 	if _, err := LoadManifest(path); err != nil {
 		t.Fatalf("LoadManifest() of a saved manifest: %v", err)
 	}
-	other := []byte(`{"chunk_size":1024,"file_size":2048,"positions":[7,8],"data_hsah":"` + m.DataHash + `"}`)
+	other := []byte(`{"chunk_size":1024,"file_size":2048,"data_hsah":"` + m.DataHash + `"}`)
 	if err := os.WriteFile(path, other, 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -249,14 +224,42 @@ func TestLoadManifestRefusesUnknownFields(t *testing.T) {
 	}
 }
 
-// hashedManifest is a manifest of fileSize bytes at the given positions, with
-// the data hash and chunk hashes of a fixed fill.
-func hashedManifest(t *testing.T, chunkSize, fileSize int64, positions []uint64) Manifest {
+// hashedManifest is a manifest of fileSize bytes, with the data hash and
+// chunk hashes of a fixed fill.
+func hashedManifest(t *testing.T, chunkSize, fileSize int64) Manifest {
 	t.Helper()
 	sum, err := datahash.Compute(bytes.NewReader(bytes.Repeat([]byte{0x42}, int(fileSize))), fileSize, chunkSize)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return Manifest{ChunkSize: chunkSize, FileSize: fileSize, Positions: positions,
+	return Manifest{ChunkSize: chunkSize, FileSize: fileSize,
 		DataHash: hex.EncodeToString(sum.DataHash[:]), ChunkHashes: datahash.Pack(sum.Leaves)}
+}
+
+// A manifest is the file's chunking and content, no positions: it validates
+// without them, and one naming positions is not a manifest this client wrote.
+func TestManifestHasNoPositions(t *testing.T) {
+	data := mkData(5*64 + 10)
+	sum, err := datahash.Compute(bytes.NewReader(data), int64(len(data)), 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := Manifest{ChunkSize: 64, FileSize: int64(len(data)), DataHash: hex.EncodeToString(sum.DataHash[:]), ChunkHashes: datahash.Pack(sum.Leaves), Dedup: true}
+	if err := m.Validate(); err != nil {
+		t.Fatalf("Validate = %v, want ok", err)
+	}
+	path := filepath.Join(t.TempDir(), "m.json")
+	if err := m.Save(path); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(path); bytes.Contains(b, []byte("positions")) || bytes.Contains(b, []byte("dedup")) {
+		t.Fatalf("saved manifest %s names positions or dedup", b)
+	}
+	old := []byte(`{"chunk_size":64,"file_size":330,"positions":[0,1,2,3,4,5],"data_hash":"` + m.DataHash + `"}`)
+	if err := os.WriteFile(path, old, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadManifest(path); err == nil || !strings.Contains(err.Error(), "positions") {
+		t.Fatalf("LoadManifest of a manifest naming positions = %v, want it refused", err)
+	}
 }

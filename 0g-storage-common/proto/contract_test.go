@@ -52,6 +52,11 @@ func TestRefusalReasonEnumValues(t *testing.T) {
 		"REFUSAL_REASON_WRITE_CAPABILITY_USER_MISMATCH": 8,
 		"REFUSAL_REASON_WRITE_CAPABILITY_OUT_OF_RANGE":  9,
 		"REFUSAL_REASON_NODE_BUSY":                      10,
+		"REFUSAL_REASON_READ_TICKET_MISSING":            11,
+		"REFUSAL_REASON_READ_TICKET_INVALID":            12,
+		"REFUSAL_REASON_READ_TICKET_EXPIRED":            13,
+		"REFUSAL_REASON_READ_TICKET_USER_MISMATCH":      14,
+		"REFUSAL_REASON_READ_TICKET_OUT_OF_RANGE":       15,
 	}
 	for name, num := range want {
 		got, ok := sv1.RefusalReason_value[name]
@@ -73,4 +78,19 @@ func TestRefusalReasonEnumValues(t *testing.T) {
 // TestRefusalFields pins the Refusal a node's refusal carries (NR-01).
 func TestRefusalFields(t *testing.T) {
 	pinFields(t, &sv1.Refusal{}, map[string]int32{"reason": 1, "retry": 2, "current_epoch": 3})
+}
+
+// A Read carries its ticket by number: the hot nodes, the KV instance and the
+// clients set it, and the node reads it (private-reads-design.md §10.4).
+func TestReadRequestFields(t *testing.T) {
+	pinFields(t, &sv1.ReadRequest{}, map[string]int32{"epoch": 1, "position": 2, "ticket": 3})
+}
+
+// A node's metadata reports by number whether it requires a read ticket and
+// its clock: the layout pools no node below read_protocol 1 and alerts on the
+// clock's skew (private-reads-design.md §10.5).
+func TestGetMetadataFields(t *testing.T) {
+	pinFields(t, &sv1.GetMetadataResponse{}, map[string]int32{
+		"epoch": 1, "tail": 2, "used_bytes": 3, "quota_bytes": 4, "read_protocol": 5, "now": 6,
+	})
 }

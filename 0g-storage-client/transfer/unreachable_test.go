@@ -39,7 +39,7 @@ func storeAll(chunk []byte, positions []uint64, units ...*fakeUnit) {
 func readEach(t *testing.T, p *fileOp, res Resolver, chunk []byte, positions ...uint64) {
 	t.Helper()
 	for _, pos := range positions {
-		got, err := chainRead(context.Background(), p, res, pos, 0, func(b []byte) bool { return bytes.Equal(b, chunk) })
+		got, err := chainRead(context.Background(), p, res, pos, 0, func(b []byte) bool { return bytes.Equal(b, chunk) }, nil)
 		if err != nil || !bytes.Equal(got, chunk) {
 			t.Fatalf("pos %d: chainRead = %q, %v; want the chunk", pos, got, err)
 		}

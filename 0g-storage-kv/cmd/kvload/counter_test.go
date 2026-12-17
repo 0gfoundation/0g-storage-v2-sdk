@@ -16,7 +16,7 @@ import (
 // and its report lines.
 func counterRun(t *testing.T, i *kvexample.Instance, id string, args ...string) (int, counterSummary, string) {
 	t.Helper()
-	args = append([]string{"counter", "-instances", i.Addr() + "," + i.Addr(), "-stream", id, "-key", "c"}, args...)
+	args = append([]string{"counter", "-insecure", "-instances", i.Addr() + "," + i.Addr(), "-stream", id, "-key", "c"}, args...)
 	code, out, log := kvload(t, args...)
 	var s counterSummary
 	if err := json.Unmarshal([]byte(out), &s); err != nil {

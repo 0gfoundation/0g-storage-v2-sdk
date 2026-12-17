@@ -49,8 +49,14 @@ const (
 // writes, and Commit carries them all in one client-streamed call. No
 // transaction lives on the instance, so none can leak.
 //
-// The instance listens on loopback by default and acts as its operator for
-// whoever reaches it, as a local daemon does: the API is unauthenticated.
+// An open instance (tls = "none", the default) listens on loopback alone and
+// acts as its operator for whoever reaches it, as a local daemon does. A
+// guarded one (tls = "files" or "proxy") admits only calls signed by a live
+// storage key of its own account, each call bounded by the key's level
+// (kv-remote-access-design.md): the signature and the statement it signs
+// travel in the x-0g-signature, x-0g-signed-at, x-0g-body-sha256 and
+// x-0g-instance metadata entries. Every caller still acts as the operator at
+// the layout.
 type InstanceClient interface {
 	// Status is the instance's applied commit number and whether its replay
 	// halted (a log entry of a format version it does not know, or a store
@@ -316,8 +322,14 @@ func (c *instanceClient) DropStream(ctx context.Context, in *StreamRequest, opts
 // writes, and Commit carries them all in one client-streamed call. No
 // transaction lives on the instance, so none can leak.
 //
-// The instance listens on loopback by default and acts as its operator for
-// whoever reaches it, as a local daemon does: the API is unauthenticated.
+// An open instance (tls = "none", the default) listens on loopback alone and
+// acts as its operator for whoever reaches it, as a local daemon does. A
+// guarded one (tls = "files" or "proxy") admits only calls signed by a live
+// storage key of its own account, each call bounded by the key's level
+// (kv-remote-access-design.md): the signature and the statement it signs
+// travel in the x-0g-signature, x-0g-signed-at, x-0g-body-sha256 and
+// x-0g-instance metadata entries. Every caller still acts as the operator at
+// the layout.
 type InstanceServer interface {
 	// Status is the instance's applied commit number and whether its replay
 	// halted (a log entry of a format version it does not know, or a store

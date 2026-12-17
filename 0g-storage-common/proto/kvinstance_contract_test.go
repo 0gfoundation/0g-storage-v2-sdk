@@ -57,7 +57,7 @@ func TestInstanceReadFields(t *testing.T) {
 
 func TestInstanceCommitFields(t *testing.T) {
 	pinFields(t, &kvinstancev1.ReadSet{}, map[string]int32{"stream": 1, "keys": 2, "whole_stream": 3})
-	pinFields(t, &kvinstancev1.CommitHeader{}, map[string]int32{"snapshot": 1, "reads": 2, "record": 3, "declaration": 4})
+	pinFields(t, &kvinstancev1.CommitHeader{}, map[string]int32{"snapshot": 1, "reads": 2, "record": 3, "declaration": 4, "salt": 5})
 	pinFields(t, &kvinstancev1.CommitWrite{}, map[string]int32{"stream": 1, "key": 2, "delete": 3, "size": 4})
 	pinFields(t, &kvinstancev1.CommitPart{}, map[string]int32{"header": 1, "write": 2, "data": 3, "end": 4, "ack": 5})
 	pinFields(t, &kvinstancev1.CommitEnd{}, map[string]int32{})

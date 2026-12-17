@@ -20,8 +20,8 @@ import (
 // that hash otherwise than asked is ErrChanged, and of content already
 // stored a dedup; a delete is the owner's, reported again afterwards. Every
 // call is recorded, as "upload <hash>", "dedup <hash>", "open <hash>",
-// "read <hash> <offset> <length>" and "delete <hash>", hashes by their first
-// four hex digits; fail, when set, fails a call.
+// "read <hash> <offset> <length>", "delete <hash>" and "list", hashes by
+// their first four hex digits; fail, when set, fails a call.
 type memFiles struct {
 	chunkSize, maxFileSize int64
 	stored                 map[datahash.Hash][]byte
@@ -100,6 +100,20 @@ func (m *memFiles) Delete(_ context.Context, dataHash []byte) (Deletion, error) 
 	m.deleted[h] = d
 	d.DeletedNow = true
 	return d, nil
+}
+
+func (m *memFiles) ListFiles(_ context.Context, limit uint32, _ uint64) (Listing, error) {
+	if err := m.call("list"); err != nil {
+		return Listing{}, err
+	}
+	var l Listing
+	for h, b := range m.stored {
+		if limit > 0 && len(l.Files) == int(limit) {
+			break
+		}
+		l.Files = append(l.Files, ListedFile{FileID: uint64(len(l.Files) + 1), DataHash: h[:], FileSize: int64(len(b))})
+	}
+	return l, nil
 }
 
 // memFile is a file memFiles stores.
@@ -444,7 +458,8 @@ func TestReadObject_ARangeOutsideTheObjectIsRefused(t *testing.T) {
 }
 
 // A piece not stored fails the read naming the first piece of the range that
-// is missing; a range of the pieces stored still reads.
+// is missing, and the key and grant, which may not read it; a range of the
+// pieces stored still reads.
 func TestDownloadObject_APieceMissingFailsNamingTheFirst(t *testing.T) {
 	data := objectContent(2*64 + 20)
 	files, res := storedObject(t, data)
@@ -454,12 +469,45 @@ func TestDownloadObject_APieceMissingFailsNamingTheFirst(t *testing.T) {
 	err := DownloadObject(context.Background(), files, res.ID[:], 0, int64(len(data)), io.Discard)
 	var missing ErrPieceMissing
 	if !errors.As(err, &missing) || missing.Index != 1 || missing.Pieces != 3 || !bytes.Equal(missing.DataHash, res.List.Pieces[1][:]) ||
-		!errors.Is(err, ErrNoSuchFile) || !strings.Contains(err.Error(), "piece 1 of 3") {
+		!errors.Is(err, ErrNoSuchFile) || !strings.Contains(err.Error(), "piece 1 of 3") || !strings.Contains(err.Error(), "not readable with this key or grant") {
 		t.Fatalf("DownloadObject with pieces 1 and 2 missing = %v, want piece 1 of 3 named missing", err)
 	}
 	var got bytes.Buffer
 	if err := DownloadObject(context.Background(), files, res.ID[:], 10, 20, &got); err != nil || !bytes.Equal(got.Bytes(), data[10:30]) {
 		t.Fatalf("a range of piece 0 = %d bytes, %v; want it read", got.Len(), err)
+	}
+}
+
+// pieceOpener is memFiles that also opens pieces with their object's list,
+// recording each list it is handed.
+type pieceOpener struct {
+	*memFiles
+	lists [][]byte
+}
+
+func (p *pieceOpener) OpenPiece(ctx context.Context, list, dataHash []byte) (File, error) {
+	p.lists = append(p.lists, list)
+	return p.Open(ctx, dataHash)
+}
+
+// A reader that opens pieces with their list is handed, with each piece,
+// the list's bytes as stored, whose data hash is the object id; the list
+// itself is opened by Open.
+func TestReadObject_OpensPiecesWithTheList(t *testing.T) {
+	data := objectContent(2*64 + 20)
+	files, res := storedObject(t, data)
+	po := &pieceOpener{memFiles: files}
+	var out bytes.Buffer
+	if err := DownloadObject(context.Background(), po, res.ID[:], 0, int64(len(data)), &out); err != nil || !bytes.Equal(out.Bytes(), data) {
+		t.Fatalf("DownloadObject = %d bytes, %v", out.Len(), err)
+	}
+	if opens := slices.DeleteFunc(slices.Clone(files.calls), func(c string) bool { return !strings.HasPrefix(c, "open ") }); len(po.lists) != 3 || len(opens) != 4 || opens[0] != "open "+short(res.ID[:]) {
+		t.Fatalf("pieces opened with a list %d, opens %v; want each of 3 pieces with the list, the list first", len(po.lists), opens)
+	}
+	for i, l := range po.lists {
+		if !bytes.Equal(l, files.stored[res.ID]) {
+			t.Fatalf("piece %d was opened with %x; want the list's stored bytes", i, l)
+		}
 	}
 }
 
@@ -478,7 +526,7 @@ func deleteCalls(m *memFiles) []string {
 // its own.
 func TestDeleteObject_DeletesEveryPieceThenTheList(t *testing.T) {
 	files, res := storedObject(t, objectContent(2*64+20))
-	d, err := DeleteObject(context.Background(), files, res.ID[:])
+	d, err := DeleteObject(context.Background(), files, files, res.ID[:])
 	if err != nil {
 		t.Fatalf("DeleteObject: %v", err)
 	}
@@ -507,14 +555,14 @@ func TestDeleteObject_AFailureLeavesTheListAndRunningAgainFinishes(t *testing.T)
 		}
 		return nil
 	}
-	if _, err := DeleteObject(context.Background(), files, res.ID[:]); !errors.Is(err, down) || !strings.Contains(err.Error(), "piece 1 of 3") {
+	if _, err := DeleteObject(context.Background(), files, files, res.ID[:]); !errors.Is(err, down) || !strings.Contains(err.Error(), "piece 1 of 3") {
 		t.Fatalf("DeleteObject failing at piece 1 = %v, want that failure, naming piece 1 of 3", err)
 	}
 	if _, ok := files.stored[res.ID]; !ok {
 		t.Fatal("the list was deleted though a piece was not")
 	}
 	files.fail = nil
-	d, err := DeleteObject(context.Background(), files, res.ID[:])
+	d, err := DeleteObject(context.Background(), files, files, res.ID[:])
 	if err != nil || d.Pieces[0].DeletedNow || !d.Pieces[0].DeletedAt.Equal(time.Unix(1_790_000_000, 0)) || !d.Pieces[1].DeletedNow || !d.List.DeletedNow || len(files.stored) != 0 {
 		t.Fatalf("run again = %+v, %v, %d files left; want piece 0 reported again, the rest deleted now", d, err, len(files.stored))
 	}
@@ -525,7 +573,7 @@ func TestDeleteObject_AFailureLeavesTheListAndRunningAgainFinishes(t *testing.T)
 func TestDeleteObject_APieceAlreadyGoneCountsAsDeleted(t *testing.T) {
 	files, res := storedObject(t, objectContent(2*64+20))
 	delete(files.stored, res.List.Pieces[1])
-	d, err := DeleteObject(context.Background(), files, res.ID[:])
+	d, err := DeleteObject(context.Background(), files, files, res.ID[:])
 	if err != nil || d.Pieces[1] != (Deletion{}) || !d.Pieces[2].DeletedNow || !d.List.DeletedNow {
 		t.Fatalf("DeleteObject with piece 1 gone = %+v, %v; want piece 1 the zero Deletion, the rest deleted", d, err)
 	}
@@ -535,16 +583,60 @@ func TestDeleteObject_APieceAlreadyGoneCountsAsDeleted(t *testing.T) {
 // deletion: the record of the pieces went with it.
 func TestDeleteObject_RunAgainOnceDoneReportsTheListsDeletion(t *testing.T) {
 	files, res := storedObject(t, objectContent(2*64+20))
-	if _, err := DeleteObject(context.Background(), files, res.ID[:]); err != nil {
+	if _, err := DeleteObject(context.Background(), files, files, res.ID[:]); err != nil {
 		t.Fatal(err)
 	}
 	files.calls = nil
-	d, err := DeleteObject(context.Background(), files, res.ID[:])
+	d, err := DeleteObject(context.Background(), files, files, res.ID[:])
 	if err != nil || d.List.DeletedNow || d.List.FileID == 0 || d.Pieces != nil {
 		t.Fatalf("run again = %+v, %v; want the list's earlier deletion and no pieces", d, err)
 	}
 	if got := deleteCalls(files); !slices.Equal(got, []string{"delete " + short(res.ID[:])}) {
 		t.Fatalf("deletes = %v, want the list's alone", got)
+	}
+}
+
+// deletesOnly is memFiles' uploads and deletes without its reads: a Files
+// that cannot read the list it is asked to delete.
+type deletesOnly struct{ m *memFiles }
+
+func (d deletesOnly) Limits(ctx context.Context) (int64, int64, error) { return d.m.Limits(ctx) }
+
+func (d deletesOnly) Upload(ctx context.Context, r io.ReaderAt, size int64, dataHash []byte) error {
+	return d.m.Upload(ctx, r, size, dataHash)
+}
+
+func (d deletesOnly) Delete(ctx context.Context, dataHash []byte) (Deletion, error) {
+	return d.m.Delete(ctx, dataHash)
+}
+
+func (d deletesOnly) ListFiles(ctx context.Context, limit uint32, before uint64) (Listing, error) {
+	return d.m.ListFiles(ctx, limit, before)
+}
+
+// countingReader is a FileReader counting the files it opens.
+type countingReader struct {
+	r     FileReader
+	opens int
+}
+
+func (c *countingReader) Open(ctx context.Context, dataHash []byte) (File, error) {
+	c.opens++
+	return c.r.Open(ctx, dataHash)
+}
+
+// DeleteObject reads the list through lists, the hot reader, and deletes
+// through files: an object's files are deleted though files reads nothing
+// (deleting an object needs a relayer, like every read).
+func TestDeleteObject_ReadsItsListThroughTheHotReader(t *testing.T) {
+	files, res := storedObject(t, objectContent(2*64+20))
+	lists := &countingReader{r: files}
+	d, err := DeleteObject(context.Background(), deletesOnly{files}, lists, res.ID[:])
+	if err != nil || !d.List.DeletedNow || len(d.Pieces) != 3 || len(files.stored) != 0 {
+		t.Fatalf("DeleteObject = %+v, %v, %d files left; want the list and its three pieces deleted", d, err, len(files.stored))
+	}
+	if lists.opens != 1 {
+		t.Fatalf("the hot reader opened %d files, want the list alone", lists.opens)
 	}
 }
 
@@ -561,15 +653,46 @@ func (othersFiles) Delete(context.Context, []byte) (Deletion, error) {
 // object.ErrNotObject, and nothing is deleted: the file API deletes files.
 func TestDeleteObject_RefusesWhatIsNoObjectOfTheUsers(t *testing.T) {
 	files, res := storedObject(t, objectContent(2*64+20))
-	if _, err := DeleteObject(context.Background(), othersFiles{files}, res.ID[:]); !errors.Is(err, ErrNoSuchFile) {
+	if _, err := DeleteObject(context.Background(), othersFiles{files}, files, res.ID[:]); !errors.Is(err, ErrNoSuchFile) {
 		t.Fatalf("DeleteObject of another user's object = %v, want ErrNoSuchFile", err)
 	}
-	if _, err := DeleteObject(context.Background(), files, bytes.Repeat([]byte{0xab}, 32)); !errors.Is(err, ErrNoSuchFile) {
+	if _, err := DeleteObject(context.Background(), files, files, bytes.Repeat([]byte{0xab}, 32)); !errors.Is(err, ErrNoSuchFile) {
 		t.Fatalf("DeleteObject of no object = %v, want ErrNoSuchFile", err)
 	}
 	text := files.put(t, []byte("a plain text file, not a list of pieces, whatever its id says"))
 	files.calls = nil
-	if _, err := DeleteObject(context.Background(), files, text[:]); !errors.Is(err, object.ErrNotObject) || len(deleteCalls(files)) != 0 {
+	if _, err := DeleteObject(context.Background(), files, files, text[:]); !errors.Is(err, object.ErrNotObject) || len(deleteCalls(files)) != 0 {
 		t.Fatalf("DeleteObject of a text file = %v, deletes %v; want ErrNotObject, nothing deleted", err, deleteCalls(files))
+	}
+}
+
+// noFile is the hot reader of a key with its read flag off: every file reads
+// as none, as AuthorizeHotDownload answers a key that may not read.
+type noFile struct{}
+
+func (noFile) Open(_ context.Context, dataHash []byte) (File, error) {
+	return nil, fmt.Errorf("%w: %x", ErrNoSuchFile, dataHash)
+}
+
+// A key with its read flag off (an upload-only key) hears no file for a list
+// that is there; its listing is refused limit_read, and that refusal is
+// returned with nothing deleted: every piece stays, and so does the list
+// (private-reads-design.md §12.1).
+func TestDeleteObject_AKeyThatMayNotReadDeletesNothing(t *testing.T) {
+	files, res := storedObject(t, objectContent(2*64+20))
+	limitRead := errors.New("rpc error: code = PermissionDenied desc = limit_read")
+	files.fail = func(c string) error {
+		if c == "list" {
+			return limitRead
+		}
+		return nil
+	}
+	files.calls = nil
+	_, err := DeleteObject(context.Background(), files, noFile{}, res.ID[:])
+	if !errors.Is(err, limitRead) || errors.Is(err, ErrNoSuchFile) {
+		t.Fatalf("DeleteObject by a key that may not read = %v, want the listing's limit_read refusal", err)
+	}
+	if got := deleteCalls(files); len(got) != 0 || len(files.stored) != 4 {
+		t.Fatalf("deletes = %v, %d files left; want none deleted, the list and its three pieces kept", got, len(files.stored))
 	}
 }

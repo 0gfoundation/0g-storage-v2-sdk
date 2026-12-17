@@ -1,6 +1,6 @@
 import type { Deletion } from "./client.js";
 import { HASH_SIZE, toHex } from "./datahash.js";
-import type { Sink } from "./download.js";
+import type { Sink } from "./sink.js";
 import { IntegrityError, NoSuchFileError, UsageError } from "./errors.js";
 import {
   HEADER_SIZE, MAX_PIECES, TRAILER_SIZE, checkListSize, checkPiece, decodeList, encodeList, hashObject, pieceSize as largestPiece, pieceSource,
@@ -25,11 +25,18 @@ export interface Files {
   upload(src: Source, dataHash: Uint8Array, signal?: AbortSignal): Promise<void>;
   // download writes the whole file with dataHash to sink, every chunk
   // checked, once sized has seen its size; a NoSuchFileError when no file
-  // with it is available.
-  download(dataHash: Uint8Array, sink: Sink, sized: (size: bigint) => void, signal?: AbortSignal): Promise<void>;
+  // with it is available. objectList, for a piece, is the bytes of the
+  // object's list, which its ticket asks carry (private-reads-design.md
+  // §6.3).
+  download(dataHash: Uint8Array, sink: Sink, sized: (size: bigint) => void, signal?: AbortSignal, objectList?: Uint8Array): Promise<void>;
   // delete deletes the user's file with dataHash; undefined when the user
   // has none, nor a recent deletion of one.
   delete(dataHash: Uint8Array, signal?: AbortSignal): Promise<Deletion | undefined>;
+  // checkRead lists one of the account's files and drops it: it throws the
+  // listing's refusal when the key may not read (limit_read, its read flag
+  // off), which is how an object delete tells a list it may not read from
+  // one that is gone.
+  checkRead(signal?: AbortSignal): Promise<void>;
 }
 
 // ObjectResult is an object stored: its id, the data hash of its piece list,
@@ -38,6 +45,10 @@ export interface ObjectResult {
   objectId: string;
   size: bigint;
   pieces: number;
+  // Set once a public upload published the object, with its public link
+  // through a relayer.
+  public?: true;
+  url?: string;
 }
 
 // ObjectDeletion is what deleteObject reports: the deletion of the object's
@@ -98,8 +109,9 @@ export async function uploadObject(files: Files, src: Source, pieceSize: bigint 
 
 // readList reads the piece list of the object id from files and checks it:
 // a file larger than any list is refused before it is read, one that is not
-// a list once it is, a NotAnObjectError either way.
-async function readList(files: Files, id: Uint8Array, signal?: AbortSignal): Promise<PieceList> {
+// a list once it is, a NotAnObjectError either way. It answers the list and
+// its bytes.
+async function readList(files: Files, id: Uint8Array, signal?: AbortSignal): Promise<{ list: PieceList; bytes: Uint8Array }> {
   const parts: Uint8Array[] = [];
   await files.download(id, { write: async (b) => { parts.push(b.slice()); } }, checkListSize, signal);
   const b = new Uint8Array(parts.reduce((n, x) => n + x.length, 0));
@@ -108,7 +120,7 @@ async function readList(files: Files, id: Uint8Array, signal?: AbortSignal): Pro
     b.set(x, off);
     off += x.length;
   }
-  return decodeList(b);
+  return { list: decodeList(b), bytes: b };
 }
 
 // upTo passes the first limit() bytes written to it on to sink, and drops
@@ -127,12 +139,14 @@ function upTo(sink: Sink, limit: () => bigint): Sink {
 }
 
 // downloadObject writes the whole object id to sink, read from files: its
-// list read and checked, then each piece, read whole as any file is, its
+// list read and checked, then each piece, read whole as any file is, handed
+// the list's bytes, its
 // size checked to be its range and the trailer before any of it is
-// written, and the trailer dropped. A piece not stored fails the download
-// naming it, a NoSuchFileError; the pieces before it may be in sink.
+// written, and the trailer dropped. A piece not stored, or not readable
+// with the client's key or grant, fails the download naming it, a
+// NoSuchFileError; the pieces before it may be in sink.
 export async function downloadObject(files: Files, id: Uint8Array, sink: Sink, signal?: AbortSignal): Promise<void> {
-  const l = await readList(files, id, signal);
+  const { list: l, bytes } = await readList(files, id, signal);
   const n = l.pieces.length;
   for (const [i, piece] of l.pieces.entries()) {
     let keep = 0n;
@@ -141,10 +155,10 @@ export async function downloadObject(files: Files, id: Uint8Array, sink: Sink, s
       keep = size - BigInt(TRAILER_SIZE);
     };
     try {
-      await files.download(piece, upTo(sink, () => keep), sized, signal);
+      await files.download(piece, upTo(sink, () => keep), sized, signal, bytes);
     } catch (e) {
       if (!(e instanceof NoSuchFileError)) throw e;
-      throw new NoSuchFileError(`object ${toHex(id)}: piece ${i} of ${n} (${toHex(piece)}) is not stored: the object's upload has not finished, or it is being deleted`, { cause: e });
+      throw new NoSuchFileError(`object ${toHex(id)}: piece ${i} of ${n} (${toHex(piece)}) is not stored: the object's upload has not finished, it is being deleted, or it is not readable with this key or grant`, { cause: e });
     }
   }
 }
@@ -155,13 +169,19 @@ export async function downloadObject(files: Files, id: Uint8Array, sink: Sink, s
 // deleteObject again finishes it; run again once the list is gone, it
 // reports the list's deletion. An object of which the user holds no file is
 // a NoSuchFileError; a file that is not a list a NotAnObjectError, and
-// nothing is deleted.
+// nothing is deleted. A key with its read flag off reads no list, its hot
+// read answering as for no file; checkRead tells that from a list that is
+// gone, and its refusal (limit_read) is thrown with nothing deleted
+// (private-reads-design.md §12.1).
 export async function deleteObject(files: Files, id: Uint8Array, signal?: AbortSignal): Promise<ObjectDeletion> {
   let l: PieceList;
   try {
-    l = await readList(files, id, signal);
+    l = (await readList(files, id, signal)).list;
   } catch (e) {
     if (!(e instanceof NoSuchFileError)) throw e;
+    // A key that may not read hears no file for a list that is there:
+    // deleting it would orphan every piece, stored and billed.
+    await files.checkRead(signal);
     // The list is gone: deleted, after every piece, by an earlier run; or
     // never completed, and no piece followed it. Its delete says which.
     const list = await files.delete(id, signal);

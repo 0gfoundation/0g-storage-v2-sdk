@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 	"unicode"
@@ -33,6 +34,9 @@ const startTimeout = 30 * time.Second
 // answerTimeout bounds the example's answer to a control line.
 const answerTimeout = 10 * time.Second
 
+// stopTimeout bounds the example's exit after SIGTERM, before it is killed.
+const stopTimeout = 10 * time.Second
+
 // OtherAddress is who the put and other lines act as (kvtest's address(2)):
 // another committer, never the operator.
 const OtherAddress = "0x0000000000000000000000000000000000000002"
@@ -50,13 +54,14 @@ type Instance struct {
 
 // Start starts the binary ZG_KV_INSTANCE_BIN names (a relative path is from
 // the module's root) on a loopback port, reads the address it prints and
-// dials it; the process is killed when t ends. Unset, it fails t naming
-// `cargo build -p kvtest --example instance`: there is no other instance.
+// dials it; the process is stopped with SIGTERM when t ends. Unset, it
+// fails t naming `cargo build -p kvtest --example instance`: there is no
+// other instance.
 func Start(t testing.TB) *Instance {
 	t.Helper()
 	bin := os.Getenv("ZG_KV_INSTANCE_BIN")
 	if bin == "" {
-		t.Fatalf("kvexample: ZG_KV_INSTANCE_BIN is unset: build the example with `%s` in 0g-storage-node and name it (target/debug/examples/instance); the SDK is tested against it alone", build)
+		t.Fatalf("kvexample: ZG_KV_INSTANCE_BIN is unset: build the example with `%s` in 0g-storage-node and name it (target/debug/examples/instance); no other instance stands in for it", build)
 	}
 	if !filepath.IsAbs(bin) {
 		bin = filepath.Join(moduleRoot(t), bin)
@@ -216,11 +221,23 @@ func (i *Instance) control(line string) error {
 	}
 }
 
-// stop kills the example and reaps it.
+// stop sends the example SIGTERM, so it can remove its temporary
+// directory, and reaps it; one still running after stopTimeout is killed.
 func (i *Instance) stop() {
 	_ = i.stdin.Close()
-	_ = i.cmd.Process.Kill()
-	_ = i.cmd.Wait()
+	_ = i.cmd.Process.Signal(syscall.SIGTERM)
+	done := make(chan struct{})
+	go func() {
+		_ = i.cmd.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(stopTimeout):
+		i.t.Logf("kvexample: the example did not exit within %v of SIGTERM; killing it", stopTimeout)
+		_ = i.cmd.Process.Kill()
+		<-done
+	}
 }
 
 // lines reads r a line at a time until it ends.

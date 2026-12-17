@@ -1,7 +1,9 @@
 # @0glabs/0g-storage-v2-ts-sdk
 
 The 0G Storage v2 client for Node.js: upload, download, file status, delete,
-listing, objects bigger than one file and balance. It speaks the same
+listing, sharing and publishing, objects bigger than one file and balance,
+and a client of a KV
+instance ([KV](#kv-a-client-of-a-kv-instance)). It speaks the same
 protocol as the Go client in `0g-storage-client`, and reaches the testnet by
 default, directly or through a relayer.
 
@@ -13,7 +15,7 @@ any language, uses the relayer's HTTP API instead: see
 ## Install
 
 ```sh
-npm install @0glabs/0g-storage-v2-ts-sdk@0.3.1
+npm install @0glabs/0g-storage-v2-ts-sdk@0.4.0
 ```
 
 ## Quick start
@@ -39,12 +41,13 @@ const { fileId, dataHash, dedup } = await client.upload("photo.jpg", {
   onProgress: (p) => console.log(`${p.chunksDone}/${p.chunks}`),
 });
 
-// Anyone can download by data hash, and check a file's status.
+// Download a file of your key's account by data hash, and check its status
+// (fileStatus answers your account's own files, and needs userKey).
 await client.download(dataHash, "photo-copy.jpg");
 console.log(await client.fileStatus(dataHash)); // { status: "AVAILABLE", size, chunks, fileIds, dataHash }
 
 // List your account's files, newest first, a page at a time.
-const { files, next } = await client.listFiles({ limit: 10 }); // [{ fileId, dataHash, size, availableAt }]
+const { files, next } = await client.listFiles({ limit: 10 }); // [{ fileId, dataHash, size, availableAt, public, object }]
 
 // Delete your file: it stops being billed and is erased from the nodes.
 console.log(await client.delete(dataHash)); // { fileId, deletedAt, deletedNow, erasing }
@@ -64,13 +67,14 @@ await client.close();
 - **A download to a path** goes to a temporary file beside it, renamed once
   every chunk is verified. A download to a `Writable` writes in order and
   leaves the stream open.
-- **Every chunk is checked** against its hash on arrival. A node serving other
-  bytes is passed over. Through a relayer, which checks each chunk itself,
-  the whole file is checked against its data hash once it has arrived: a
-  download to a `Writable` that fails may have written bytes first, so
-  discard what it wrote.
-- **`fileStatus({ fileId })`** looks a file up by id, which also shows an
-  upload still `PENDING`.
+- **Every download is checked.** The hot node serving it checks each chunk
+  against its hash, and the client checks the whole file against its data
+  hash as it arrives: a download to a `Writable` that fails may have written
+  bytes first, so discard what it wrote.
+- **`fileStatus({ fileId })`** looks one of your account's files up by id (it
+  needs `userKey`), which also shows an upload still `PENDING`, and when the
+  upload began and finished:
+  `submittedAt` and `availableAt` (absent while `PENDING`).
 - **`balance()`** is the standing of the `userKey`'s account, signed with
   the key: through the relayer, or else the layout's over the connection
   the key binds. It holds the account, principal and key the key resolves
@@ -96,7 +100,8 @@ await client.close();
   `limit` (1 to 1000, 100 by default), below `before`, the previous page's
   `next`, which is absent on the last page. It needs `userKey`, which signs
   the relayer's request or binds the layout connection. Pending uploads and
-  deleted files are left out.
+  deleted files are left out. Each file says whether it is `public`, and
+  whether as an `object`, whose pieces it opens too.
 - **Cancellation:** `upload`, `download`, `uploadObject`, `downloadObject`,
   `listFiles` and `balance` take a `signal` (an `AbortSignal`),
   and `close()` ends whatever is still running.
@@ -199,8 +204,9 @@ uploaded, billed and deleted as any file is, directly or through a relayer.
 - **`downloadObject`** reads whole objects, as `download` reads whole files,
   to a path or a `Writable`. Until every piece is stored, it fails naming the
   first piece missing: run the upload again.
-- **`deleteObject`** deletes every piece, then the list. One that fails part
-  way leaves the list: run it again to finish.
+- **`deleteObject`** reads the list as `download` reads a file, through the
+  relayer, then deletes every piece, then the list. One that fails part way
+  leaves the list: run it again to finish.
 - **`pieceSize`**, an option of `uploadObject`, cuts smaller pieces, the
   chunk size times a power of two: for tests.
 
@@ -220,32 +226,51 @@ const direct = await StorageClient.connect({ userKey: process.env.USER_KEY, rela
 A direct upload sends every chunk to each of its replicas, five times on the
 testnet, four chunks at once. Through a relayer it sends each byte once, over HTTPS, and the
 relayer writes the replicas: parts of 64 MiB, three at once, resumed where
-they stopped. `download` and `downloadObject` read through it as it streams
-the file, resuming where a stream was cut and checking the whole against its
-data hash; `delete`, `listFiles`, and an object's uploads and deletes go
-through it too. `fileStatus` stays direct.
+they stopped. `delete`, `listFiles`, and an object's uploads and deletes go
+through it too. `fileStatus` stays direct. Every download goes through it,
+read from hot nodes (below): with `relayer: ""` the client uploads, looks
+files up and deletes them, but downloads nothing.
 
-### Hot downloads
+### Downloads read hot nodes
 
-```ts
-await client.download(dataHash, "photo.jpg", { hot: true });
-await client.downloadObject(objectId, "disk.img", { hot: true });
-```
+`download`, `downloadObject` and `deleteObject`'s read of an object's list
+read from hot nodes, caches run by storage providers, through the relayer:
+billed per GiB served to the file's account, at the network's hot price,
+whoever reads. Each file, an object's pieces included, takes a ticket the
+relayer answers for the hot node to read it from, asked signed with your
+`userKey` or unsigned. A node that fails or stalls is left for the next,
+and the download carries on from the byte it reached, trying at most three.
+The whole file is checked against its data hash. A download reads:
 
-`hot: true` reads from hot nodes, caches run by storage providers, through
-the relayer: fast, and billed to your key's account per GiB served, at
-the network's hot price. It needs `userKey`,
-which signs a request for each file, an object's pieces included; the
-relayer answers a ticket for the hot node to read it from. A node that
-fails or stalls is left for the next, and the download carries on from the
-byte it reached, trying at most three. The whole file is checked against
-its data hash, as any download is.
+- with a `userKey`, your account's files, whichever of its keys uploaded
+  them;
+- a file shared with you, with its grant, the `grant` of a share link:
+  `download(dataHash, "photo.jpg", { grant })`, or
+  `downloadObject(objectId, "disk.img", { grant })` for a shared object;
+- a public file, with a key or without: `download(dataHash, "photo.jpg", {
+  owner })`, `owner` the account a public link names, which pays.
 
-A hot download is refused while your account's verdict stops it (no
-funds, a budget spent, …): an `InsufficientBalanceError`. With no hot node
-to serve it, it is a `RefusedError` with `reason` `NO_HOT_NODE`. Either way the message says
-so, and the download never falls back on its own: without `hot`, the
-relayer serves the same file free, at its capped rate.
+A client made without a `userKey` downloads anonymously: public files and
+grants only. Anything else is a `NoSuchFileError`, "not found, or not
+readable with this key or grant".
+`deleteObject` reads the list the same way, billed as a download, so it
+needs what a download needs: a key with `read` off is refused `limit_read`
+(a `RefusedError`), and nothing is deleted.
+
+A download is refused while your account's verdict stops it (no funds, a
+budget spent, …): an `InsufficientBalanceError`. A reader from outside the
+file's account is refused while the file's owner cannot pay: an
+`OwnerCannotPayError` (`OWNER_CANNOT_PAY`), which only the owner can lift.
+`HOT_BUSY`, too many outside readers of one owner being admitted, or the
+owner not admissible just now, is retried. A first ticket answered `NO_HOT_NODE`, as from a restarted layout,
+is asked again for up to 3 minutes, the hot wait; then it is a
+`RefusedError` with `reason` `NO_HOT_NODE`: try again later. A hot node's
+`429`, a reader already running 8 downloads on it, is waited out for its
+`Retry-After` on the same ticket, as long; so is a node that gives no
+answer and is named again, as the layout does for a reader from outside the
+file's account, without counting toward the three. A deployment that runs no hot
+storage serves no downloads, and says so. There is no other path to fall
+back on.
 
 The relayer never holds your key: every upload and delete is signed with it,
 under the chain id and StoragePayouts the client is configured with (never
@@ -254,22 +279,86 @@ whose `/v1/info` names another chain or StoragePayouts is refused with a
 `UsageError` naming both, before anything is signed. `http://` is accepted for a loopback
 relayer only.
 
+## Sharing and publishing
+
+Your account's files are private. Two ways let others read one, both billed
+to your account for every download, whoever reads:
+
+```ts
+// A share link: a read grant signed with your key, here, lasting an hour.
+const { grant, url, expiresAt } = await client.share(dataHash, { expiresInSecs: 3600 });
+// url: `${relayer}/v1/files/${dataHash}?grant=${grant}`; downloads take { grant }.
+await client.endLinks(dataHash); // { fileId, grantsCutoff }: every link signed so far ends
+
+// Public: anyone downloads it, with any key or none.
+const { url: publicUrl } = await client.setPublic(dataHash, true); // `${relayer}/v1/files/${dataHash}?owner=${accountId}`
+await client.setPublic(dataHash, false); // private again
+await client.upload("photo.jpg", { public: true }); // { fileId, dataHash, dedup, public: true, url }
+
+// Objects: their pieces too.
+await client.shareObject(objectId, { expiresInSecs: 3600 });
+await client.publishObject(objectId);
+```
+
+- **`share`** and **`shareObject`** sign a grant on this machine and answer
+  a `Link`, `{grant, url, expiresAt}`: whoever holds the grant or the link
+  downloads that one file, or object, until `expiresAt`. `expiresInSecs` is
+  whole seconds from 1 to 604800 (7 days, `MAX_GRANT_LIFE_SECS`), by
+  default `shareExpiresInSecs` of the connect options, else
+  `DEFAULT_SHARE_EXPIRES_IN_SECS`, a day; anything else is a `UsageError`,
+  nothing signed. A share needs a relayer, which its link names. A link is
+  a bearer: keep it as you would the file. `decodeGrant` reads a grant's
+  form into a `Grant` (`object`, `hash`, `signedAt`, `expiresAt`) without
+  checking its signature.
+- **Share an object only if you built it:** an app sharing what its users
+  uploaded uses `share`, never `shareObject`, since a crafted piece list's
+  last piece can name, and bill your account for, any one of its files.
+  The same holds for `publishObject`.
+- **`endLinks`** ends every link of the file signed so far, by any of the
+  account's keys, and answers `LinksEnded`, `{fileId, grantsCutoff}`;
+  later shares from this client open the file at once. Tickets already
+  handed out serve until they expire, within an hour. When this machine's
+  clock is behind the deployment's, a process warning says the clock is
+  behind by how much: links signed in that gap still open the file.
+- **`setPublic`** and **`publishObject`** answer `Published`, `{fileId,
+  public, object, accountId, url?}`; `url`, through a relayer while public,
+  names your account as the one that pays. `upload` and `uploadObject` with
+  `{ public: true }` publish once stored and add `public` and `url` to their
+  answer; a publish that fails throws, leaving the file stored and private,
+  and the same upload run again publishes it.
+- A link opened in a browser redirects to a hot node, and the bytes it gets
+  are unverified; `download` checks every byte.
+
+Publishing, sharing and ending links need the key's `read` and `publish`
+flags (`storage.publish`): turning `publish` off is the only thing that
+keeps a key from spending the account's money on outside readers. The
+account pays for them with no cap, in no member's budget; they show in its
+usage as one line whose member is the account's own id. Only the account
+budget, its funds or making the file private stop scripted downloads, and
+reaching the budget stops the account's own downloads and uploads too: set
+an account budget, publish what outsiders may hammer from an account of its
+own, and keep private what they should not download. The budget and free
+balance must cover the caps of 2 hours of outside tickets, twice the file's
+size each, or readers are refused `OWNER_CANNOT_PAY` early: a 1 GiB file
+opened by 1,000 viewers an hour holds about 4 TiB of caps.
+
 ## Options
 
 `StorageClient.connect` takes:
 
 | Option | Default | |
 |---|---|---|
-| `userKey` | none | Hex private key, or a path to a file holding it. Needed by `upload`, `delete`, `listFiles`, `balance()` and hot downloads. |
+| `userKey` | none | Hex private key, or a path to a file holding it. Needed by `upload`, `delete`, `listFiles`, `balance()`, `share` and the visibility calls; without it a download is anonymous, reading public files and grants alone. |
 | `layout` | the testnet's | The layout service: `host`, `host:port`, `https://host` or `https://host:port`. |
 | `serviceAddress` | the testnet's | The layout service's on-chain identity, which its certificate must be bound to. |
 | `chainId` | `16602` | The chain's id, which a relayed request is signed under. |
 | `storagePayouts` | the testnet's | The StoragePayouts contract, which a relayed request is signed under. |
-| `relayer` | the testnet's, while `layout` is unset | A relayer's URL: uploads, downloads, deletes and listings then go through it. Empty: the direct path. |
+| `relayer` | the testnet's, while `layout` is unset | A relayer's URL: every download reads hot nodes through it, and uploads, deletes and listings then go through it too. Empty: the direct path, which downloads nothing. |
 | `insecureTransport` | `false` | Plaintext, unverified connections, for local development only. |
 | `rpcTimeoutMs` | `5000` | The time a node call is given, before its payload's transfer time. |
 | `minTransferRate` | `65536` | The slowest link, in bytes per second, a node call is given time for. |
-| `unreachableCooldownMs` | `30000` | How long a node a read could not reach is asked last. |
+| `unreachableCooldownMs` | `30000` | How long a node a direct upload gave up on is skipped, once by each chunk whose chain holds it. `0` turns it off. |
+| `shareExpiresInSecs` | `DEFAULT_SHARE_EXPIRES_IN_SECS`, a day | How long a share lasts unless `share` is told: whole seconds, 1 to 604800. |
 | `console` | the testnet's, while `layout` is unset | The 0G account console, which `balance()` names as `topUp` for an account stopped for `no_funds`. |
 
 ## Errors
@@ -281,9 +370,10 @@ the call it came from, if any:
 |---|---|
 | `UsageError` | A bad argument or a missing option; nothing was sent. |
 | `InsufficientBalanceError` | A `RefusedError` for the account's verdict (`accountReason` `no_funds`, `account_budget`, `principal_budget`, `key_budget`, `sponsor_ending`, `sponsor_cap`, `pay_conflict` or `closed`) or its `runway`: a stop lifts by itself at `resetsAt`, or as [The account](#the-account)'s table says; `consoleUrl` is where an owner will manage it, not live yet. |
-| `RefusedError` | The layout, a node or a hot node refused, with its `reason` (`NO_HOT_NODE` when no hot node can serve a file, `ACCOUNT` for an account refusal, with its `accountReason`, `resetsAt` and `consoleUrl`, as for `email_required` or a `key_unknown` key) and `retry` flag. |
+| `OwnerCannotPayError` | A `RefusedError` with `reason` `OWNER_CANNOT_PAY`: the file's owner cannot pay for downloads now, so it serves no reader from outside its account. Only the owner can lift it. |
+| `RefusedError` | The layout, a node or a hot node refused, with its `reason` (`NO_HOT_NODE` when no hot node can serve a file, `READ_GRANT_INVALID` or `READ_GRANT_EXPIRED` for a grant that does not open it, `ACCOUNT` for an account refusal, with its `accountReason`, `resetsAt` and `consoleUrl`, as for `email_required` or a `key_unknown` key) and `retry` flag. |
 | `AccountServiceError` | From `registerKey`: the account service refused, or did not answer, with its `status`, `reason` and `outcomeUnknown`. |
-| `NoSuchFileError` | No such file, or none of yours to delete; an object piece not stored. |
+| `NoSuchFileError` | No such file, or none this key or grant reads: a download reads your account's files, a grant's and public ones, and a delete deletes only your own; an object piece not stored. |
 | `NotAnObjectError` | An `objectId` naming a file that is not a piece list. |
 | `NotAvailableError` | The upload was written but not yet verified on every replica; run it again to resume. A `hashMismatch` among its `failures` is final: a replica holds other bytes, so delete the file and upload it again. |
 | `ChunkUnavailableError` | No replica served a chunk; `causes` holds a `MissingChunkError` where data is lost. |
@@ -298,14 +388,112 @@ minute for the layout), as the Go client does. A relayer's refusals are
 thrown as the same classes, and a busy or restarting relayer is waited out
 the same way.
 
+## KV: a client of a KV instance
+
+A KV instance serves transactional key-value streams on 0G Storage. The TS
+SDK's `KvClient` is a Node client of an instance's API, as the Go KV SDK
+is: reads at any applied commit, serializable
+transactions, `runTxn`, bulk loads and the stream calls. Every call acts as
+the instance's operator: commits are billed to the account that owns each
+stream.
+
+An instance is open, on loopback beside the one app that uses it, or
+guarded: reachable from other hosts over TLS, admitting each call signed by
+a live storage key of the instance's own account. Give the client that key
+and the instance's operator address, which the instance logs at start and
+its `Status` answers as `operator`:
+
+```ts
+import { KvClient, streamId } from "@0glabs/0g-storage-v2-ts-sdk";
+
+// One client per process (a function platform's too), reused by every call.
+// dial checks its options and connects nothing: a TLS failure or a refused
+// key surfaces on the first call.
+const kv = await KvClient.dial({
+  address: "kv.example.com:7600",
+  userKey: "user.key",                // the caller's storage key, hex or a file holding it
+  instanceAddress: "0x<the instance's operator address>",
+  // ca: "ca.pem",                     // a private CA's roots, PEM text or a file; Node's default roots when absent
+});
+
+const stream = streamId("0x<the instance's operator address>", "counters");
+const info = await kv.createStream("counters"); // a stream the operator's account owns: manage
+await kv.grantWriter(stream, info.creatorPrincipal); // its creator is an admin, not yet a writer
+const commit = await kv.runTxn(async (t) => {
+  const v = await t.get(stream, "hits");
+  t.put(stream, "hits", String(v.found ? Number(new TextDecoder().decode(v.value)) + 1 : 1));
+});
+const { value } = await kv.get(stream, "hits", { at: commit });
+for await (const e of kv.scan(stream, { prefix: "h" })) console.log(e.key, e.size);
+kv.close();
+```
+
+`examples/kv.ts` is the same as a script, run against the built package
+(`npm run build` first) as its header says.
+
+- **Reads:** `get` and `getTo` (a value streamed to a function or a
+  `Writable`) read at the applied commit, at `at`, or `fresh` at the
+  layout's last; `scan` pages a stream's keys, all at one commit.
+- **Transactions:** `begin` starts one at a snapshot; its `get` and `scan`
+  read there and see its own `put`, `putStream` (a value read from a source
+  at commit) and `delete`; `commit` sends them in one call. `runTxn` runs a
+  function again on `CONFLICT`, at a snapshot holding the commit it
+  conflicted with, and on `SNAPSHOT_TOO_OLD` and `NEW_SEQUENCER`, fresh, up
+  to `maxAttempts` (8); a refusal, an unknown outcome and the function's own
+  error come back at once. `bulkLoad` writes pairs as blind batches.
+- **Streams:** a stream's creator is its admin, not a writer: a stream is
+  written once `grantWriter` names a writer. `createStream`, `getStream`, `grantAdmin`, `renounceAdmin`,
+  `revokeAdmin`, `grantWriter`, `revokeWriter`, `setWriterCap`,
+  `clearWriterCap`, `offerOwnership`, `withdrawOffer`, `acceptOwnership` and
+  `dropStream`, as the operator.
+
+`KvClient.dial` takes:
+
+| Option | Default | |
+|---|---|---|
+| `address` | required | The instance's API, `host:port`. |
+| `userKey` | none | The caller's storage key, hex or a file holding it; every call is then signed with it. None for an open instance. |
+| `instanceAddress` | none | The instance's operator address; required with `userKey`. Never taken from an answer. |
+| `chainId`, `storagePayouts` | the testnet's | The domain calls are signed under. |
+| `ca` | Node's default roots | The roots the instance's certificate is verified against: PEM text, or the path of a PEM file. One holding no certificate is refused by `dial`. No option skips the check, and `NODE_TLS_REJECT_UNAUTHORIZED=0` does not either. |
+| `insecureTransport` | `false` | Plaintext, to a loopback host alone (`localhost`, `127.0.0.0/8`, `[::1]`): an open instance, or a guarded one behind a proxy on the same host. `localhost` is dialled at `127.0.0.1`, then `[::1]`, never through a resolver. |
+
+A key's level comes from its account, as the console sets it: `read` and
+`write` need `storage.read` and `storage.kv` on, `manage` an admin's or
+owner's key, `own` an owner's. Guarding an instance admits every live key of
+its account at its level, so a key that must not use it has `storage.kv` or
+`storage.read` turned off, or belongs to another account. A key revoked, or a
+flag turned off, is refused within about 30 seconds while the layout's
+account feed works, and up to about 10 minutes when the feed is down or the
+layout cannot reach the account service.
+
+The KV errors are `StorageError`s:
+
+| Error | When |
+|---|---|
+| `KvAbortError` | The transaction did not commit: `outcome` `CONFLICT` (with the `commit`, `stream` and `key` hash it conflicted with), `SNAPSHOT_TOO_OLD`, `NEW_SEQUENCER` or `REFUSED` (with the layout's `refusal`). |
+| `KvUnknownOutcomeError` | The call ended after the record was uploaded: it may have committed. `resolve()` asks again with its `record`. Never re-run. |
+| `KvLevelError` | The key's `level` (`none` with a flag off) does not allow the call, which `needs` another. |
+| `KvInstanceMismatchError` | The call was signed for `instance`, but the instance is `answered`: fix `instanceAddress`. |
+| `KvDomainMismatchError` | The instance verifies under another domain (`answered`) than the client signs under (`domain`). |
+| `KvTxnDoneError` | A call on a transaction whose `commit` returned. |
+| `KvBulkLoadError` | A bulk load stopped; `committed` is the last batch's commit before it, `cause` what stopped it. |
+
+A call refused as signed too long ago corrects the client's clock from the
+instance's `date` and is signed and sent once more; a `commit` whose source
+was already read is not, and returns the refusal, nothing committed. Other
+refusals come back as `RefusedError` (a layout refusal, with its `reason`) or
+a `StorageError` with the call's `code`.
+
 ## From a browser: the relayer's HTTP API
 
 A web page (a drive app, say) uploads, downloads, lists and deletes files
 over the relayer's HTTP API, `https://galileo-storage-v2-relayer.0g.ai` on
 the testnet. It answers CORS for any origin and uses no cookies: uploads,
-deletes, listings, the standing and hot tickets are signed by the user, in
-the request's headers; downloads are open. The examples below are plain JavaScript for a browser, with
-[ethers](https://docs.ethers.org/v6/) for signing.
+deletes, listings, the standing, publishing and ending links are signed by
+the user, in the request's headers; a link, and a hot ticket for a public
+file or with a grant, are not. The examples below are plain JavaScript for a
+browser, with [ethers](https://docs.ethers.org/v6/) for signing.
 
 ### The account
 
@@ -346,8 +534,8 @@ status says what to do:
 
 | Status | `accountReason` | |
 |---|---|---|
-| `402` | `no_funds`, `runway`, `account_budget`, `principal_budget`, `key_budget`, `sponsor_ending`, `sponsor_cap`, `pay_conflict`, `closed` | The account's verdict stops new usage, or it does not cover the runway of what it would hold. `no_funds`, `runway`: the account is funded (on the testnet, through 0G). `account_budget`, `principal_budget`: an owner or billing manager raises it; `key_budget`: the key's own principal, an owner or admin raises it; or wait for `resetsAt`. `sponsor_cap`: wait for `resetsAt`, or the sponsor raises its cap. `sponsor_ending`: funding lifts nothing while the sponsorship hands back; the account's owner or billing manager leaves it at the account service (`POST /v1/sponsorships/{id}/leave`, with the sponsorship's id: the received one, the account as its `beneficiary_id`, that `GET /v1/accounts/{account id}/sponsorships` lists), and the account's own balance then serves. `pay_conflict`: ask 0G. `closed`: use another account. |
-| `403` | `email_required`, `key_not_storage`, `account_inactive`, `limit_<name>` | `email_required`: an owner or billing manager binds an email login, from their own session: `POST /v1/me/logins/email/start` with `{"address"}` mails a code, then `POST /v1/me/logins` with `{"kind": "email", "address", "code"}`. A user `registerKey({ walletKey })` made gets that session by a wallet sign-in, since an email sign-in with a new address is a new user: `POST /v1/auth/wallet/nonce`, then `POST /v1/auth/wallet/verify` with `{"message", "signature"}`, the EIP-4361 message naming `console`'s host, as `registerKey` signs it. `key_not_storage`: register a storage key. `account_inactive`: the account or principal is not active; an owner or admin acts, or use another account. `limit_<name>`: the flag `<name>` (`upload`, `delete`, `hot` or `kv`) is off for the account, the principal or the key; an owner or admin turns it on at the account service. |
+| `402` | `no_funds`, `runway`, `account_budget`, `principal_budget`, `key_budget`, `sponsor_ending`, `sponsor_cap`, `pay_conflict`, `closed` | The account's verdict stops new usage and deletes, or it does not cover the runway of what it would hold. `no_funds`, `runway`: the account is funded (on the testnet, through 0G). `account_budget`, `principal_budget`: an owner or billing manager raises it; `key_budget`: the key's own principal, an owner or admin raises it; or wait for `resetsAt`. `sponsor_cap`: wait for `resetsAt`, or the sponsor raises its cap. `sponsor_ending`: funding lifts nothing while the sponsorship hands back; the account's owner or billing manager leaves it at the account service (`POST /v1/sponsorships/{id}/leave`, with the sponsorship's id: the received one, the account as its `beneficiary_id`, that `GET /v1/accounts/{account id}/sponsorships` lists), and the account's own balance then serves. `pay_conflict`: ask 0G. `closed`: use another account. |
+| `403` | `email_required`, `key_not_storage`, `account_inactive`, `limit_<name>` | `email_required`: an owner or billing manager binds an email login, from their own session: `POST /v1/me/logins/email/start` with `{"address"}` mails a code, then `POST /v1/me/logins` with `{"kind": "email", "address", "code"}`. A user `registerKey({ walletKey })` made gets that session by a wallet sign-in, since an email sign-in with a new address is a new user: `POST /v1/auth/wallet/nonce`, then `POST /v1/auth/wallet/verify` with `{"message", "signature"}`, the EIP-4361 message naming `console`'s host, as `registerKey` signs it. `key_not_storage`: register a storage key. `account_inactive`: the account or principal is not active; an owner or admin acts, or use another account. `limit_<name>`: the flag `<name>` (`upload`, `delete`, `hot`, `kv`, `read` or `publish`) is off for the account, the principal or the key; an owner or admin turns it on at the account service. |
 | `401` | `key_unknown`, `key_revoked` | The account service does not know the key, or it is revoked or expired: register another. |
 | `429` | `limit_hot_tickets_per_minute` | The hot tickets' rate: try again shortly. |
 | `503` | `account_unavailable`, `lookup_rate`, `no_price`, `contention`, `erasing` | Clears by itself: try again shortly. |
@@ -372,6 +560,10 @@ const TYPES = {
   HotDownload: [{ name: "dataHash", type: "bytes32" }, { name: "signedAt", type: "uint64" }],
   Standing: [{ name: "signedAt", type: "uint64" }],
   List: [{ name: "signedAt", type: "uint64" }],
+  Publish: [{ name: "dataHash", type: "bytes32" }, { name: "signedAt", type: "uint64" }],
+  PublishObject: [{ name: "dataHash", type: "bytes32" }, { name: "signedAt", type: "uint64" }],
+  Unpublish: [{ name: "dataHash", type: "bytes32" }, { name: "signedAt", type: "uint64" }],
+  EndReadGrants: [{ name: "dataHash", type: "bytes32" }, { name: "signedAt", type: "uint64" }],
 };
 
 // signed signs a statement with an ethers Signer and answers the headers
@@ -512,95 +704,110 @@ once. File ids and positions are decimal strings. To go faster, send up to
 
 ### Download
 
-Anyone reads a file by its data hash, at a plain URL that `<img>`,
-`<video>` and links can use too:
+The relayer serves no file's bytes: a page reads a file from a hot node,
+on a ticket. Two ways:
+
+- **A link** in an element's `src`, a link's `href` or a `fetch`: nothing to
+  sign, and the element replays and seeks by itself ([Links](#links)).
+- **A ticket** the page asks for itself ([Hot downloads](#hot-downloads)),
+  signed with a key of the account that holds the file, or unsigned with a
+  grant or for a public file.
+
+An object uploaded by `uploadObject` is read piece by piece on tickets, its
+list first; a piece of a shared or published object sends the list's bytes
+with its ask.
+
+### Links
+
+A share link carries a grant that `share` signs in Node.js (your backend,
+say); a public file's link names the account that published it, as
+`setPublic` answers it:
 
 ```js
-const url = `${RELAYER}/v1/files/${dataHash}`;
-const blob = await (await fetch(url)).blob();
+// linkOf is the relayer's link to a file: with a grant, a share link; with
+// an owner, a public file's link, naming the account that pays.
+function linkOf(dataHash, { grant, owner }) {
+  return `${RELAYER}/v1/files/${dataHash}?` + (grant ? `grant=${grant}` : `owner=${owner}`);
+}
+
+const video = document.querySelector("video");
+video.src = linkOf(dataHash, { grant });
 ```
 
-- The relayer checks every chunk against the file's chunk hashes before it
-  sends it. A page that wants its own proof hashes the bytes with
-  `hashFile` and compares.
-- It serves one byte range (`Range: bytes=N-`) and sends
-  `ETag: "<dataHash>"`: resume a cut download with `Range` and
-  `If-Match`.
-- `GET /v1/files/{dataHash}/info` answers
-  `{fileSize, chunkSize, chunks, fileIds}`; 404 until the file is
-  available.
-- `GET /v1/objects/{objectId}` reads an object uploaded by `uploadObject`.
-- Free downloads are capped per client address: 2 at once, 5 MiB a
-  second, and 20 GiB a day, past which they are refused `429` until
-  00:00 UTC. A hot download ([below](#hot-downloads-1)) is paid for: its
-  ticket allows twice its file's bytes, and a ticket spent once it brought
-  bytes is asked for again from the same node; a hot node serves one
-  account at most 8 streams at once.
+- `GET /v1/files/{dataHash}?grant=…`, or for a public file
+  `${RELAYER}/v1/files/${dataHash}?owner=${accountId}`, answers `307` to a
+  fresh hot ticket's URL, with `Cache-Control: no-store`. The hash is
+  lower-case hex without `0x`.
+- It is anonymous: signature headers are ignored, and an `owner` that is not
+  an account id is `400`. `HEAD` is `405`.
+- 20 requests a second per client address, a burst of 40. Asked again from
+  the same address within 5 minutes, it answers the same ticket, so a
+  reload or a seek takes no new one.
+- The bytes come from a hot provider's host, unverified: hash them with
+  `hashFile` when it matters, or download with the SDK, which checks every
+  byte.
+- A share link is a bearer until it expires or `endLinks` ends it, and each
+  use bills the account that shared it: keep it to the people it is for.
+- Refusals are the API's JSON: `401 READ_GRANT_INVALID` or
+  `READ_GRANT_EXPIRED` for a grant that does not open the file, `402
+  OWNER_CANNOT_PAY` when the file's owner cannot pay, `404` for a file the
+  link does not open, `429` past the rate, and `503 NO_HOT_NODE` or
+  `HOT_BUSY`: try again later.
 
 ### Hot downloads
 
 A hot download is read from a hot node, fast, and billed per GiB to the
-signer's account. The page asks the relayer for a ticket, signed as a
-`HotDownload`, and drops the ticket's URL into an element or `fetch`; the
-node serves `Range` and `If-Match` as the relayer does, with the same
-`ETag`.
+file's account. The page asks the relayer for a ticket, `POST
+/v1/hot/{dataHash}` with `{avoid, grant?, objectList?, owner?}`: signed as a
+`HotDownload` with a key, or with neither signature header, anonymous, for
+a public file or with a grant. A request with either header is signed and
+must verify. It reads the ticket's URL with `fetch`.
 
 ```js
 // hotTicket asks for a ticket to read a file from a hot node, avoiding the
-// providers whose nodes failed. It answers {url, ticket, providerId,
-// fileSize, maxBytes, chunkSize, expiresAt}, expiresAt in unix seconds and
-// maxBytes the bytes the ticket allows read, over every stream on it.
-async function hotTicket(signer, dataHash, avoid = []) {
-  const auth = await signed(signer, "HotDownload", { dataHash: "0x" + dataHash });
-  return call("POST", `/v1/hot/${dataHash}`, { headers: { ...auth, "Content-Type": "application/json" }, body: JSON.stringify({ avoid }) });
+// providers whose nodes failed: signed by signer, or anonymous with signer
+// null. It answers {url, ticket, providerId, fileSize, maxBytes, chunkSize,
+// expiresAt}, expiresAt in unix seconds and maxBytes the bytes the ticket
+// allows read, over every download on it.
+async function hotTicket(signer, dataHash, { avoid = [], grant, owner, objectList } = {}) {
+  const auth = signer ? await signed(signer, "HotDownload", { dataHash: "0x" + dataHash }) : {};
+  return call("POST", `/v1/hot/${dataHash}`, { headers: { ...auth, "Content-Type": "application/json" }, body: JSON.stringify({ avoid, grant, owner, objectList }) });
 }
 
-const video = document.querySelector("video");
-let ticket = await hotTicket(signer, dataHash);
-video.src = ticket.url;
-
-// An element cannot ask for a new ticket itself. The element fails when
-// playback outlives the ticket (an hour), spends its maxBytes (twice the
-// file: a replayed or looping video does), or its node dies. Ask for a new
-// ticket and set src again at the same position: for the same node once
-// this ticket brought bytes or expired, as a spent or expired ticket is no
-// node's failure; otherwise avoiding the node that failed. Stop once three
-// tickets have been used since playback last moved on (the one it moved on
-// with included), so an error that recurs at the same frame does not buy
-// tickets forever.
-let brought = false; // whether this ticket's node sent any of the file
-let from = 0; // the position this ticket's playback started at
-let tries = 1; // tickets since playback last moved on, this one included
-video.addEventListener("loadeddata", () => { brought = true; });
-video.addEventListener("timeupdate", () => { if (video.currentTime > from) tries = 1; });
-video.addEventListener("error", async () => {
-  if (++tries > 3) return; // three tickets since playback moved on: offer the free URL
-  const at = video.currentTime;
-  const renew = brought || Date.now() / 1000 >= ticket.expiresAt;
-  ticket = await hotTicket(signer, dataHash, renew ? [] : [ticket.providerId]);
-  brought = false;
-  from = at;
-  video.src = ticket.url;
-  video.currentTime = at;
-  await video.play();
-});
+const ticket = await hotTicket(null, dataHash, { grant });
+const res = await fetch(ticket.url, { headers: { Range: "bytes=0-" } });
 ```
 
-- **`<img src>` and links** take a ticket's URL the same way.
+- The node serves one byte range (`Range: bytes=N-`) and sends
+  `ETag: "<dataHash>"`: resume a cut download with `Range` and
+  `If-Match`. A page that wants its own proof hashes the bytes with
+  `hashFile` and compares.
+- A ticket allows twice its file's bytes, and a ticket spent once it
+  brought bytes is asked for again from the same node. A hot node serves
+  one reader at most 8 downloads at once: a key's reader is its account,
+  an anonymous one its client address.
+- `objectList` is a piece list's bytes in standard base64, for a piece of
+  a shared or published object; the body is at most 430,844 bytes. `avoid`
+  counts only for your account's own files.
+- The relayer answers `404` for a file this key, grant or owner does not
+  open, `401 READ_GRANT_INVALID` or `READ_GRANT_EXPIRED` for a grant that
+  does not open it, before the layout is asked, and `402 OWNER_CANNOT_PAY`
+  when the file's owner cannot pay.
 - **A ticket is a bearer token:** anyone with its URL reads the file, billed
-  to the signer's account, until it expires. Keep it to the page.
+  to the file's account, until it expires. Keep it to the page.
 - **`ACCOUNT`** refuses the ticket: the account's verdict stops new usage
   (`402`), or another of its reasons ([The account](#the-account)). Act as
-  that table says, or read the free URL instead.
-- **`503 NO_HOT_NODE`** means no hot node can serve the file now: read the
-  free URL, or try later.
+  that table says.
+- **`503 NO_HOT_NODE`** means no hot node can serve the file now, `503
+  HOT_BUSY` too many outside readers of its owner being admitted or the
+  owner not admissible just now, `503 AT_CAPACITY` the relayer's tickets
+  in flight: try again after `Retry-After`.
 - **A node refusing a ticket** answers `401 TICKET_INVALID` or
-  `TICKET_EXPIRED`, a ticket whose bytes are spent `416 TICKET_EXHAUSTED`,
-  a node at capacity `503 AT_CAPACITY`, and a node already serving the
-  account 8 streams `429 RATE_LIMITED`: ask for a new ticket. The SDK does
-  so itself, on up to 3 nodes, so more than 8 concurrent hot reads per node
-  fail once every node is full; a ticket expired or spent once it brought
-  bytes it renews for the same node.
+  `TICKET_EXPIRED`, a ticket whose bytes are spent `416 TICKET_EXHAUSTED`
+  and a node at capacity `503 AT_CAPACITY`: ask for a new ticket. A node
+  already serving the reader 8 downloads answers `429 RATE_LIMITED`: wait
+  its `Retry-After` and try the same ticket again. The SDK does both
+  itself, waiting up to 3 minutes before it moves to another node.
 
 ### List and delete
 
@@ -608,17 +815,38 @@ video.addEventListener("error", async () => {
 // The signer's account's files, newest first: at most limit (1 to 1000),
 // below before, the previous page's next, which is absent on the last page.
 const { files, next } = await call("GET", "/v1/files?limit=100", { headers: await signed(signer, "List", {}) });
-// files: [{ fileId, dataHash, fileSize, availableAt }], availableAt in unix seconds
+// files: [{ fileId, dataHash, fileSize, availableAt, public, object }], availableAt in unix seconds
 
 // Delete a file of the signer's account: it stops being billed and is erased.
 const deleted = await call("DELETE", `/v1/files/${dataHash}`, { headers: await signed(signer, "Delete", { dataHash: "0x" + dataHash }) });
 // { fileId, deletedAt, deletedNow, erasing }
+
+// Publish a file of the signer's account: anyone downloads it by its link.
+const vis = await call("PUT", `/v1/files/${dataHash}/public`, { headers: await signed(signer, "Publish", { dataHash: "0x" + dataHash }) });
+// { fileId, public, object, accountId }: its link is `${RELAYER}/v1/files/${dataHash}?owner=${vis.accountId}`
+
+// Make it private again, and end every share link signed for it so far.
+await call("DELETE", `/v1/files/${dataHash}/public`, { headers: await signed(signer, "Unpublish", { dataHash: "0x" + dataHash }) });
+const ended = await call("DELETE", `/v1/files/${dataHash}/grants`, { headers: await signed(signer, "EndReadGrants", { dataHash: "0x" + dataHash }) });
+// { fileId, grantsCutoff }: grants signed at or before grantsCutoff, unix seconds, open nothing more
 ```
+
+- An object is published with `PUT` to `/v1/files/${dataHash}/public?object=true`,
+  signed as a `PublishObject`, its list's data hash as `dataHash`: its pieces
+  open too. Publish only objects you built.
+- A change signed at or before the file's last change answers `401
+  AUTHORIZATION_MISMATCH` with `changedAt`: once the clock is past it, sign
+  again. Sign a file's next statement in a later second than its last.
+- Share links are signed by `share` in Node.js; a page only uses them
+  ([Links](#links)).
 
 ### Things to know
 
-- **Files are public:** anyone with a data hash reads the file. Encrypt
-  in the page what must stay private.
+- **Files are private to their account:** a key reads only its own
+  account's files, unless another account publishes or shares one, and the
+  storage nodes serve a read only on a ticket the layout mints. Storage providers and hot node operators hold the bytes in
+  plaintext, and a hot provider sees every file that is downloaded: encrypt
+  before uploading what they must not see.
 - **Files have no names:** the network stores bytes by data hash. Keep
   names and folders in your app, for example in a manifest file the app
   uploads and finds again as the newest file of the account it lists.
@@ -627,9 +855,12 @@ const deleted = await call("DELETE", `/v1/files/${dataHash}`, { headers: await s
   and `moved` on a part that ended early and `missing` on `INCOMPLETE`.
   `retry: true` means the same request may pass later. Behind the load
   balancer, a 502, 503 or 504 that is not JSON may pass later too.
-- **Limits per client address:** 50 requests a second, 5 begins a second,
-  2 hot tickets a second, and the free downloads' caps above; 8 parts at
-  once, 10 upload begins and 10 hot tickets a second per signing key.
+- **Limits per client address** (an IPv6 address counting by its /64): 150
+  requests, 5 begins and 10 unsigned hot ticket requests a second, and 20
+  link requests a second (a burst of 40); 8 parts at once, 10 upload begins
+  and 100 hot tickets a second per signing key, which a signed ticket
+  request takes alone. A relayer instance holds at most 256 ticket requests
+  in flight: past them `503 AT_CAPACITY`, retried.
 
 ## Development
 

@@ -13,8 +13,14 @@ import "layout/v1/layout.proto";
 // writes, and Commit carries them all in one client-streamed call. No
 // transaction lives on the instance, so none can leak.
 //
-// The instance listens on loopback by default and acts as its operator for
-// whoever reaches it, as a local daemon does: the API is unauthenticated.
+// An open instance (tls = "none", the default) listens on loopback alone and
+// acts as its operator for whoever reaches it, as a local daemon does. A
+// guarded one (tls = "files" or "proxy") admits only calls signed by a live
+// storage key of its own account, each call bounded by the key's level
+// (kv-remote-access-design.md): the signature and the statement it signs
+// travel in the x-0g-signature, x-0g-signed-at, x-0g-body-sha256 and
+// x-0g-instance metadata entries. Every caller still acts as the operator at
+// the layout.
 service Instance {
   // Status is the instance's applied commit number and whether its replay
   // halted (a log entry of a format version it does not know, or a store
@@ -164,12 +170,18 @@ message ReadSet {
 
 // CommitHeader opens a Commit: the snapshot read at and the reads. record,
 // when set, is an earlier attempt's record to resolve, and declaration the
-// hash its uploaded event carried.
+// hash its uploaded event carried. salt is 16 random bytes a client draws for
+// each Commit attempt. A guarded instance refuses a header whose salt is not
+// exactly 16 bytes INVALID_ARGUMENT, before the Commit takes a slot; an open
+// instance ignores it. A signed call binds the header's SHA-256, and the salt
+// keeps a logged statement from being matched by a header rebuilt from guesses
+// (kv-remote-access-design.md §4.2).
 message CommitHeader {
   uint64 snapshot = 1;
   repeated ReadSet reads = 2;
   uint64 record = 3;
   bytes declaration = 4;
+  bytes salt = 5;
 }
 
 // CommitWrite is one write: a delete, or a put of size bytes that the

@@ -3,9 +3,43 @@
 # the unit their key names: _ms milliseconds, _secs seconds.
 
 [kv]
-# The instance API: unauthenticated, so loopback. Whoever reaches it commits
-# as the operator; widen it only on purpose (ZG_KV_LISTEN).
+# The instance API. With tls = "none" it is open, on loopback alone: whoever
+# reaches it commits as the operator. Beyond loopback it needs a guarded
+# instance, tls = "files" (README: reaching the API).
 listen = "127.0.0.1:7600"
+# none (open, loopback), files (TLS from the files below) or proxy
+# (plaintext on loopback behind a TLS-ending proxy on this host). files and
+# proxy guard the instance: every call is signed by a live storage key of
+# this instance's account, at that key's level.
+# tls = "none"
+# tls_cert_file = "/etc/0g/kv-tls/cert.pem"
+# tls_key_file = "/etc/0g/kv-tls/key.pem"
+# tls_handshake_timeout_ms = 10000
+# The header whose last value the proxy sets to the client's IP (proxy mode).
+# client_ip_header = "x-forwarded-for"
+# signature_window_secs = 300
+# caller_cache_secs = 30
+# caller_known_secs = 86400
+# Asks about keys the instance does not know, a minute, per peer and in all;
+# keep caller_ask_rate below the layout's kv_lookup_rate_per_key.
+# caller_ask_rate_per_ip = 30
+# caller_ask_rate = 120
+# max_inflight_lookups = 32
+# first_message_timeout_secs = 30
+# The bytes of calls' first messages a guarded instance holds at once before
+# their handlers take them; a call past it is refused RESOURCE_EXHAUSTED.
+# At least 4194304 (4 MiB), Commit's largest header.
+# max_inflight_first_message_bytes = 67108864
+# max_connections = 512
+# files mode: one peer's share of max_connections (an IP, an IPv6 /64 as
+# one), and how long a connection may go from its handshake to its first
+# request before it is closed. Behind a proxy or load balancer on another
+# host, every connection comes from that host, one peer: set this to
+# max_connections there.
+# max_connections_per_peer = 64
+# first_request_timeout_secs = 10
+# max_calls_per_connection = 512
+# get_idle_timeout_secs = 60
 # Prometheus; "" turns it off.
 metrics_listen = "127.0.0.1:9103"
 # The store lives in <data_dir>/store, values in flight in <data_dir>/spool.
@@ -36,6 +70,9 @@ commit_idle_timeout_secs = 60
 retry_backoff_ms = 500
 replay_prefetch = 8
 replay_prefetch_bytes = 67108864
+# The records whose read tickets are held in memory, the least recently
+# used dropped first; at least 1.
+read_ticket_records = 65536
 
 # The store's memory is about its block cache plus two memtables.
 store_block_cache_bytes = 33554432

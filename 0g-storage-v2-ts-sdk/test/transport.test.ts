@@ -50,16 +50,29 @@ function transport(identity: typeof user | undefined = user) {
 describe("GrpcNodeTransport, secure", () => {
   it("reads from a node bound to the provider and operator the layout names, presenting the user's certificate", async () => {
     const s = await node(7n);
-    const got = await transport().read({ providerId: 7n, endpoint: s.endpoint, operatorAddress: operator }, { epoch: 1n, position: 3n }, soon());
+    const got = await transport().read({ providerId: 7n, endpoint: s.endpoint, operatorAddress: operator }, { epoch: 1n, position: 3n, ticket: new Uint8Array() }, soon());
     expect(got.state).toBe(EntryState.DATA);
     expect(new TextDecoder().decode(got.payload)).toBe("pos 3");
     expect(readBinding(USER_CERT_CONTEXT, s.clientCerts[0]!)).toEqual({ providerId: 0n, signer: addressOf(userKey) });
   });
 
+  it("sends the read's ticket on the wire", async () => {
+    const tickets: Uint8Array[] = [];
+    const s = await serveNode({
+      read: (req) => {
+        tickets.push(req.ticket);
+        return create(ReadResponseSchema, { state: EntryState.EMPTY });
+      },
+    }, mintIdentity(NODE_CERT_CONTEXT, 7n, operatorKey));
+    servers.push(s);
+    await transport().read({ providerId: 7n, endpoint: s.endpoint, operatorAddress: operator }, { epoch: 1n, position: 3n, ticket: new Uint8Array([1, 2, 3]) }, soon());
+    expect(tickets).toEqual([new Uint8Array([1, 2, 3])]);
+  });
+
   it("sends nothing to a node bound to another identity, failing as a down node does", async () => {
     const reads = { n: 0 };
     const s = await node(8n, reads);
-    const err = await transport().read({ providerId: 7n, endpoint: s.endpoint, operatorAddress: operator }, { epoch: 1n, position: 3n }, soon()).catch((e) => e);
+    const err = await transport().read({ providerId: 7n, endpoint: s.endpoint, operatorAddress: operator }, { epoch: 1n, position: 3n, ticket: new Uint8Array() }, soon()).catch((e) => e);
     expect(err).toBeInstanceOf(ConnectError);
     expect((err as ConnectError).code).toBe(Code.Unavailable);
     expect((err as ConnectError).rawMessage).toContain("want (provider 7");
@@ -69,7 +82,7 @@ describe("GrpcNodeTransport, secure", () => {
   it("fails a call to a server that speaks no TLS as a down node", async () => {
     const s = await serveNode({ read: () => create(ReadResponseSchema, { state: EntryState.DATA }) });
     servers.push(s);
-    const err = await transport().read({ providerId: 7n, endpoint: s.endpoint, operatorAddress: operator }, { epoch: 1n, position: 0n }, soon()).catch((e) => e);
+    const err = await transport().read({ providerId: 7n, endpoint: s.endpoint, operatorAddress: operator }, { epoch: 1n, position: 0n, ticket: new Uint8Array() }, soon()).catch((e) => e);
     expect((err as ConnectError).code).toBe(Code.Unavailable);
   });
 
@@ -85,10 +98,10 @@ describe("GrpcNodeTransport, secure", () => {
     const endpoint = `127.0.0.1:${(silent.address() as AddressInfo).port}`;
     const tr = new GrpcNodeTransport({ insecure: false, identity: user }, { ...t, rpcTimeoutMs: 300 });
     const start = Date.now();
-    const err = await tr.read({ providerId: 7n, endpoint, operatorAddress: operator }, { epoch: 1n, position: 0n }, Date.now() + 5_000).catch((e) => e);
+    const err = await tr.read({ providerId: 7n, endpoint, operatorAddress: operator }, { epoch: 1n, position: 0n, ticket: new Uint8Array() }, Date.now() + 5_000).catch((e) => e);
     expect((err as ConnectError).code).toBe(Code.Unavailable);
     expect(Date.now() - start).toBeLessThan(2_000);
-    const pending = tr.read({ providerId: 7n, endpoint, operatorAddress: operator }, { epoch: 1n, position: 1n }, Date.now() + 5_000).catch((e) => e);
+    const pending = tr.read({ providerId: 7n, endpoint, operatorAddress: operator }, { epoch: 1n, position: 1n, ticket: new Uint8Array() }, Date.now() + 5_000).catch((e) => e);
     await new Promise((r) => setTimeout(r, 50));
     await tr.close();
     expect(((await pending) as ConnectError).code).toBe(Code.Unavailable);
@@ -100,7 +113,7 @@ describe("GrpcNodeTransport, secure", () => {
 
   it("refuses a node without an operator address before dialing it", async () => {
     const s = await node(7n);
-    await expect(transport().read({ providerId: 7n, endpoint: s.endpoint, operatorAddress: "" }, { epoch: 1n, position: 0n }, soon())).rejects.toThrow(StorageError);
+    await expect(transport().read({ providerId: 7n, endpoint: s.endpoint, operatorAddress: "" }, { epoch: 1n, position: 0n, ticket: new Uint8Array() }, soon())).rejects.toThrow(StorageError);
     expect(s.connections()).toBe(0);
   });
 
@@ -108,7 +121,7 @@ describe("GrpcNodeTransport, secure", () => {
     const s = await node(7n);
     const tr = new GrpcNodeTransport({ insecure: false, identity: undefined }, t);
     transports.push(tr);
-    await tr.read({ providerId: 7n, endpoint: s.endpoint, operatorAddress: operator }, { epoch: 1n, position: 0n }, soon());
+    await tr.read({ providerId: 7n, endpoint: s.endpoint, operatorAddress: operator }, { epoch: 1n, position: 0n, ticket: new Uint8Array() }, soon());
     expect(s.clientCerts[0]).toHaveLength(0);
   });
 
@@ -116,17 +129,17 @@ describe("GrpcNodeTransport, secure", () => {
     const s = await node(7n);
     const tr = transport();
     const ref = { providerId: 7n, endpoint: s.endpoint, operatorAddress: operator };
-    await tr.read(ref, { epoch: 1n, position: 0n }, soon());
-    await tr.read(ref, { epoch: 1n, position: 1n }, soon());
+    await tr.read(ref, { epoch: 1n, position: 0n, ticket: new Uint8Array() }, soon());
+    await tr.read(ref, { epoch: 1n, position: 1n, ticket: new Uint8Array() }, soon());
     expect(s.connections()).toBe(1);
     tr.prune(2n, [ref]);
-    await tr.read(ref, { epoch: 2n, position: 2n }, soon());
+    await tr.read(ref, { epoch: 2n, position: 2n, ticket: new Uint8Array() }, soon());
     expect(s.connections()).toBe(1);
     tr.prune(3n, []);
-    await tr.read(ref, { epoch: 3n, position: 3n }, soon());
+    await tr.read(ref, { epoch: 3n, position: 3n, ticket: new Uint8Array() }, soon());
     expect(s.connections()).toBe(2);
     tr.prune(1n, []); // an older layout's prune closes nothing
-    await tr.read(ref, { epoch: 3n, position: 4n }, soon());
+    await tr.read(ref, { epoch: 3n, position: 4n, ticket: new Uint8Array() }, soon());
     expect(s.connections()).toBe(2);
   });
 
@@ -134,13 +147,13 @@ describe("GrpcNodeTransport, secure", () => {
     const s = await node(7n);
     const tr = transport();
     await tr.close();
-    await expect(tr.read({ providerId: 7n, endpoint: s.endpoint, operatorAddress: operator }, { epoch: 1n, position: 0n }, soon())).rejects.toThrow("closed");
+    await expect(tr.read({ providerId: 7n, endpoint: s.endpoint, operatorAddress: operator }, { epoch: 1n, position: 0n, ticket: new Uint8Array() }, soon())).rejects.toThrow("closed");
   });
 
   it("gives up on a node that does not answer by the deadline", async () => {
     const s = await serveNode({ read: () => new Promise(() => {}) }, mintIdentity(NODE_CERT_CONTEXT, 7n, operatorKey));
     servers.push(s);
-    const err = await transport().read({ providerId: 7n, endpoint: s.endpoint, operatorAddress: operator }, { epoch: 1n, position: 0n }, Date.now() + 300).catch((e) => e);
+    const err = await transport().read({ providerId: 7n, endpoint: s.endpoint, operatorAddress: operator }, { epoch: 1n, position: 0n, ticket: new Uint8Array() }, Date.now() + 300).catch((e) => e);
     expect((err as ConnectError).code).toBe(Code.DeadlineExceeded);
   });
 });
@@ -151,7 +164,7 @@ describe("GrpcNodeTransport, insecure", () => {
     servers.push(s);
     const tr = new GrpcNodeTransport({ insecure: true }, t);
     transports.push(tr);
-    expect((await tr.read({ providerId: 1n, endpoint: s.endpoint, operatorAddress: "" }, { epoch: 1n, position: 0n }, soon())).state).toBe(EntryState.HOLE);
+    expect((await tr.read({ providerId: 1n, endpoint: s.endpoint, operatorAddress: "" }, { epoch: 1n, position: 0n, ticket: new Uint8Array() }, soon())).state).toBe(EntryState.HOLE);
   });
 });
 

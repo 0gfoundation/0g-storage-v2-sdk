@@ -3,6 +3,7 @@ import { open, readFile, rm } from "node:fs/promises";
 import { secp256k1 } from "@noble/curves/secp256k1.js";
 import { Wallet } from "ethers";
 import { fetch } from "undici";
+import { loopbackHost } from "./address.js";
 import { addressOf, parseUserKey } from "./auth/binding.js";
 import { TESTNET } from "./client.js";
 import { StorageError, UsageError } from "./errors.js";
@@ -133,7 +134,7 @@ function check(signIn: SignIn, opts: RegisterOptions): Config {
 function checkService(s: string): void {
   let u: URL;
   try { u = new URL(s); } catch { throw new UsageError(`accountService ${JSON.stringify(s)} is not scheme://host[:port]`); }
-  const loopback = u.hostname === "localhost" || u.hostname === "[::1]" || /^127\.\d+\.\d+\.\d+$/.test(u.hostname);
+  const loopback = loopbackHost(u.hostname);
   if (u.protocol !== "https:" && !(u.protocol === "http:" && loopback)) throw new UsageError("accountService must be https://, or http:// for a loopback host");
   if (u.username || u.password || u.pathname !== "/" || u.search || u.hash) throw new UsageError("accountService takes no path, query or fragment");
 }

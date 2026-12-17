@@ -65,20 +65,40 @@ const (
 	RefusalReason_REFUSAL_REASON_AUTHORIZATION_INVALID RefusalReason = 17
 	// A relayer's authorization was signed outside the layout's [auth]
 	// signature_window_secs, or, for NextTokens and CompleteUpload, outside the
-	// upload's lifetime.
+	// upload's lifetime; or a KV instance's signed call outside its
+	// signature_window_secs (kv-remote-access-design.md §4.4), the answer's
+	// date being the instance's clock.
 	RefusalReason_REFUSAL_REASON_AUTHORIZATION_EXPIRED RefusalReason = 18
 	// A relayer's authorization does not match the call: another user, data
-	// hash or size, or a Delete signed before the file was submitted.
+	// hash or size, or a Delete signed before the file was submitted; or a KV
+	// instance's signed call names another instance, which the answer's
+	// x-0g-instance names (kv-remote-access-design.md §4.4).
 	RefusalReason_REFUSAL_REASON_AUTHORIZATION_MISMATCH RefusalReason = 19
 	// AuthorizeHotDownload: no live hot node is left once those avoided and
 	// those at capacity are skipped (hot-storage-design.md §6). Retried: nodes
-	// free streams, and a node that died returns or is replaced, with no one
-	// acting on the request.
+	// finish downloads, and a node that died returns or is replaced, with no
+	// one acting on the request.
 	RefusalReason_REFUSAL_REASON_NO_HOT_NODE RefusalReason = 20
 	// A refusal on account grounds: the signing key, its account, or the
 	// verdict that applies (storage-accounts-design.md §6, §10.2). The
 	// Refusal names why in account_reason and carries console_url.
 	RefusalReason_REFUSAL_REASON_ACCOUNT RefusalReason = 21
+	// A read grant that does not decode, recover or name the content, or
+	// whose times break the layout's bounds (private-reads-design.md §6.2).
+	RefusalReason_REFUSAL_REASON_READ_GRANT_INVALID RefusalReason = 22
+	// A read grant past its expires_at on the layout's clock (§6.2).
+	RefusalReason_REFUSAL_REASON_READ_GRANT_EXPIRED RefusalReason = 23
+	// The file's owner cannot pay for a reader from outside its account now;
+	// no account detail is shown (§7.4).
+	RefusalReason_REFUSAL_REASON_OWNER_CANNOT_PAY RefusalReason = 24
+	// The file's owner has too many outside downloads being admitted, or one
+	// could not be admitted just now (§7.3). Retried: admissions finish with
+	// no one acting.
+	RefusalReason_REFUSAL_REASON_HOT_BUSY RefusalReason = 25
+	// A key's KVSync and GetReadTickets calls under the KV rule past [read]
+	// kv_calls_per_sec (private-reads-design.md §11.2). Retried: the key's
+	// rate refills with no one acting.
+	RefusalReason_REFUSAL_REASON_KV_READ_RATE RefusalReason = 26
 )
 
 // Enum value maps for RefusalReason.
@@ -103,6 +123,11 @@ var (
 		19: "REFUSAL_REASON_AUTHORIZATION_MISMATCH",
 		20: "REFUSAL_REASON_NO_HOT_NODE",
 		21: "REFUSAL_REASON_ACCOUNT",
+		22: "REFUSAL_REASON_READ_GRANT_INVALID",
+		23: "REFUSAL_REASON_READ_GRANT_EXPIRED",
+		24: "REFUSAL_REASON_OWNER_CANNOT_PAY",
+		25: "REFUSAL_REASON_HOT_BUSY",
+		26: "REFUSAL_REASON_KV_READ_RATE",
 	}
 	RefusalReason_value = map[string]int32{
 		"REFUSAL_REASON_UNSPECIFIED":            0,
@@ -124,6 +149,11 @@ var (
 		"REFUSAL_REASON_AUTHORIZATION_MISMATCH": 19,
 		"REFUSAL_REASON_NO_HOT_NODE":            20,
 		"REFUSAL_REASON_ACCOUNT":                21,
+		"REFUSAL_REASON_READ_GRANT_INVALID":     22,
+		"REFUSAL_REASON_READ_GRANT_EXPIRED":     23,
+		"REFUSAL_REASON_OWNER_CANNOT_PAY":       24,
+		"REFUSAL_REASON_HOT_BUSY":               25,
+		"REFUSAL_REASON_KV_READ_RATE":           26,
 	}
 )
 
@@ -690,7 +720,8 @@ type Refusal struct {
 	// key_revoked (revoked or expired), key_not_storage or account_inactive
 	// for a signing key the layout does not take; account_unavailable (the
 	// account service out of reach) or lookup_rate (a client's key lookups
-	// past their rate, every cache miss counted); at admission
+	// past their rate, every cache miss counted, or a LookupKey's misses past
+	// the asking key's or its account's rate); at admission
 	// (storage-accounts-design.md §10), email_required (no owner or billing
 	// manager holds an email login), runway (the payer's balance does not
 	// cover its storage, the growth included), no_price (no price in effect),
@@ -708,7 +739,13 @@ type Refusal struct {
 	// console_url is the 0G account console, where an owner tops up or binds
 	// an email: the layout's [account] console_url, set on every account
 	// refusal.
-	ConsoleUrl    string `protobuf:"bytes,5,opt,name=console_url,json=consoleUrl,proto3" json:"console_url,omitempty"`
+	ConsoleUrl string `protobuf:"bytes,5,opt,name=console_url,json=consoleUrl,proto3" json:"console_url,omitempty"`
+	// changed_at is set on a SetFileVisibility refused
+	// AUTHORIZATION_MISMATCH (private-reads-design.md §5.3): max(the
+	// visibility row's changed_at, the file's submitted_at − 1), in Unix
+	// seconds, so one statement signed again at max(now, changed_at + 1)
+	// passes. 0 on every other refusal.
+	ChangedAt     int64 `protobuf:"varint,6,opt,name=changed_at,json=changedAt,proto3" json:"changed_at,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -776,6 +813,13 @@ func (x *Refusal) GetConsoleUrl() string {
 		return x.ConsoleUrl
 	}
 	return ""
+}
+
+func (x *Refusal) GetChangedAt() int64 {
+	if x != nil {
+		return x.ChangedAt
+	}
+	return 0
 }
 
 // SubmitUploadRequest registers a new upload for user, of size file_size bytes,
@@ -899,8 +943,12 @@ func (x *SubmitUploadRequest) GetAuthorization() *RelayAuthorization {
 // RelayAuthorization is a user's signed statement, carried by a listed
 // relayer (relayer-design.md §3). The RPC says which statement it is:
 // DeleteFile's is a Delete, AuthorizeHotDownload's a HotDownload
-// (hot-storage-design.md §3.1), GetStanding's a Standing and ListFiles's a
-// List (storage-accounts-design.md §6), every other one an Upload.
+// (hot-storage-design.md §3.1), which may be absent: an anonymous reader's
+// (private-reads-design.md §13.1), GetStanding's a Standing and ListFiles's a
+// List (storage-accounts-design.md §6), SetFileVisibility's a Publish,
+// PublishObject or Unpublish (private-reads-design.md §5.2), EndReadGrants's
+// an EndReadGrants (§6.4), every other one an Upload. A read grant never
+// travels as one (§6.1).
 type RelayAuthorization struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	DataHash      []byte                 `protobuf:"bytes,1,opt,name=data_hash,json=dataHash,proto3" json:"data_hash,omitempty"`  // 32 bytes; empty for Standing and List
@@ -969,6 +1017,156 @@ func (x *RelayAuthorization) GetSignature() []byte {
 	return nil
 }
 
+// ReadGrant is a Read or ReadObject statement (private-reads-design.md §6):
+// whoever presents it may download data_hash (for an object, its list and
+// pieces) until expires_at, on its signer's account's rights and bill.
+type ReadGrant struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	DataHash      []byte                 `protobuf:"bytes,1,opt,name=data_hash,json=dataHash,proto3" json:"data_hash,omitempty"`     // 32 bytes: the file's, or the object id
+	SignedAt      uint64                 `protobuf:"varint,2,opt,name=signed_at,json=signedAt,proto3" json:"signed_at,omitempty"`    // unix seconds
+	ExpiresAt     uint64                 `protobuf:"varint,3,opt,name=expires_at,json=expiresAt,proto3" json:"expires_at,omitempty"` // unix seconds
+	Signature     []byte                 `protobuf:"bytes,4,opt,name=signature,proto3" json:"signature,omitempty"`                   // 65 bytes, R ‖ S ‖ V, V in {0, 1}
+	Object        bool                   `protobuf:"varint,5,opt,name=object,proto3" json:"object,omitempty"`                        // a ReadObject statement
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ReadGrant) Reset() {
+	*x = ReadGrant{}
+	mi := &file_layout_v1_layout_proto_msgTypes[10]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ReadGrant) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ReadGrant) ProtoMessage() {}
+
+func (x *ReadGrant) ProtoReflect() protoreflect.Message {
+	mi := &file_layout_v1_layout_proto_msgTypes[10]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ReadGrant.ProtoReflect.Descriptor instead.
+func (*ReadGrant) Descriptor() ([]byte, []int) {
+	return file_layout_v1_layout_proto_rawDescGZIP(), []int{10}
+}
+
+func (x *ReadGrant) GetDataHash() []byte {
+	if x != nil {
+		return x.DataHash
+	}
+	return nil
+}
+
+func (x *ReadGrant) GetSignedAt() uint64 {
+	if x != nil {
+		return x.SignedAt
+	}
+	return 0
+}
+
+func (x *ReadGrant) GetExpiresAt() uint64 {
+	if x != nil {
+		return x.ExpiresAt
+	}
+	return 0
+}
+
+func (x *ReadGrant) GetSignature() []byte {
+	if x != nil {
+		return x.Signature
+	}
+	return nil
+}
+
+func (x *ReadGrant) GetObject() bool {
+	if x != nil {
+		return x.Object
+	}
+	return false
+}
+
+// ReadTicket lets the reader the token names, a hot node or a KV instance,
+// read [start_pos, start_pos + count) on a storage node until expires_at;
+// the fields repeat the token's so a reader need not parse it.
+type ReadTicket struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	StartPos      uint64                 `protobuf:"varint,1,opt,name=start_pos,json=startPos,proto3" json:"start_pos,omitempty"`
+	Count         uint64                 `protobuf:"varint,2,opt,name=count,proto3" json:"count,omitempty"`
+	Token         []byte                 `protobuf:"bytes,3,opt,name=token,proto3" json:"token,omitempty"`                           // 134 bytes
+	ExpiresAt     uint64                 `protobuf:"varint,4,opt,name=expires_at,json=expiresAt,proto3" json:"expires_at,omitempty"` // unix seconds
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ReadTicket) Reset() {
+	*x = ReadTicket{}
+	mi := &file_layout_v1_layout_proto_msgTypes[11]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ReadTicket) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ReadTicket) ProtoMessage() {}
+
+func (x *ReadTicket) ProtoReflect() protoreflect.Message {
+	mi := &file_layout_v1_layout_proto_msgTypes[11]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ReadTicket.ProtoReflect.Descriptor instead.
+func (*ReadTicket) Descriptor() ([]byte, []int) {
+	return file_layout_v1_layout_proto_rawDescGZIP(), []int{11}
+}
+
+func (x *ReadTicket) GetStartPos() uint64 {
+	if x != nil {
+		return x.StartPos
+	}
+	return 0
+}
+
+func (x *ReadTicket) GetCount() uint64 {
+	if x != nil {
+		return x.Count
+	}
+	return 0
+}
+
+func (x *ReadTicket) GetToken() []byte {
+	if x != nil {
+		return x.Token
+	}
+	return nil
+}
+
+func (x *ReadTicket) GetExpiresAt() uint64 {
+	if x != nil {
+		return x.ExpiresAt
+	}
+	return 0
+}
+
 // KVRecordSpec marks an upload as a KV record (transactional-kv-design.md
 // §4.3): the streams its writes touch. The caller must be a writer of every
 // one, and a Commit of the record must declare exactly these streams.
@@ -982,7 +1180,7 @@ type KVRecordSpec struct {
 
 func (x *KVRecordSpec) Reset() {
 	*x = KVRecordSpec{}
-	mi := &file_layout_v1_layout_proto_msgTypes[10]
+	mi := &file_layout_v1_layout_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -994,7 +1192,7 @@ func (x *KVRecordSpec) String() string {
 func (*KVRecordSpec) ProtoMessage() {}
 
 func (x *KVRecordSpec) ProtoReflect() protoreflect.Message {
-	mi := &file_layout_v1_layout_proto_msgTypes[10]
+	mi := &file_layout_v1_layout_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1007,7 +1205,7 @@ func (x *KVRecordSpec) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use KVRecordSpec.ProtoReflect.Descriptor instead.
 func (*KVRecordSpec) Descriptor() ([]byte, []int) {
-	return file_layout_v1_layout_proto_rawDescGZIP(), []int{10}
+	return file_layout_v1_layout_proto_rawDescGZIP(), []int{12}
 }
 
 func (x *KVRecordSpec) GetStreams() [][]byte {
@@ -1036,7 +1234,7 @@ type SubmitUploadResponse struct {
 
 func (x *SubmitUploadResponse) Reset() {
 	*x = SubmitUploadResponse{}
-	mi := &file_layout_v1_layout_proto_msgTypes[11]
+	mi := &file_layout_v1_layout_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1048,7 +1246,7 @@ func (x *SubmitUploadResponse) String() string {
 func (*SubmitUploadResponse) ProtoMessage() {}
 
 func (x *SubmitUploadResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_layout_v1_layout_proto_msgTypes[11]
+	mi := &file_layout_v1_layout_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1061,7 +1259,7 @@ func (x *SubmitUploadResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SubmitUploadResponse.ProtoReflect.Descriptor instead.
 func (*SubmitUploadResponse) Descriptor() ([]byte, []int) {
-	return file_layout_v1_layout_proto_rawDescGZIP(), []int{11}
+	return file_layout_v1_layout_proto_rawDescGZIP(), []int{13}
 }
 
 func (x *SubmitUploadResponse) GetFileId() uint64 {
@@ -1112,7 +1310,7 @@ type CompleteUploadRequest struct {
 
 func (x *CompleteUploadRequest) Reset() {
 	*x = CompleteUploadRequest{}
-	mi := &file_layout_v1_layout_proto_msgTypes[12]
+	mi := &file_layout_v1_layout_proto_msgTypes[14]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1124,7 +1322,7 @@ func (x *CompleteUploadRequest) String() string {
 func (*CompleteUploadRequest) ProtoMessage() {}
 
 func (x *CompleteUploadRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_layout_v1_layout_proto_msgTypes[12]
+	mi := &file_layout_v1_layout_proto_msgTypes[14]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1137,7 +1335,7 @@ func (x *CompleteUploadRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CompleteUploadRequest.ProtoReflect.Descriptor instead.
 func (*CompleteUploadRequest) Descriptor() ([]byte, []int) {
-	return file_layout_v1_layout_proto_rawDescGZIP(), []int{12}
+	return file_layout_v1_layout_proto_rawDescGZIP(), []int{14}
 }
 
 func (x *CompleteUploadRequest) GetFileId() uint64 {
@@ -1189,7 +1387,7 @@ type ProbeFailure struct {
 
 func (x *ProbeFailure) Reset() {
 	*x = ProbeFailure{}
-	mi := &file_layout_v1_layout_proto_msgTypes[13]
+	mi := &file_layout_v1_layout_proto_msgTypes[15]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1201,7 +1399,7 @@ func (x *ProbeFailure) String() string {
 func (*ProbeFailure) ProtoMessage() {}
 
 func (x *ProbeFailure) ProtoReflect() protoreflect.Message {
-	mi := &file_layout_v1_layout_proto_msgTypes[13]
+	mi := &file_layout_v1_layout_proto_msgTypes[15]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1214,7 +1412,7 @@ func (x *ProbeFailure) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ProbeFailure.ProtoReflect.Descriptor instead.
 func (*ProbeFailure) Descriptor() ([]byte, []int) {
-	return file_layout_v1_layout_proto_rawDescGZIP(), []int{13}
+	return file_layout_v1_layout_proto_rawDescGZIP(), []int{15}
 }
 
 func (x *ProbeFailure) GetPosition() uint64 {
@@ -1271,7 +1469,7 @@ type CompleteUploadResponse struct {
 
 func (x *CompleteUploadResponse) Reset() {
 	*x = CompleteUploadResponse{}
-	mi := &file_layout_v1_layout_proto_msgTypes[14]
+	mi := &file_layout_v1_layout_proto_msgTypes[16]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1283,7 +1481,7 @@ func (x *CompleteUploadResponse) String() string {
 func (*CompleteUploadResponse) ProtoMessage() {}
 
 func (x *CompleteUploadResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_layout_v1_layout_proto_msgTypes[14]
+	mi := &file_layout_v1_layout_proto_msgTypes[16]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1296,7 +1494,7 @@ func (x *CompleteUploadResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CompleteUploadResponse.ProtoReflect.Descriptor instead.
 func (*CompleteUploadResponse) Descriptor() ([]byte, []int) {
-	return file_layout_v1_layout_proto_rawDescGZIP(), []int{14}
+	return file_layout_v1_layout_proto_rawDescGZIP(), []int{16}
 }
 
 func (x *CompleteUploadResponse) GetStatus() FileStatus {
@@ -1323,7 +1521,7 @@ type GetFileRequest struct {
 
 func (x *GetFileRequest) Reset() {
 	*x = GetFileRequest{}
-	mi := &file_layout_v1_layout_proto_msgTypes[15]
+	mi := &file_layout_v1_layout_proto_msgTypes[17]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1335,7 +1533,7 @@ func (x *GetFileRequest) String() string {
 func (*GetFileRequest) ProtoMessage() {}
 
 func (x *GetFileRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_layout_v1_layout_proto_msgTypes[15]
+	mi := &file_layout_v1_layout_proto_msgTypes[17]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1348,7 +1546,7 @@ func (x *GetFileRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetFileRequest.ProtoReflect.Descriptor instead.
 func (*GetFileRequest) Descriptor() ([]byte, []int) {
-	return file_layout_v1_layout_proto_rawDescGZIP(), []int{15}
+	return file_layout_v1_layout_proto_rawDescGZIP(), []int{17}
 }
 
 func (x *GetFileRequest) GetFileId() uint64 {
@@ -1373,14 +1571,19 @@ type GetFileResponse struct {
 	ChunkHashes []byte `protobuf:"bytes,6,opt,name=chunk_hashes,json=chunkHashes,proto3" json:"chunk_hashes,omitempty"`
 	// start_pos is the first position of the file's reservation, for a pending
 	// file and an available one alike.
-	StartPos      uint64 `protobuf:"varint,7,opt,name=start_pos,json=startPos,proto3" json:"start_pos,omitempty"`
+	StartPos uint64 `protobuf:"varint,7,opt,name=start_pos,json=startPos,proto3" json:"start_pos,omitempty"`
+	// submitted_at is unix seconds, the layout's clock: when the upload began.
+	SubmittedAt int64 `protobuf:"varint,8,opt,name=submitted_at,json=submittedAt,proto3" json:"submitted_at,omitempty"`
+	// available_at is unix seconds, the layout's clock: when the layout found
+	// every copy stored; 0 while the file is pending.
+	AvailableAt   int64 `protobuf:"varint,9,opt,name=available_at,json=availableAt,proto3" json:"available_at,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *GetFileResponse) Reset() {
 	*x = GetFileResponse{}
-	mi := &file_layout_v1_layout_proto_msgTypes[16]
+	mi := &file_layout_v1_layout_proto_msgTypes[18]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1392,7 +1595,7 @@ func (x *GetFileResponse) String() string {
 func (*GetFileResponse) ProtoMessage() {}
 
 func (x *GetFileResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_layout_v1_layout_proto_msgTypes[16]
+	mi := &file_layout_v1_layout_proto_msgTypes[18]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1405,7 +1608,7 @@ func (x *GetFileResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetFileResponse.ProtoReflect.Descriptor instead.
 func (*GetFileResponse) Descriptor() ([]byte, []int) {
-	return file_layout_v1_layout_proto_rawDescGZIP(), []int{16}
+	return file_layout_v1_layout_proto_rawDescGZIP(), []int{18}
 }
 
 func (x *GetFileResponse) GetUser() string {
@@ -1457,6 +1660,20 @@ func (x *GetFileResponse) GetStartPos() uint64 {
 	return 0
 }
 
+func (x *GetFileResponse) GetSubmittedAt() int64 {
+	if x != nil {
+		return x.SubmittedAt
+	}
+	return 0
+}
+
+func (x *GetFileResponse) GetAvailableAt() int64 {
+	if x != nil {
+		return x.AvailableAt
+	}
+	return 0
+}
+
 // GetFileByHashRequest names the content to find by its data hash.
 type GetFileByHashRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
@@ -1467,7 +1684,7 @@ type GetFileByHashRequest struct {
 
 func (x *GetFileByHashRequest) Reset() {
 	*x = GetFileByHashRequest{}
-	mi := &file_layout_v1_layout_proto_msgTypes[17]
+	mi := &file_layout_v1_layout_proto_msgTypes[19]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1479,7 +1696,7 @@ func (x *GetFileByHashRequest) String() string {
 func (*GetFileByHashRequest) ProtoMessage() {}
 
 func (x *GetFileByHashRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_layout_v1_layout_proto_msgTypes[17]
+	mi := &file_layout_v1_layout_proto_msgTypes[19]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1492,7 +1709,7 @@ func (x *GetFileByHashRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetFileByHashRequest.ProtoReflect.Descriptor instead.
 func (*GetFileByHashRequest) Descriptor() ([]byte, []int) {
-	return file_layout_v1_layout_proto_rawDescGZIP(), []int{17}
+	return file_layout_v1_layout_proto_rawDescGZIP(), []int{19}
 }
 
 func (x *GetFileByHashRequest) GetDataHash() []byte {
@@ -1505,16 +1722,21 @@ func (x *GetFileByHashRequest) GetDataHash() []byte {
 // FileCopy is one AVAILABLE file holding the content: its id and its
 // positions in chunk order.
 type FileCopy struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	FileId        uint64                 `protobuf:"varint,1,opt,name=file_id,json=fileId,proto3" json:"file_id,omitempty"`
-	Positions     []uint64               `protobuf:"varint,2,rep,packed,name=positions,proto3" json:"positions,omitempty"`
+	state     protoimpl.MessageState `protogen:"open.v1"`
+	FileId    uint64                 `protobuf:"varint,1,opt,name=file_id,json=fileId,proto3" json:"file_id,omitempty"`
+	Positions []uint64               `protobuf:"varint,2,rep,packed,name=positions,proto3" json:"positions,omitempty"`
+	// tickets are read tickets for the copy's ranges, naming the caller, set
+	// for a hot node caller only (private-reads-design.md §10.3): at most
+	// MaxTicketsPerCopy (32), the reservation first, then the runs in position
+	// order. A copy with more ranges is read further through GetReadTickets.
+	Tickets       []*ReadTicket `protobuf:"bytes,3,rep,name=tickets,proto3" json:"tickets,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *FileCopy) Reset() {
 	*x = FileCopy{}
-	mi := &file_layout_v1_layout_proto_msgTypes[18]
+	mi := &file_layout_v1_layout_proto_msgTypes[20]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1526,7 +1748,7 @@ func (x *FileCopy) String() string {
 func (*FileCopy) ProtoMessage() {}
 
 func (x *FileCopy) ProtoReflect() protoreflect.Message {
-	mi := &file_layout_v1_layout_proto_msgTypes[18]
+	mi := &file_layout_v1_layout_proto_msgTypes[20]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1539,7 +1761,7 @@ func (x *FileCopy) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FileCopy.ProtoReflect.Descriptor instead.
 func (*FileCopy) Descriptor() ([]byte, []int) {
-	return file_layout_v1_layout_proto_rawDescGZIP(), []int{18}
+	return file_layout_v1_layout_proto_rawDescGZIP(), []int{20}
 }
 
 func (x *FileCopy) GetFileId() uint64 {
@@ -1552,6 +1774,13 @@ func (x *FileCopy) GetFileId() uint64 {
 func (x *FileCopy) GetPositions() []uint64 {
 	if x != nil {
 		return x.Positions
+	}
+	return nil
+}
+
+func (x *FileCopy) GetTickets() []*ReadTicket {
+	if x != nil {
+		return x.Tickets
 	}
 	return nil
 }
@@ -1572,7 +1801,7 @@ type GetFileByHashResponse struct {
 
 func (x *GetFileByHashResponse) Reset() {
 	*x = GetFileByHashResponse{}
-	mi := &file_layout_v1_layout_proto_msgTypes[19]
+	mi := &file_layout_v1_layout_proto_msgTypes[21]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1584,7 +1813,7 @@ func (x *GetFileByHashResponse) String() string {
 func (*GetFileByHashResponse) ProtoMessage() {}
 
 func (x *GetFileByHashResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_layout_v1_layout_proto_msgTypes[19]
+	mi := &file_layout_v1_layout_proto_msgTypes[21]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1597,7 +1826,7 @@ func (x *GetFileByHashResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetFileByHashResponse.ProtoReflect.Descriptor instead.
 func (*GetFileByHashResponse) Descriptor() ([]byte, []int) {
-	return file_layout_v1_layout_proto_rawDescGZIP(), []int{19}
+	return file_layout_v1_layout_proto_rawDescGZIP(), []int{21}
 }
 
 func (x *GetFileByHashResponse) GetFileSize() int64 {
@@ -1645,7 +1874,7 @@ type ListFilesRequest struct {
 
 func (x *ListFilesRequest) Reset() {
 	*x = ListFilesRequest{}
-	mi := &file_layout_v1_layout_proto_msgTypes[20]
+	mi := &file_layout_v1_layout_proto_msgTypes[22]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1657,7 +1886,7 @@ func (x *ListFilesRequest) String() string {
 func (*ListFilesRequest) ProtoMessage() {}
 
 func (x *ListFilesRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_layout_v1_layout_proto_msgTypes[20]
+	mi := &file_layout_v1_layout_proto_msgTypes[22]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1670,7 +1899,7 @@ func (x *ListFilesRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListFilesRequest.ProtoReflect.Descriptor instead.
 func (*ListFilesRequest) Descriptor() ([]byte, []int) {
-	return file_layout_v1_layout_proto_rawDescGZIP(), []int{20}
+	return file_layout_v1_layout_proto_rawDescGZIP(), []int{22}
 }
 
 func (x *ListFilesRequest) GetUser() string {
@@ -1708,14 +1937,20 @@ type ListedFile struct {
 	DataHash []byte                 `protobuf:"bytes,2,opt,name=data_hash,json=dataHash,proto3" json:"data_hash,omitempty"`
 	FileSize int64                  `protobuf:"varint,3,opt,name=file_size,json=fileSize,proto3" json:"file_size,omitempty"`
 	// available_at is unix seconds, when the layout found every copy stored.
-	AvailableAt   int64 `protobuf:"varint,4,opt,name=available_at,json=availableAt,proto3" json:"available_at,omitempty"`
+	AvailableAt int64 `protobuf:"varint,4,opt,name=available_at,json=availableAt,proto3" json:"available_at,omitempty"`
+	// public is whether anyone may download the file, billed to its account
+	// (private-reads-design.md §5.1).
+	Public bool `protobuf:"varint,5,opt,name=public,proto3" json:"public,omitempty"`
+	// object is whether the publish also opens the pieces of the object list
+	// the file is (private-reads-design.md §6.3); set only with public.
+	Object        bool `protobuf:"varint,6,opt,name=object,proto3" json:"object,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *ListedFile) Reset() {
 	*x = ListedFile{}
-	mi := &file_layout_v1_layout_proto_msgTypes[21]
+	mi := &file_layout_v1_layout_proto_msgTypes[23]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1727,7 +1962,7 @@ func (x *ListedFile) String() string {
 func (*ListedFile) ProtoMessage() {}
 
 func (x *ListedFile) ProtoReflect() protoreflect.Message {
-	mi := &file_layout_v1_layout_proto_msgTypes[21]
+	mi := &file_layout_v1_layout_proto_msgTypes[23]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1740,7 +1975,7 @@ func (x *ListedFile) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListedFile.ProtoReflect.Descriptor instead.
 func (*ListedFile) Descriptor() ([]byte, []int) {
-	return file_layout_v1_layout_proto_rawDescGZIP(), []int{21}
+	return file_layout_v1_layout_proto_rawDescGZIP(), []int{23}
 }
 
 func (x *ListedFile) GetFileId() uint64 {
@@ -1771,6 +2006,20 @@ func (x *ListedFile) GetAvailableAt() int64 {
 	return 0
 }
 
+func (x *ListedFile) GetPublic() bool {
+	if x != nil {
+		return x.Public
+	}
+	return false
+}
+
+func (x *ListedFile) GetObject() bool {
+	if x != nil {
+		return x.Object
+	}
+	return false
+}
+
 // ListFilesResponse is one page, newest first. next_before_file_id is the
 // next page's before_file_id; 0 when no more files follow.
 type ListFilesResponse struct {
@@ -1783,7 +2032,7 @@ type ListFilesResponse struct {
 
 func (x *ListFilesResponse) Reset() {
 	*x = ListFilesResponse{}
-	mi := &file_layout_v1_layout_proto_msgTypes[22]
+	mi := &file_layout_v1_layout_proto_msgTypes[24]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1795,7 +2044,7 @@ func (x *ListFilesResponse) String() string {
 func (*ListFilesResponse) ProtoMessage() {}
 
 func (x *ListFilesResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_layout_v1_layout_proto_msgTypes[22]
+	mi := &file_layout_v1_layout_proto_msgTypes[24]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1808,7 +2057,7 @@ func (x *ListFilesResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListFilesResponse.ProtoReflect.Descriptor instead.
 func (*ListFilesResponse) Descriptor() ([]byte, []int) {
-	return file_layout_v1_layout_proto_rawDescGZIP(), []int{22}
+	return file_layout_v1_layout_proto_rawDescGZIP(), []int{24}
 }
 
 func (x *ListFilesResponse) GetFiles() []*ListedFile {
@@ -1842,7 +2091,7 @@ type DeleteFileRequest struct {
 
 func (x *DeleteFileRequest) Reset() {
 	*x = DeleteFileRequest{}
-	mi := &file_layout_v1_layout_proto_msgTypes[23]
+	mi := &file_layout_v1_layout_proto_msgTypes[25]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1854,7 +2103,7 @@ func (x *DeleteFileRequest) String() string {
 func (*DeleteFileRequest) ProtoMessage() {}
 
 func (x *DeleteFileRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_layout_v1_layout_proto_msgTypes[23]
+	mi := &file_layout_v1_layout_proto_msgTypes[25]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1867,7 +2116,7 @@ func (x *DeleteFileRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteFileRequest.ProtoReflect.Descriptor instead.
 func (*DeleteFileRequest) Descriptor() ([]byte, []int) {
-	return file_layout_v1_layout_proto_rawDescGZIP(), []int{23}
+	return file_layout_v1_layout_proto_rawDescGZIP(), []int{25}
 }
 
 func (x *DeleteFileRequest) GetUser() string {
@@ -1905,7 +2154,7 @@ type DeleteFileResponse struct {
 
 func (x *DeleteFileResponse) Reset() {
 	*x = DeleteFileResponse{}
-	mi := &file_layout_v1_layout_proto_msgTypes[24]
+	mi := &file_layout_v1_layout_proto_msgTypes[26]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1917,7 +2166,7 @@ func (x *DeleteFileResponse) String() string {
 func (*DeleteFileResponse) ProtoMessage() {}
 
 func (x *DeleteFileResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_layout_v1_layout_proto_msgTypes[24]
+	mi := &file_layout_v1_layout_proto_msgTypes[26]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1930,7 +2179,7 @@ func (x *DeleteFileResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteFileResponse.ProtoReflect.Descriptor instead.
 func (*DeleteFileResponse) Descriptor() ([]byte, []int) {
-	return file_layout_v1_layout_proto_rawDescGZIP(), []int{24}
+	return file_layout_v1_layout_proto_rawDescGZIP(), []int{26}
 }
 
 func (x *DeleteFileResponse) GetFileId() uint64 {
@@ -1973,7 +2222,7 @@ type ReplaceNodeRequest struct {
 
 func (x *ReplaceNodeRequest) Reset() {
 	*x = ReplaceNodeRequest{}
-	mi := &file_layout_v1_layout_proto_msgTypes[25]
+	mi := &file_layout_v1_layout_proto_msgTypes[27]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1985,7 +2234,7 @@ func (x *ReplaceNodeRequest) String() string {
 func (*ReplaceNodeRequest) ProtoMessage() {}
 
 func (x *ReplaceNodeRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_layout_v1_layout_proto_msgTypes[25]
+	mi := &file_layout_v1_layout_proto_msgTypes[27]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1998,7 +2247,7 @@ func (x *ReplaceNodeRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReplaceNodeRequest.ProtoReflect.Descriptor instead.
 func (*ReplaceNodeRequest) Descriptor() ([]byte, []int) {
-	return file_layout_v1_layout_proto_rawDescGZIP(), []int{25}
+	return file_layout_v1_layout_proto_rawDescGZIP(), []int{27}
 }
 
 func (x *ReplaceNodeRequest) GetDeadProviderId() uint64 {
@@ -2025,7 +2274,7 @@ type ReplaceNodeResponse struct {
 
 func (x *ReplaceNodeResponse) Reset() {
 	*x = ReplaceNodeResponse{}
-	mi := &file_layout_v1_layout_proto_msgTypes[26]
+	mi := &file_layout_v1_layout_proto_msgTypes[28]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2037,7 +2286,7 @@ func (x *ReplaceNodeResponse) String() string {
 func (*ReplaceNodeResponse) ProtoMessage() {}
 
 func (x *ReplaceNodeResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_layout_v1_layout_proto_msgTypes[26]
+	mi := &file_layout_v1_layout_proto_msgTypes[28]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2050,7 +2299,7 @@ func (x *ReplaceNodeResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReplaceNodeResponse.ProtoReflect.Descriptor instead.
 func (*ReplaceNodeResponse) Descriptor() ([]byte, []int) {
-	return file_layout_v1_layout_proto_rawDescGZIP(), []int{26}
+	return file_layout_v1_layout_proto_rawDescGZIP(), []int{28}
 }
 
 func (x *ReplaceNodeResponse) GetEpoch() uint64 {
@@ -2072,7 +2321,7 @@ type AddStripesRequest struct {
 
 func (x *AddStripesRequest) Reset() {
 	*x = AddStripesRequest{}
-	mi := &file_layout_v1_layout_proto_msgTypes[27]
+	mi := &file_layout_v1_layout_proto_msgTypes[29]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2084,7 +2333,7 @@ func (x *AddStripesRequest) String() string {
 func (*AddStripesRequest) ProtoMessage() {}
 
 func (x *AddStripesRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_layout_v1_layout_proto_msgTypes[27]
+	mi := &file_layout_v1_layout_proto_msgTypes[29]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2097,7 +2346,7 @@ func (x *AddStripesRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AddStripesRequest.ProtoReflect.Descriptor instead.
 func (*AddStripesRequest) Descriptor() ([]byte, []int) {
-	return file_layout_v1_layout_proto_rawDescGZIP(), []int{27}
+	return file_layout_v1_layout_proto_rawDescGZIP(), []int{29}
 }
 
 func (x *AddStripesRequest) GetStripes() []*Stripe {
@@ -2118,7 +2367,7 @@ type AddStripesResponse struct {
 
 func (x *AddStripesResponse) Reset() {
 	*x = AddStripesResponse{}
-	mi := &file_layout_v1_layout_proto_msgTypes[28]
+	mi := &file_layout_v1_layout_proto_msgTypes[30]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2130,7 +2379,7 @@ func (x *AddStripesResponse) String() string {
 func (*AddStripesResponse) ProtoMessage() {}
 
 func (x *AddStripesResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_layout_v1_layout_proto_msgTypes[28]
+	mi := &file_layout_v1_layout_proto_msgTypes[30]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2143,7 +2392,7 @@ func (x *AddStripesResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AddStripesResponse.ProtoReflect.Descriptor instead.
 func (*AddStripesResponse) Descriptor() ([]byte, []int) {
-	return file_layout_v1_layout_proto_rawDescGZIP(), []int{28}
+	return file_layout_v1_layout_proto_rawDescGZIP(), []int{30}
 }
 
 func (x *AddStripesResponse) GetEpoch() uint64 {
@@ -2169,7 +2418,7 @@ type GetReconfigStatusRequest struct {
 
 func (x *GetReconfigStatusRequest) Reset() {
 	*x = GetReconfigStatusRequest{}
-	mi := &file_layout_v1_layout_proto_msgTypes[29]
+	mi := &file_layout_v1_layout_proto_msgTypes[31]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2181,7 +2430,7 @@ func (x *GetReconfigStatusRequest) String() string {
 func (*GetReconfigStatusRequest) ProtoMessage() {}
 
 func (x *GetReconfigStatusRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_layout_v1_layout_proto_msgTypes[29]
+	mi := &file_layout_v1_layout_proto_msgTypes[31]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2194,7 +2443,7 @@ func (x *GetReconfigStatusRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetReconfigStatusRequest.ProtoReflect.Descriptor instead.
 func (*GetReconfigStatusRequest) Descriptor() ([]byte, []int) {
-	return file_layout_v1_layout_proto_rawDescGZIP(), []int{29}
+	return file_layout_v1_layout_proto_rawDescGZIP(), []int{31}
 }
 
 // CapacityNodeUsage is one tail-segment member's logical usage as of the
@@ -2216,7 +2465,7 @@ type CapacityNodeUsage struct {
 
 func (x *CapacityNodeUsage) Reset() {
 	*x = CapacityNodeUsage{}
-	mi := &file_layout_v1_layout_proto_msgTypes[30]
+	mi := &file_layout_v1_layout_proto_msgTypes[32]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2228,7 +2477,7 @@ func (x *CapacityNodeUsage) String() string {
 func (*CapacityNodeUsage) ProtoMessage() {}
 
 func (x *CapacityNodeUsage) ProtoReflect() protoreflect.Message {
-	mi := &file_layout_v1_layout_proto_msgTypes[30]
+	mi := &file_layout_v1_layout_proto_msgTypes[32]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2241,7 +2490,7 @@ func (x *CapacityNodeUsage) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CapacityNodeUsage.ProtoReflect.Descriptor instead.
 func (*CapacityNodeUsage) Descriptor() ([]byte, []int) {
-	return file_layout_v1_layout_proto_rawDescGZIP(), []int{30}
+	return file_layout_v1_layout_proto_rawDescGZIP(), []int{32}
 }
 
 func (x *CapacityNodeUsage) GetProviderId() uint64 {
@@ -2294,7 +2543,7 @@ type CapacityTrigger struct {
 
 func (x *CapacityTrigger) Reset() {
 	*x = CapacityTrigger{}
-	mi := &file_layout_v1_layout_proto_msgTypes[31]
+	mi := &file_layout_v1_layout_proto_msgTypes[33]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2306,7 +2555,7 @@ func (x *CapacityTrigger) String() string {
 func (*CapacityTrigger) ProtoMessage() {}
 
 func (x *CapacityTrigger) ProtoReflect() protoreflect.Message {
-	mi := &file_layout_v1_layout_proto_msgTypes[31]
+	mi := &file_layout_v1_layout_proto_msgTypes[33]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2319,7 +2568,7 @@ func (x *CapacityTrigger) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CapacityTrigger.ProtoReflect.Descriptor instead.
 func (*CapacityTrigger) Descriptor() ([]byte, []int) {
-	return file_layout_v1_layout_proto_rawDescGZIP(), []int{31}
+	return file_layout_v1_layout_proto_rawDescGZIP(), []int{33}
 }
 
 func (x *CapacityTrigger) GetProviderId() uint64 {
@@ -2378,7 +2627,7 @@ type GetReconfigStatusResponse struct {
 
 func (x *GetReconfigStatusResponse) Reset() {
 	*x = GetReconfigStatusResponse{}
-	mi := &file_layout_v1_layout_proto_msgTypes[32]
+	mi := &file_layout_v1_layout_proto_msgTypes[34]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2390,7 +2639,7 @@ func (x *GetReconfigStatusResponse) String() string {
 func (*GetReconfigStatusResponse) ProtoMessage() {}
 
 func (x *GetReconfigStatusResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_layout_v1_layout_proto_msgTypes[32]
+	mi := &file_layout_v1_layout_proto_msgTypes[34]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2403,7 +2652,7 @@ func (x *GetReconfigStatusResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetReconfigStatusResponse.ProtoReflect.Descriptor instead.
 func (*GetReconfigStatusResponse) Descriptor() ([]byte, []int) {
-	return file_layout_v1_layout_proto_rawDescGZIP(), []int{32}
+	return file_layout_v1_layout_proto_rawDescGZIP(), []int{34}
 }
 
 func (x *GetReconfigStatusResponse) GetEpoch() uint64 {
@@ -2475,7 +2724,7 @@ type ReplacementHold struct {
 
 func (x *ReplacementHold) Reset() {
 	*x = ReplacementHold{}
-	mi := &file_layout_v1_layout_proto_msgTypes[33]
+	mi := &file_layout_v1_layout_proto_msgTypes[35]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2487,7 +2736,7 @@ func (x *ReplacementHold) String() string {
 func (*ReplacementHold) ProtoMessage() {}
 
 func (x *ReplacementHold) ProtoReflect() protoreflect.Message {
-	mi := &file_layout_v1_layout_proto_msgTypes[33]
+	mi := &file_layout_v1_layout_proto_msgTypes[35]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2500,7 +2749,7 @@ func (x *ReplacementHold) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReplacementHold.ProtoReflect.Descriptor instead.
 func (*ReplacementHold) Descriptor() ([]byte, []int) {
-	return file_layout_v1_layout_proto_rawDescGZIP(), []int{33}
+	return file_layout_v1_layout_proto_rawDescGZIP(), []int{35}
 }
 
 func (x *ReplacementHold) GetProviderId() uint64 {
@@ -2542,7 +2791,7 @@ type NodeHealth struct {
 
 func (x *NodeHealth) Reset() {
 	*x = NodeHealth{}
-	mi := &file_layout_v1_layout_proto_msgTypes[34]
+	mi := &file_layout_v1_layout_proto_msgTypes[36]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2554,7 +2803,7 @@ func (x *NodeHealth) String() string {
 func (*NodeHealth) ProtoMessage() {}
 
 func (x *NodeHealth) ProtoReflect() protoreflect.Message {
-	mi := &file_layout_v1_layout_proto_msgTypes[34]
+	mi := &file_layout_v1_layout_proto_msgTypes[36]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2567,7 +2816,7 @@ func (x *NodeHealth) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use NodeHealth.ProtoReflect.Descriptor instead.
 func (*NodeHealth) Descriptor() ([]byte, []int) {
-	return file_layout_v1_layout_proto_rawDescGZIP(), []int{34}
+	return file_layout_v1_layout_proto_rawDescGZIP(), []int{36}
 }
 
 func (x *NodeHealth) GetProviderId() uint64 {
@@ -2614,7 +2863,7 @@ type ResumeReconfigRequest struct {
 
 func (x *ResumeReconfigRequest) Reset() {
 	*x = ResumeReconfigRequest{}
-	mi := &file_layout_v1_layout_proto_msgTypes[35]
+	mi := &file_layout_v1_layout_proto_msgTypes[37]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2626,7 +2875,7 @@ func (x *ResumeReconfigRequest) String() string {
 func (*ResumeReconfigRequest) ProtoMessage() {}
 
 func (x *ResumeReconfigRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_layout_v1_layout_proto_msgTypes[35]
+	mi := &file_layout_v1_layout_proto_msgTypes[37]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2639,7 +2888,7 @@ func (x *ResumeReconfigRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ResumeReconfigRequest.ProtoReflect.Descriptor instead.
 func (*ResumeReconfigRequest) Descriptor() ([]byte, []int) {
-	return file_layout_v1_layout_proto_rawDescGZIP(), []int{35}
+	return file_layout_v1_layout_proto_rawDescGZIP(), []int{37}
 }
 
 // ResumeReconfigResponse is the post-resume reconfiguration status: the same
@@ -2656,7 +2905,7 @@ type ResumeReconfigResponse struct {
 
 func (x *ResumeReconfigResponse) Reset() {
 	*x = ResumeReconfigResponse{}
-	mi := &file_layout_v1_layout_proto_msgTypes[36]
+	mi := &file_layout_v1_layout_proto_msgTypes[38]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2668,7 +2917,7 @@ func (x *ResumeReconfigResponse) String() string {
 func (*ResumeReconfigResponse) ProtoMessage() {}
 
 func (x *ResumeReconfigResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_layout_v1_layout_proto_msgTypes[36]
+	mi := &file_layout_v1_layout_proto_msgTypes[38]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2681,7 +2930,7 @@ func (x *ResumeReconfigResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ResumeReconfigResponse.ProtoReflect.Descriptor instead.
 func (*ResumeReconfigResponse) Descriptor() ([]byte, []int) {
-	return file_layout_v1_layout_proto_rawDescGZIP(), []int{36}
+	return file_layout_v1_layout_proto_rawDescGZIP(), []int{38}
 }
 
 func (x *ResumeReconfigResponse) GetEpoch() uint64 {
@@ -2714,7 +2963,7 @@ type AbortReconfigRequest struct {
 
 func (x *AbortReconfigRequest) Reset() {
 	*x = AbortReconfigRequest{}
-	mi := &file_layout_v1_layout_proto_msgTypes[37]
+	mi := &file_layout_v1_layout_proto_msgTypes[39]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2726,7 +2975,7 @@ func (x *AbortReconfigRequest) String() string {
 func (*AbortReconfigRequest) ProtoMessage() {}
 
 func (x *AbortReconfigRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_layout_v1_layout_proto_msgTypes[37]
+	mi := &file_layout_v1_layout_proto_msgTypes[39]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2739,7 +2988,7 @@ func (x *AbortReconfigRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AbortReconfigRequest.ProtoReflect.Descriptor instead.
 func (*AbortReconfigRequest) Descriptor() ([]byte, []int) {
-	return file_layout_v1_layout_proto_rawDescGZIP(), []int{37}
+	return file_layout_v1_layout_proto_rawDescGZIP(), []int{39}
 }
 
 // AbortReconfigResponse reports the epoch the layout ends up at after a
@@ -2753,7 +3002,7 @@ type AbortReconfigResponse struct {
 
 func (x *AbortReconfigResponse) Reset() {
 	*x = AbortReconfigResponse{}
-	mi := &file_layout_v1_layout_proto_msgTypes[38]
+	mi := &file_layout_v1_layout_proto_msgTypes[40]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2765,7 +3014,7 @@ func (x *AbortReconfigResponse) String() string {
 func (*AbortReconfigResponse) ProtoMessage() {}
 
 func (x *AbortReconfigResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_layout_v1_layout_proto_msgTypes[38]
+	mi := &file_layout_v1_layout_proto_msgTypes[40]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2778,7 +3027,7 @@ func (x *AbortReconfigResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AbortReconfigResponse.ProtoReflect.Descriptor instead.
 func (*AbortReconfigResponse) Descriptor() ([]byte, []int) {
-	return file_layout_v1_layout_proto_rawDescGZIP(), []int{38}
+	return file_layout_v1_layout_proto_rawDescGZIP(), []int{40}
 }
 
 func (x *AbortReconfigResponse) GetEpoch() uint64 {
@@ -2802,7 +3051,7 @@ type UpdateEndpointRequest struct {
 
 func (x *UpdateEndpointRequest) Reset() {
 	*x = UpdateEndpointRequest{}
-	mi := &file_layout_v1_layout_proto_msgTypes[39]
+	mi := &file_layout_v1_layout_proto_msgTypes[41]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2814,7 +3063,7 @@ func (x *UpdateEndpointRequest) String() string {
 func (*UpdateEndpointRequest) ProtoMessage() {}
 
 func (x *UpdateEndpointRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_layout_v1_layout_proto_msgTypes[39]
+	mi := &file_layout_v1_layout_proto_msgTypes[41]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2827,7 +3076,7 @@ func (x *UpdateEndpointRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UpdateEndpointRequest.ProtoReflect.Descriptor instead.
 func (*UpdateEndpointRequest) Descriptor() ([]byte, []int) {
-	return file_layout_v1_layout_proto_rawDescGZIP(), []int{39}
+	return file_layout_v1_layout_proto_rawDescGZIP(), []int{41}
 }
 
 func (x *UpdateEndpointRequest) GetProviderId() uint64 {
@@ -2854,7 +3103,7 @@ type UpdateEndpointResponse struct {
 
 func (x *UpdateEndpointResponse) Reset() {
 	*x = UpdateEndpointResponse{}
-	mi := &file_layout_v1_layout_proto_msgTypes[40]
+	mi := &file_layout_v1_layout_proto_msgTypes[42]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2866,7 +3115,7 @@ func (x *UpdateEndpointResponse) String() string {
 func (*UpdateEndpointResponse) ProtoMessage() {}
 
 func (x *UpdateEndpointResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_layout_v1_layout_proto_msgTypes[40]
+	mi := &file_layout_v1_layout_proto_msgTypes[42]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2879,7 +3128,7 @@ func (x *UpdateEndpointResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UpdateEndpointResponse.ProtoReflect.Descriptor instead.
 func (*UpdateEndpointResponse) Descriptor() ([]byte, []int) {
-	return file_layout_v1_layout_proto_rawDescGZIP(), []int{40}
+	return file_layout_v1_layout_proto_rawDescGZIP(), []int{42}
 }
 
 func (x *UpdateEndpointResponse) GetEpoch() uint64 {
@@ -2903,7 +3152,7 @@ type AnnounceNodeRequest struct {
 
 func (x *AnnounceNodeRequest) Reset() {
 	*x = AnnounceNodeRequest{}
-	mi := &file_layout_v1_layout_proto_msgTypes[41]
+	mi := &file_layout_v1_layout_proto_msgTypes[43]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2915,7 +3164,7 @@ func (x *AnnounceNodeRequest) String() string {
 func (*AnnounceNodeRequest) ProtoMessage() {}
 
 func (x *AnnounceNodeRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_layout_v1_layout_proto_msgTypes[41]
+	mi := &file_layout_v1_layout_proto_msgTypes[43]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2928,7 +3177,7 @@ func (x *AnnounceNodeRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AnnounceNodeRequest.ProtoReflect.Descriptor instead.
 func (*AnnounceNodeRequest) Descriptor() ([]byte, []int) {
-	return file_layout_v1_layout_proto_rawDescGZIP(), []int{41}
+	return file_layout_v1_layout_proto_rawDescGZIP(), []int{43}
 }
 
 func (x *AnnounceNodeRequest) GetProviderId() uint64 {
@@ -2955,7 +3204,7 @@ type AnnounceNodeResponse struct {
 
 func (x *AnnounceNodeResponse) Reset() {
 	*x = AnnounceNodeResponse{}
-	mi := &file_layout_v1_layout_proto_msgTypes[42]
+	mi := &file_layout_v1_layout_proto_msgTypes[44]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2967,7 +3216,7 @@ func (x *AnnounceNodeResponse) String() string {
 func (*AnnounceNodeResponse) ProtoMessage() {}
 
 func (x *AnnounceNodeResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_layout_v1_layout_proto_msgTypes[42]
+	mi := &file_layout_v1_layout_proto_msgTypes[44]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2980,7 +3229,7 @@ func (x *AnnounceNodeResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AnnounceNodeResponse.ProtoReflect.Descriptor instead.
 func (*AnnounceNodeResponse) Descriptor() ([]byte, []int) {
-	return file_layout_v1_layout_proto_rawDescGZIP(), []int{42}
+	return file_layout_v1_layout_proto_rawDescGZIP(), []int{44}
 }
 
 // RemoveStandbyNodeRequest drops provider_id from the standby pool.
@@ -2993,7 +3242,7 @@ type RemoveStandbyNodeRequest struct {
 
 func (x *RemoveStandbyNodeRequest) Reset() {
 	*x = RemoveStandbyNodeRequest{}
-	mi := &file_layout_v1_layout_proto_msgTypes[43]
+	mi := &file_layout_v1_layout_proto_msgTypes[45]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3005,7 +3254,7 @@ func (x *RemoveStandbyNodeRequest) String() string {
 func (*RemoveStandbyNodeRequest) ProtoMessage() {}
 
 func (x *RemoveStandbyNodeRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_layout_v1_layout_proto_msgTypes[43]
+	mi := &file_layout_v1_layout_proto_msgTypes[45]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3018,7 +3267,7 @@ func (x *RemoveStandbyNodeRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RemoveStandbyNodeRequest.ProtoReflect.Descriptor instead.
 func (*RemoveStandbyNodeRequest) Descriptor() ([]byte, []int) {
-	return file_layout_v1_layout_proto_rawDescGZIP(), []int{43}
+	return file_layout_v1_layout_proto_rawDescGZIP(), []int{45}
 }
 
 func (x *RemoveStandbyNodeRequest) GetProviderId() uint64 {
@@ -3039,7 +3288,7 @@ type RemoveStandbyNodeResponse struct {
 
 func (x *RemoveStandbyNodeResponse) Reset() {
 	*x = RemoveStandbyNodeResponse{}
-	mi := &file_layout_v1_layout_proto_msgTypes[44]
+	mi := &file_layout_v1_layout_proto_msgTypes[46]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3051,7 +3300,7 @@ func (x *RemoveStandbyNodeResponse) String() string {
 func (*RemoveStandbyNodeResponse) ProtoMessage() {}
 
 func (x *RemoveStandbyNodeResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_layout_v1_layout_proto_msgTypes[44]
+	mi := &file_layout_v1_layout_proto_msgTypes[46]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3064,7 +3313,7 @@ func (x *RemoveStandbyNodeResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RemoveStandbyNodeResponse.ProtoReflect.Descriptor instead.
 func (*RemoveStandbyNodeResponse) Descriptor() ([]byte, []int) {
-	return file_layout_v1_layout_proto_rawDescGZIP(), []int{44}
+	return file_layout_v1_layout_proto_rawDescGZIP(), []int{46}
 }
 
 func (x *RemoveStandbyNodeResponse) GetRemoved() bool {
@@ -3086,7 +3335,7 @@ type HoldReplacementRequest struct {
 
 func (x *HoldReplacementRequest) Reset() {
 	*x = HoldReplacementRequest{}
-	mi := &file_layout_v1_layout_proto_msgTypes[45]
+	mi := &file_layout_v1_layout_proto_msgTypes[47]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3098,7 +3347,7 @@ func (x *HoldReplacementRequest) String() string {
 func (*HoldReplacementRequest) ProtoMessage() {}
 
 func (x *HoldReplacementRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_layout_v1_layout_proto_msgTypes[45]
+	mi := &file_layout_v1_layout_proto_msgTypes[47]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3111,7 +3360,7 @@ func (x *HoldReplacementRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use HoldReplacementRequest.ProtoReflect.Descriptor instead.
 func (*HoldReplacementRequest) Descriptor() ([]byte, []int) {
-	return file_layout_v1_layout_proto_rawDescGZIP(), []int{45}
+	return file_layout_v1_layout_proto_rawDescGZIP(), []int{47}
 }
 
 func (x *HoldReplacementRequest) GetProviderId() uint64 {
@@ -3138,7 +3387,7 @@ type HoldReplacementResponse struct {
 
 func (x *HoldReplacementResponse) Reset() {
 	*x = HoldReplacementResponse{}
-	mi := &file_layout_v1_layout_proto_msgTypes[46]
+	mi := &file_layout_v1_layout_proto_msgTypes[48]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3150,7 +3399,7 @@ func (x *HoldReplacementResponse) String() string {
 func (*HoldReplacementResponse) ProtoMessage() {}
 
 func (x *HoldReplacementResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_layout_v1_layout_proto_msgTypes[46]
+	mi := &file_layout_v1_layout_proto_msgTypes[48]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3163,7 +3412,7 @@ func (x *HoldReplacementResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use HoldReplacementResponse.ProtoReflect.Descriptor instead.
 func (*HoldReplacementResponse) Descriptor() ([]byte, []int) {
-	return file_layout_v1_layout_proto_rawDescGZIP(), []int{46}
+	return file_layout_v1_layout_proto_rawDescGZIP(), []int{48}
 }
 
 func (x *HoldReplacementResponse) GetReleased() bool {
@@ -3174,23 +3423,40 @@ func (x *HoldReplacementResponse) GetReleased() bool {
 }
 
 // AuthorizeHotDownloadRequest asks for a ticket to a paid download of
-// data_hash (hot-storage-design.md §3.2), billed to the signer of
-// authorization, the HotDownload statement a relayer carries; the layout
-// refuses a direct call.
+// data_hash (hot-storage-design.md §3.2) for the reader the call is made
+// for: the signer of authorization, or with none an anonymous reader. Only a
+// listed relayer may ask (private-reads-design.md §13.1); the layout refuses
+// a direct call.
 type AuthorizeHotDownloadRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	DataHash      []byte                 `protobuf:"bytes,1,opt,name=data_hash,json=dataHash,proto3" json:"data_hash,omitempty"` // 32 bytes
-	Authorization *RelayAuthorization    `protobuf:"bytes,2,opt,name=authorization,proto3" json:"authorization,omitempty"`       // a HotDownload statement; file_size 0
+	state    protoimpl.MessageState `protogen:"open.v1"`
+	DataHash []byte                 `protobuf:"bytes,1,opt,name=data_hash,json=dataHash,proto3" json:"data_hash,omitempty"` // 32 bytes
+	// authorization is the reader's HotDownload statement, file_size 0; none:
+	// an anonymous reader (private-reads-design.md §13.1).
+	Authorization *RelayAuthorization `protobuf:"bytes,2,opt,name=authorization,proto3" json:"authorization,omitempty"`
 	// avoid_provider_ids are hot nodes the client failed on (§3.5), skipped
-	// in the ranking as nodes at capacity are.
+	// in the ranking as nodes at capacity are; ignored for an outside reader,
+	// whose ticket another account pays for (private-reads-design.md §8.1).
 	AvoidProviderIds []uint64 `protobuf:"varint,3,rep,packed,name=avoid_provider_ids,json=avoidProviderIds,proto3" json:"avoid_provider_ids,omitempty"`
-	unknownFields    protoimpl.UnknownFields
-	sizeCache        protoimpl.SizeCache
+	// grant is a Read or ReadObject grant the reader presents
+	// (private-reads-design.md §6): it grants its signer's account's file of
+	// data_hash while the signer holds read and publish, the file was
+	// submitted by signed_at plus the signature window, and its links were
+	// not ended since (§6.2).
+	Grant *ReadGrant `protobuf:"bytes,4,opt,name=grant,proto3" json:"grant,omitempty"`
+	// object_list is an object's list file, carried to read one of its pieces
+	// under a ReadObject grant or an object publish (private-reads-design.md
+	// §6.3).
+	ObjectList []byte `protobuf:"bytes,5,opt,name=object_list,json=objectList,proto3" json:"object_list,omitempty"`
+	// owner_account_id narrows the public and object-publish candidates to
+	// that account's: a public link's ?owner= (private-reads-design.md §4.3).
+	OwnerAccountId string `protobuf:"bytes,6,opt,name=owner_account_id,json=ownerAccountId,proto3" json:"owner_account_id,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *AuthorizeHotDownloadRequest) Reset() {
 	*x = AuthorizeHotDownloadRequest{}
-	mi := &file_layout_v1_layout_proto_msgTypes[47]
+	mi := &file_layout_v1_layout_proto_msgTypes[49]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3202,7 +3468,7 @@ func (x *AuthorizeHotDownloadRequest) String() string {
 func (*AuthorizeHotDownloadRequest) ProtoMessage() {}
 
 func (x *AuthorizeHotDownloadRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_layout_v1_layout_proto_msgTypes[47]
+	mi := &file_layout_v1_layout_proto_msgTypes[49]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3215,7 +3481,7 @@ func (x *AuthorizeHotDownloadRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AuthorizeHotDownloadRequest.ProtoReflect.Descriptor instead.
 func (*AuthorizeHotDownloadRequest) Descriptor() ([]byte, []int) {
-	return file_layout_v1_layout_proto_rawDescGZIP(), []int{47}
+	return file_layout_v1_layout_proto_rawDescGZIP(), []int{49}
 }
 
 func (x *AuthorizeHotDownloadRequest) GetDataHash() []byte {
@@ -3239,8 +3505,30 @@ func (x *AuthorizeHotDownloadRequest) GetAvoidProviderIds() []uint64 {
 	return nil
 }
 
-// AuthorizeHotDownloadResponse is the ticket the layout recorded, for the
-// relayer to sign (§4.1), and where to use it.
+func (x *AuthorizeHotDownloadRequest) GetGrant() *ReadGrant {
+	if x != nil {
+		return x.Grant
+	}
+	return nil
+}
+
+func (x *AuthorizeHotDownloadRequest) GetObjectList() []byte {
+	if x != nil {
+		return x.ObjectList
+	}
+	return nil
+}
+
+func (x *AuthorizeHotDownloadRequest) GetOwnerAccountId() string {
+	if x != nil {
+		return x.OwnerAccountId
+	}
+	return ""
+}
+
+// AuthorizeHotDownloadResponse is the ticket the layout recorded and signed
+// (private-reads-design.md §4.5, §9.1), and where to use it. The bill line's
+// account, principal and key stay in the ticket's row; no reader needs them.
 type AuthorizeHotDownloadResponse struct {
 	state      protoimpl.MessageState `protogen:"open.v1"`
 	ProviderId uint64                 `protobuf:"varint,2,opt,name=provider_id,json=providerId,proto3" json:"provider_id,omitempty"`
@@ -3249,24 +3537,24 @@ type AuthorizeHotDownloadResponse struct {
 	ChunkSize  uint64                 `protobuf:"varint,5,opt,name=chunk_size,json=chunkSize,proto3" json:"chunk_size,omitempty"`
 	ExpiresAt  uint64                 `protobuf:"varint,6,opt,name=expires_at,json=expiresAt,proto3" json:"expires_at,omitempty"` // unix seconds
 	TicketId   []byte                 `protobuf:"bytes,7,opt,name=ticket_id,json=ticketId,proto3" json:"ticket_id,omitempty"`     // the ticket's EIP-712 digest, hotticket.ID
-	// account_id, principal_id and key_id are the account service's ids of
-	// the account the download bills, the signer's principal and its key
-	// (storage-accounts-design.md §13).
-	AccountId   string `protobuf:"bytes,8,opt,name=account_id,json=accountId,proto3" json:"account_id,omitempty"`
-	PrincipalId string `protobuf:"bytes,9,opt,name=principal_id,json=principalId,proto3" json:"principal_id,omitempty"`
-	KeyId       string `protobuf:"bytes,10,opt,name=key_id,json=keyId,proto3" json:"key_id,omitempty"`
 	// max_bytes is the ticket's byte cap: file_size × [hot] ticket_reads.
 	MaxBytes uint64 `protobuf:"varint,11,opt,name=max_bytes,json=maxBytes,proto3" json:"max_bytes,omitempty"`
 	// nonce is the ticket's nonce, drawn by the layout: each authorization a
 	// ticket of its own.
-	Nonce         uint64 `protobuf:"varint,12,opt,name=nonce,proto3" json:"nonce,omitempty"`
+	Nonce uint64 `protobuf:"varint,12,opt,name=nonce,proto3" json:"nonce,omitempty"`
+	// reader is the 32 bytes the ticket admits, by which a hot node caps its
+	// downloads (private-reads-design.md §9.1).
+	Reader []byte `protobuf:"bytes,13,opt,name=reader,proto3" json:"reader,omitempty"`
+	// signature is the layout identity key's over ticket_id, 65 bytes,
+	// R ‖ S ‖ V, V in {0, 1} (private-reads-design.md §9.1).
+	Signature     []byte `protobuf:"bytes,14,opt,name=signature,proto3" json:"signature,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *AuthorizeHotDownloadResponse) Reset() {
 	*x = AuthorizeHotDownloadResponse{}
-	mi := &file_layout_v1_layout_proto_msgTypes[48]
+	mi := &file_layout_v1_layout_proto_msgTypes[50]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3278,7 +3566,7 @@ func (x *AuthorizeHotDownloadResponse) String() string {
 func (*AuthorizeHotDownloadResponse) ProtoMessage() {}
 
 func (x *AuthorizeHotDownloadResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_layout_v1_layout_proto_msgTypes[48]
+	mi := &file_layout_v1_layout_proto_msgTypes[50]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3291,7 +3579,7 @@ func (x *AuthorizeHotDownloadResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AuthorizeHotDownloadResponse.ProtoReflect.Descriptor instead.
 func (*AuthorizeHotDownloadResponse) Descriptor() ([]byte, []int) {
-	return file_layout_v1_layout_proto_rawDescGZIP(), []int{48}
+	return file_layout_v1_layout_proto_rawDescGZIP(), []int{50}
 }
 
 func (x *AuthorizeHotDownloadResponse) GetProviderId() uint64 {
@@ -3336,27 +3624,6 @@ func (x *AuthorizeHotDownloadResponse) GetTicketId() []byte {
 	return nil
 }
 
-func (x *AuthorizeHotDownloadResponse) GetAccountId() string {
-	if x != nil {
-		return x.AccountId
-	}
-	return ""
-}
-
-func (x *AuthorizeHotDownloadResponse) GetPrincipalId() string {
-	if x != nil {
-		return x.PrincipalId
-	}
-	return ""
-}
-
-func (x *AuthorizeHotDownloadResponse) GetKeyId() string {
-	if x != nil {
-		return x.KeyId
-	}
-	return ""
-}
-
 func (x *AuthorizeHotDownloadResponse) GetMaxBytes() uint64 {
 	if x != nil {
 		return x.MaxBytes
@@ -3369,6 +3636,20 @@ func (x *AuthorizeHotDownloadResponse) GetNonce() uint64 {
 		return x.Nonce
 	}
 	return 0
+}
+
+func (x *AuthorizeHotDownloadResponse) GetReader() []byte {
+	if x != nil {
+		return x.Reader
+	}
+	return nil
+}
+
+func (x *AuthorizeHotDownloadResponse) GetSignature() []byte {
+	if x != nil {
+		return x.Signature
+	}
+	return nil
 }
 
 // GetStandingRequest names whose standing is asked.
@@ -3384,7 +3665,7 @@ type GetStandingRequest struct {
 
 func (x *GetStandingRequest) Reset() {
 	*x = GetStandingRequest{}
-	mi := &file_layout_v1_layout_proto_msgTypes[49]
+	mi := &file_layout_v1_layout_proto_msgTypes[51]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3396,7 +3677,7 @@ func (x *GetStandingRequest) String() string {
 func (*GetStandingRequest) ProtoMessage() {}
 
 func (x *GetStandingRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_layout_v1_layout_proto_msgTypes[49]
+	mi := &file_layout_v1_layout_proto_msgTypes[51]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3409,7 +3690,7 @@ func (x *GetStandingRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetStandingRequest.ProtoReflect.Descriptor instead.
 func (*GetStandingRequest) Descriptor() ([]byte, []int) {
-	return file_layout_v1_layout_proto_rawDescGZIP(), []int{49}
+	return file_layout_v1_layout_proto_rawDescGZIP(), []int{51}
 }
 
 func (x *GetStandingRequest) GetUser() string {
@@ -3455,7 +3736,7 @@ type GetStandingResponse struct {
 
 func (x *GetStandingResponse) Reset() {
 	*x = GetStandingResponse{}
-	mi := &file_layout_v1_layout_proto_msgTypes[50]
+	mi := &file_layout_v1_layout_proto_msgTypes[52]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3467,7 +3748,7 @@ func (x *GetStandingResponse) String() string {
 func (*GetStandingResponse) ProtoMessage() {}
 
 func (x *GetStandingResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_layout_v1_layout_proto_msgTypes[50]
+	mi := &file_layout_v1_layout_proto_msgTypes[52]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3480,7 +3761,7 @@ func (x *GetStandingResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetStandingResponse.ProtoReflect.Descriptor instead.
 func (*GetStandingResponse) Descriptor() ([]byte, []int) {
-	return file_layout_v1_layout_proto_rawDescGZIP(), []int{50}
+	return file_layout_v1_layout_proto_rawDescGZIP(), []int{52}
 }
 
 func (x *GetStandingResponse) GetAccountId() string {
@@ -3558,7 +3839,7 @@ type PayerStanding struct {
 
 func (x *PayerStanding) Reset() {
 	*x = PayerStanding{}
-	mi := &file_layout_v1_layout_proto_msgTypes[51]
+	mi := &file_layout_v1_layout_proto_msgTypes[53]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3570,7 +3851,7 @@ func (x *PayerStanding) String() string {
 func (*PayerStanding) ProtoMessage() {}
 
 func (x *PayerStanding) ProtoReflect() protoreflect.Message {
-	mi := &file_layout_v1_layout_proto_msgTypes[51]
+	mi := &file_layout_v1_layout_proto_msgTypes[53]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3583,7 +3864,7 @@ func (x *PayerStanding) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PayerStanding.ProtoReflect.Descriptor instead.
 func (*PayerStanding) Descriptor() ([]byte, []int) {
-	return file_layout_v1_layout_proto_rawDescGZIP(), []int{51}
+	return file_layout_v1_layout_proto_rawDescGZIP(), []int{53}
 }
 
 func (x *PayerStanding) GetPayerId() string {
@@ -3630,7 +3911,7 @@ type GetPricesRequest struct {
 
 func (x *GetPricesRequest) Reset() {
 	*x = GetPricesRequest{}
-	mi := &file_layout_v1_layout_proto_msgTypes[52]
+	mi := &file_layout_v1_layout_proto_msgTypes[54]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3642,7 +3923,7 @@ func (x *GetPricesRequest) String() string {
 func (*GetPricesRequest) ProtoMessage() {}
 
 func (x *GetPricesRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_layout_v1_layout_proto_msgTypes[52]
+	mi := &file_layout_v1_layout_proto_msgTypes[54]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3655,7 +3936,7 @@ func (x *GetPricesRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetPricesRequest.ProtoReflect.Descriptor instead.
 func (*GetPricesRequest) Descriptor() ([]byte, []int) {
-	return file_layout_v1_layout_proto_rawDescGZIP(), []int{52}
+	return file_layout_v1_layout_proto_rawDescGZIP(), []int{54}
 }
 
 // GetPricesResponse is the prices in effect at the layout database's now
@@ -3672,7 +3953,7 @@ type GetPricesResponse struct {
 
 func (x *GetPricesResponse) Reset() {
 	*x = GetPricesResponse{}
-	mi := &file_layout_v1_layout_proto_msgTypes[53]
+	mi := &file_layout_v1_layout_proto_msgTypes[55]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3684,7 +3965,7 @@ func (x *GetPricesResponse) String() string {
 func (*GetPricesResponse) ProtoMessage() {}
 
 func (x *GetPricesResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_layout_v1_layout_proto_msgTypes[53]
+	mi := &file_layout_v1_layout_proto_msgTypes[55]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3697,7 +3978,7 @@ func (x *GetPricesResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetPricesResponse.ProtoReflect.Descriptor instead.
 func (*GetPricesResponse) Descriptor() ([]byte, []int) {
-	return file_layout_v1_layout_proto_rawDescGZIP(), []int{53}
+	return file_layout_v1_layout_proto_rawDescGZIP(), []int{55}
 }
 
 func (x *GetPricesResponse) GetWindowStart() int64 {
@@ -3740,7 +4021,7 @@ type HotTicketUsage struct {
 
 func (x *HotTicketUsage) Reset() {
 	*x = HotTicketUsage{}
-	mi := &file_layout_v1_layout_proto_msgTypes[54]
+	mi := &file_layout_v1_layout_proto_msgTypes[56]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3752,7 +4033,7 @@ func (x *HotTicketUsage) String() string {
 func (*HotTicketUsage) ProtoMessage() {}
 
 func (x *HotTicketUsage) ProtoReflect() protoreflect.Message {
-	mi := &file_layout_v1_layout_proto_msgTypes[54]
+	mi := &file_layout_v1_layout_proto_msgTypes[56]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3765,7 +4046,7 @@ func (x *HotTicketUsage) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use HotTicketUsage.ProtoReflect.Descriptor instead.
 func (*HotTicketUsage) Descriptor() ([]byte, []int) {
-	return file_layout_v1_layout_proto_rawDescGZIP(), []int{54}
+	return file_layout_v1_layout_proto_rawDescGZIP(), []int{56}
 }
 
 func (x *HotTicketUsage) GetTicketId() []byte {
@@ -3788,17 +4069,18 @@ func (x *HotTicketUsage) GetCumulativeBytes() uint64 {
 type ReportHotUsageRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Url           string                 `protobuf:"bytes,1,opt,name=url,proto3" json:"url,omitempty"` // the node's base URL, https://host[:port]
-	MaxStreams    uint32                 `protobuf:"varint,2,opt,name=max_streams,json=maxStreams,proto3" json:"max_streams,omitempty"`
-	Streams       uint32                 `protobuf:"varint,3,opt,name=streams,proto3" json:"streams,omitempty"` // concurrent streams now
+	MaxDownloads  uint32                 `protobuf:"varint,2,opt,name=max_downloads,json=maxDownloads,proto3" json:"max_downloads,omitempty"`
+	Downloads     uint32                 `protobuf:"varint,3,opt,name=downloads,proto3" json:"downloads,omitempty"` // downloads being served now
 	FreeDiskBytes uint64                 `protobuf:"varint,4,opt,name=free_disk_bytes,json=freeDiskBytes,proto3" json:"free_disk_bytes,omitempty"`
 	Usage         []*HotTicketUsage      `protobuf:"bytes,5,rep,name=usage,proto3" json:"usage,omitempty"`
+	Now           uint64                 `protobuf:"varint,6,opt,name=now,proto3" json:"now,omitempty"` // the node's clock, unix seconds (private-reads-design.md §9.4)
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *ReportHotUsageRequest) Reset() {
 	*x = ReportHotUsageRequest{}
-	mi := &file_layout_v1_layout_proto_msgTypes[55]
+	mi := &file_layout_v1_layout_proto_msgTypes[57]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3810,7 +4092,7 @@ func (x *ReportHotUsageRequest) String() string {
 func (*ReportHotUsageRequest) ProtoMessage() {}
 
 func (x *ReportHotUsageRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_layout_v1_layout_proto_msgTypes[55]
+	mi := &file_layout_v1_layout_proto_msgTypes[57]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3823,7 +4105,7 @@ func (x *ReportHotUsageRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReportHotUsageRequest.ProtoReflect.Descriptor instead.
 func (*ReportHotUsageRequest) Descriptor() ([]byte, []int) {
-	return file_layout_v1_layout_proto_rawDescGZIP(), []int{55}
+	return file_layout_v1_layout_proto_rawDescGZIP(), []int{57}
 }
 
 func (x *ReportHotUsageRequest) GetUrl() string {
@@ -3833,16 +4115,16 @@ func (x *ReportHotUsageRequest) GetUrl() string {
 	return ""
 }
 
-func (x *ReportHotUsageRequest) GetMaxStreams() uint32 {
+func (x *ReportHotUsageRequest) GetMaxDownloads() uint32 {
 	if x != nil {
-		return x.MaxStreams
+		return x.MaxDownloads
 	}
 	return 0
 }
 
-func (x *ReportHotUsageRequest) GetStreams() uint32 {
+func (x *ReportHotUsageRequest) GetDownloads() uint32 {
 	if x != nil {
-		return x.Streams
+		return x.Downloads
 	}
 	return 0
 }
@@ -3859,6 +4141,13 @@ func (x *ReportHotUsageRequest) GetUsage() []*HotTicketUsage {
 		return x.Usage
 	}
 	return nil
+}
+
+func (x *ReportHotUsageRequest) GetNow() uint64 {
+	if x != nil {
+		return x.Now
+	}
+	return 0
 }
 
 // ReportHotUsageResponse answers a report: the data hashes deleted, or
@@ -3878,7 +4167,7 @@ type ReportHotUsageResponse struct {
 
 func (x *ReportHotUsageResponse) Reset() {
 	*x = ReportHotUsageResponse{}
-	mi := &file_layout_v1_layout_proto_msgTypes[56]
+	mi := &file_layout_v1_layout_proto_msgTypes[58]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3890,7 +4179,7 @@ func (x *ReportHotUsageResponse) String() string {
 func (*ReportHotUsageResponse) ProtoMessage() {}
 
 func (x *ReportHotUsageResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_layout_v1_layout_proto_msgTypes[56]
+	mi := &file_layout_v1_layout_proto_msgTypes[58]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3903,7 +4192,7 @@ func (x *ReportHotUsageResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReportHotUsageResponse.ProtoReflect.Descriptor instead.
 func (*ReportHotUsageResponse) Descriptor() ([]byte, []int) {
-	return file_layout_v1_layout_proto_rawDescGZIP(), []int{56}
+	return file_layout_v1_layout_proto_rawDescGZIP(), []int{58}
 }
 
 func (x *ReportHotUsageResponse) GetDeletedDataHashes() [][]byte {
@@ -3931,7 +4220,7 @@ type FilesAvailableRequest struct {
 
 func (x *FilesAvailableRequest) Reset() {
 	*x = FilesAvailableRequest{}
-	mi := &file_layout_v1_layout_proto_msgTypes[57]
+	mi := &file_layout_v1_layout_proto_msgTypes[59]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3943,7 +4232,7 @@ func (x *FilesAvailableRequest) String() string {
 func (*FilesAvailableRequest) ProtoMessage() {}
 
 func (x *FilesAvailableRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_layout_v1_layout_proto_msgTypes[57]
+	mi := &file_layout_v1_layout_proto_msgTypes[59]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3956,7 +4245,7 @@ func (x *FilesAvailableRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FilesAvailableRequest.ProtoReflect.Descriptor instead.
 func (*FilesAvailableRequest) Descriptor() ([]byte, []int) {
-	return file_layout_v1_layout_proto_rawDescGZIP(), []int{57}
+	return file_layout_v1_layout_proto_rawDescGZIP(), []int{59}
 }
 
 func (x *FilesAvailableRequest) GetDataHashes() [][]byte {
@@ -3966,8 +4255,8 @@ func (x *FilesAvailableRequest) GetDataHashes() [][]byte {
 	return nil
 }
 
-// FilesAvailableResponse answers whether any available file has each hash:
-// what GetFileByHash tells anyone, batched (§7.4).
+// FilesAvailableResponse answers whether any available file has each hash,
+// to a [hot] node alone (§7.4).
 type FilesAvailableResponse struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Available     []bool                 `protobuf:"varint,1,rep,packed,name=available,proto3" json:"available,omitempty"` // one per hash, in order
@@ -3977,7 +4266,7 @@ type FilesAvailableResponse struct {
 
 func (x *FilesAvailableResponse) Reset() {
 	*x = FilesAvailableResponse{}
-	mi := &file_layout_v1_layout_proto_msgTypes[58]
+	mi := &file_layout_v1_layout_proto_msgTypes[60]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3989,7 +4278,7 @@ func (x *FilesAvailableResponse) String() string {
 func (*FilesAvailableResponse) ProtoMessage() {}
 
 func (x *FilesAvailableResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_layout_v1_layout_proto_msgTypes[58]
+	mi := &file_layout_v1_layout_proto_msgTypes[60]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4002,7 +4291,7 @@ func (x *FilesAvailableResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FilesAvailableResponse.ProtoReflect.Descriptor instead.
 func (*FilesAvailableResponse) Descriptor() ([]byte, []int) {
-	return file_layout_v1_layout_proto_rawDescGZIP(), []int{58}
+	return file_layout_v1_layout_proto_rawDescGZIP(), []int{60}
 }
 
 func (x *FilesAvailableResponse) GetAvailable() []bool {
@@ -4012,9 +4301,496 @@ func (x *FilesAvailableResponse) GetAvailable() []bool {
 	return nil
 }
 
+// GetReadTicketsRequest names a file's copy and the position to ticket from
+// (private-reads-design.md §10.3, §13.1): a copy of content a hot node
+// serves, or a KV record.
+type GetReadTicketsRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	FileId        uint64                 `protobuf:"varint,1,opt,name=file_id,json=fileId,proto3" json:"file_id,omitempty"`      // the copy
+	DataHash      []byte                 `protobuf:"bytes,2,opt,name=data_hash,json=dataHash,proto3" json:"data_hash,omitempty"` // 32 bytes: the copy's content; rule 5 grants a hot node by it (§9.2), and a KV instance sends its record's (§11.3)
+	Position      uint64                 `protobuf:"varint,3,opt,name=position,proto3" json:"position,omitempty"`                // the answer starts with the range holding it
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GetReadTicketsRequest) Reset() {
+	*x = GetReadTicketsRequest{}
+	mi := &file_layout_v1_layout_proto_msgTypes[61]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetReadTicketsRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetReadTicketsRequest) ProtoMessage() {}
+
+func (x *GetReadTicketsRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_layout_v1_layout_proto_msgTypes[61]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetReadTicketsRequest.ProtoReflect.Descriptor instead.
+func (*GetReadTicketsRequest) Descriptor() ([]byte, []int) {
+	return file_layout_v1_layout_proto_rawDescGZIP(), []int{61}
+}
+
+func (x *GetReadTicketsRequest) GetFileId() uint64 {
+	if x != nil {
+		return x.FileId
+	}
+	return 0
+}
+
+func (x *GetReadTicketsRequest) GetDataHash() []byte {
+	if x != nil {
+		return x.DataHash
+	}
+	return nil
+}
+
+func (x *GetReadTicketsRequest) GetPosition() uint64 {
+	if x != nil {
+		return x.Position
+	}
+	return 0
+}
+
+// GetReadTicketsResponse holds at most MaxTicketsPerCopy (32) read tickets
+// naming the caller: the range holding position first, then the next in
+// position order.
+type GetReadTicketsResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Tickets       []*ReadTicket          `protobuf:"bytes,1,rep,name=tickets,proto3" json:"tickets,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GetReadTicketsResponse) Reset() {
+	*x = GetReadTicketsResponse{}
+	mi := &file_layout_v1_layout_proto_msgTypes[62]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetReadTicketsResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetReadTicketsResponse) ProtoMessage() {}
+
+func (x *GetReadTicketsResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_layout_v1_layout_proto_msgTypes[62]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetReadTicketsResponse.ProtoReflect.Descriptor instead.
+func (*GetReadTicketsResponse) Descriptor() ([]byte, []int) {
+	return file_layout_v1_layout_proto_rawDescGZIP(), []int{62}
+}
+
+func (x *GetReadTicketsResponse) GetTickets() []*ReadTicket {
+	if x != nil {
+		return x.Tickets
+	}
+	return nil
+}
+
+// VerifyFileRequest names a file and the provider whose chunks of it the
+// layout reads (private-reads-design.md §10.8).
+type VerifyFileRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	FileId        uint64                 `protobuf:"varint,1,opt,name=file_id,json=fileId,proto3" json:"file_id,omitempty"`
+	ProviderId    uint64                 `protobuf:"varint,2,opt,name=provider_id,json=providerId,proto3" json:"provider_id,omitempty"` // a provider in the current layout; InvalidArgument otherwise
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *VerifyFileRequest) Reset() {
+	*x = VerifyFileRequest{}
+	mi := &file_layout_v1_layout_proto_msgTypes[63]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *VerifyFileRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*VerifyFileRequest) ProtoMessage() {}
+
+func (x *VerifyFileRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_layout_v1_layout_proto_msgTypes[63]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use VerifyFileRequest.ProtoReflect.Descriptor instead.
+func (*VerifyFileRequest) Descriptor() ([]byte, []int) {
+	return file_layout_v1_layout_proto_rawDescGZIP(), []int{63}
+}
+
+func (x *VerifyFileRequest) GetFileId() uint64 {
+	if x != nil {
+		return x.FileId
+	}
+	return 0
+}
+
+func (x *VerifyFileRequest) GetProviderId() uint64 {
+	if x != nil {
+		return x.ProviderId
+	}
+	return 0
+}
+
+// VerifyFileResponse is how many of the file's chunks the provider holds were
+// checked against the file's leaves, 0 when it holds none, and the indexes of
+// those that failed: at most 32.
+type VerifyFileResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Chunks        uint64                 `protobuf:"varint,1,opt,name=chunks,proto3" json:"chunks,omitempty"`
+	Bad           []uint64               `protobuf:"varint,2,rep,packed,name=bad,proto3" json:"bad,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *VerifyFileResponse) Reset() {
+	*x = VerifyFileResponse{}
+	mi := &file_layout_v1_layout_proto_msgTypes[64]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *VerifyFileResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*VerifyFileResponse) ProtoMessage() {}
+
+func (x *VerifyFileResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_layout_v1_layout_proto_msgTypes[64]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use VerifyFileResponse.ProtoReflect.Descriptor instead.
+func (*VerifyFileResponse) Descriptor() ([]byte, []int) {
+	return file_layout_v1_layout_proto_rawDescGZIP(), []int{64}
+}
+
+func (x *VerifyFileResponse) GetChunks() uint64 {
+	if x != nil {
+		return x.Chunks
+	}
+	return 0
+}
+
+func (x *VerifyFileResponse) GetBad() []uint64 {
+	if x != nil {
+		return x.Bad
+	}
+	return nil
+}
+
+// SetFileVisibilityRequest makes user's account's live file with data_hash
+// public, an object's publish, or private again (private-reads-design.md
+// §5.2).
+type SetFileVisibilityRequest struct {
+	state    protoimpl.MessageState `protogen:"open.v1"`
+	User     string                 `protobuf:"bytes,1,opt,name=user,proto3" json:"user,omitempty"`                         // the signing key's address
+	DataHash []byte                 `protobuf:"bytes,2,opt,name=data_hash,json=dataHash,proto3" json:"data_hash,omitempty"` // 32 bytes
+	Public   bool                   `protobuf:"varint,3,opt,name=public,proto3" json:"public,omitempty"`
+	Object   bool                   `protobuf:"varint,4,opt,name=object,proto3" json:"object,omitempty"` // only with public: the pieces of the object list the file is open too (§6.3)
+	// authorization is user's Publish, PublishObject or Unpublish statement,
+	// from a relayer only (§5.3).
+	Authorization *RelayAuthorization `protobuf:"bytes,5,opt,name=authorization,proto3" json:"authorization,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SetFileVisibilityRequest) Reset() {
+	*x = SetFileVisibilityRequest{}
+	mi := &file_layout_v1_layout_proto_msgTypes[65]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SetFileVisibilityRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SetFileVisibilityRequest) ProtoMessage() {}
+
+func (x *SetFileVisibilityRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_layout_v1_layout_proto_msgTypes[65]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SetFileVisibilityRequest.ProtoReflect.Descriptor instead.
+func (*SetFileVisibilityRequest) Descriptor() ([]byte, []int) {
+	return file_layout_v1_layout_proto_rawDescGZIP(), []int{65}
+}
+
+func (x *SetFileVisibilityRequest) GetUser() string {
+	if x != nil {
+		return x.User
+	}
+	return ""
+}
+
+func (x *SetFileVisibilityRequest) GetDataHash() []byte {
+	if x != nil {
+		return x.DataHash
+	}
+	return nil
+}
+
+func (x *SetFileVisibilityRequest) GetPublic() bool {
+	if x != nil {
+		return x.Public
+	}
+	return false
+}
+
+func (x *SetFileVisibilityRequest) GetObject() bool {
+	if x != nil {
+		return x.Object
+	}
+	return false
+}
+
+func (x *SetFileVisibilityRequest) GetAuthorization() *RelayAuthorization {
+	if x != nil {
+		return x.Authorization
+	}
+	return nil
+}
+
+// SetFileVisibilityResponse is the file's visibility after the call, and the
+// account a public link bills (§8.2).
+type SetFileVisibilityResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	FileId        uint64                 `protobuf:"varint,1,opt,name=file_id,json=fileId,proto3" json:"file_id,omitempty"`
+	Public        bool                   `protobuf:"varint,2,opt,name=public,proto3" json:"public,omitempty"`
+	Object        bool                   `protobuf:"varint,3,opt,name=object,proto3" json:"object,omitempty"`
+	AccountId     string                 `protobuf:"bytes,4,opt,name=account_id,json=accountId,proto3" json:"account_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SetFileVisibilityResponse) Reset() {
+	*x = SetFileVisibilityResponse{}
+	mi := &file_layout_v1_layout_proto_msgTypes[66]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SetFileVisibilityResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SetFileVisibilityResponse) ProtoMessage() {}
+
+func (x *SetFileVisibilityResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_layout_v1_layout_proto_msgTypes[66]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SetFileVisibilityResponse.ProtoReflect.Descriptor instead.
+func (*SetFileVisibilityResponse) Descriptor() ([]byte, []int) {
+	return file_layout_v1_layout_proto_rawDescGZIP(), []int{66}
+}
+
+func (x *SetFileVisibilityResponse) GetFileId() uint64 {
+	if x != nil {
+		return x.FileId
+	}
+	return 0
+}
+
+func (x *SetFileVisibilityResponse) GetPublic() bool {
+	if x != nil {
+		return x.Public
+	}
+	return false
+}
+
+func (x *SetFileVisibilityResponse) GetObject() bool {
+	if x != nil {
+		return x.Object
+	}
+	return false
+}
+
+func (x *SetFileVisibilityResponse) GetAccountId() string {
+	if x != nil {
+		return x.AccountId
+	}
+	return ""
+}
+
+// EndReadGrantsRequest ends every read grant signed so far for user's
+// account's live file with data_hash (private-reads-design.md §6.4).
+type EndReadGrantsRequest struct {
+	state    protoimpl.MessageState `protogen:"open.v1"`
+	User     string                 `protobuf:"bytes,1,opt,name=user,proto3" json:"user,omitempty"`                         // the signing key's address
+	DataHash []byte                 `protobuf:"bytes,2,opt,name=data_hash,json=dataHash,proto3" json:"data_hash,omitempty"` // 32 bytes
+	// authorization is user's EndReadGrants statement, from a relayer only.
+	Authorization *RelayAuthorization `protobuf:"bytes,3,opt,name=authorization,proto3" json:"authorization,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *EndReadGrantsRequest) Reset() {
+	*x = EndReadGrantsRequest{}
+	mi := &file_layout_v1_layout_proto_msgTypes[67]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *EndReadGrantsRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*EndReadGrantsRequest) ProtoMessage() {}
+
+func (x *EndReadGrantsRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_layout_v1_layout_proto_msgTypes[67]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use EndReadGrantsRequest.ProtoReflect.Descriptor instead.
+func (*EndReadGrantsRequest) Descriptor() ([]byte, []int) {
+	return file_layout_v1_layout_proto_rawDescGZIP(), []int{67}
+}
+
+func (x *EndReadGrantsRequest) GetUser() string {
+	if x != nil {
+		return x.User
+	}
+	return ""
+}
+
+func (x *EndReadGrantsRequest) GetDataHash() []byte {
+	if x != nil {
+		return x.DataHash
+	}
+	return nil
+}
+
+func (x *EndReadGrantsRequest) GetAuthorization() *RelayAuthorization {
+	if x != nil {
+		return x.Authorization
+	}
+	return nil
+}
+
+// EndReadGrantsResponse is the file's grant cutoff after the call: a grant
+// signed at or before it grants nothing for the file.
+type EndReadGrantsResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	FileId        uint64                 `protobuf:"varint,1,opt,name=file_id,json=fileId,proto3" json:"file_id,omitempty"`
+	GrantsCutoff  int64                  `protobuf:"varint,2,opt,name=grants_cutoff,json=grantsCutoff,proto3" json:"grants_cutoff,omitempty"` // unix seconds
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *EndReadGrantsResponse) Reset() {
+	*x = EndReadGrantsResponse{}
+	mi := &file_layout_v1_layout_proto_msgTypes[68]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *EndReadGrantsResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*EndReadGrantsResponse) ProtoMessage() {}
+
+func (x *EndReadGrantsResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_layout_v1_layout_proto_msgTypes[68]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use EndReadGrantsResponse.ProtoReflect.Descriptor instead.
+func (*EndReadGrantsResponse) Descriptor() ([]byte, []int) {
+	return file_layout_v1_layout_proto_rawDescGZIP(), []int{68}
+}
+
+func (x *EndReadGrantsResponse) GetFileId() uint64 {
+	if x != nil {
+		return x.FileId
+	}
+	return 0
+}
+
+func (x *EndReadGrantsResponse) GetGrantsCutoff() int64 {
+	if x != nil {
+		return x.GrantsCutoff
+	}
+	return 0
+}
+
 var File_layout_v1_layout_proto protoreflect.FileDescriptor
 
-const file_layout_v1_layout_proto_rawDesc = "\x0a\x16layout/v1/layout.proto\x12\x09layout.v1\"\x12\x0a\x10GetLayoutRequest\"\xaa\x01\x0a\x11GetLayoutResponse\x12\x14\x0a\x05epoch\x18\x01 \x01(\x04R\x05epoch\x12\x0c\x0a\x01r\x18\x02 \x01(\x0dR\x01r\x12\x1d\x0a\x0achunk_size\x18\x03 \x01(\x03R\x09chunkSize\x12.\x0a\x08segments\x18\x04 \x03(\x0b2\x12.layout.v1.SegmentR\x08segments\x12\"\x0a\x0dmax_file_size\x18\x05 \x01(\x03R\x0bmaxFileSize\"S\x0a\x07Segment\x12\x1b\x0a\x09start_pos\x18\x01 \x01(\x04R\x08startPos\x12+\x0a\x07stripes\x18\x02 \x03(\x0b2\x11.layout.v1.StripeR\x07stripes\"/\x0a\x06Stripe\x12%\x0a\x05nodes\x18\x01 \x03(\x0b2\x0f.layout.v1.NodeR\x05nodes\"n\x0a\x04Node\x12\x1f\x0a\x0bprovider_id\x18\x01 \x01(\x04R\x0aproviderId\x12\x1a\x0a\x08endpoint\x18\x02 \x01(\x09R\x08endpoint\x12)\x0a\x10operator_address\x18\x03 \x01(\x09R\x0foperatorAddress\"\x87\x01\x0a\x11NextTokensRequest\x12\x14\x0a\x05count\x18\x01 \x01(\x0dR\x05count\x12\x17\x0a\x07file_id\x18\x02 \x01(\x04R\x06fileId\x12C\x0a\x0dauthorization\x18\x03 \x01(\x0b2\x1d.layout.v1.RelayAuthorizationR\x0dauthorization\"r\x0a\x12NextTokensResponse\x12\x1b\x0a\x09start_pos\x18\x01 \x01(\x04R\x08startPos\x12\x14\x0a\x05epoch\x18\x02 \x01(\x04R\x05epoch\x12)\x0a\x10write_capability\x18\x03 \x01(\x0cR\x0fwriteCapability\"\xb6\x01\x0a\x07Refusal\x120\x0a\x06reason\x18\x01 \x01(\x0e2\x18.layout.v1.RefusalReasonR\x06reason\x12\x14\x0a\x05retry\x18\x02 \x01(\x08R\x05retry\x12%\x0a\x0eaccount_reason\x18\x03 \x01(\x09R\x0daccountReason\x12\x1b\x0a\x09resets_at\x18\x04 \x01(\x03R\x08resetsAt\x12\x1f\x0a\x0bconsole_url\x18\x05 \x01(\x09R\x0aconsoleUrl\"\xf4\x01\x0a\x13SubmitUploadRequest\x12\x12\x0a\x04user\x18\x01 \x01(\x09R\x04user\x12\x1b\x0a\x09file_size\x18\x02 \x01(\x03R\x08fileSize\x12\x1b\x0a\x09data_hash\x18\x03 \x01(\x0cR\x08dataHash\x12!\x0a\x0cchunk_hashes\x18\x04 \x01(\x0cR\x0bchunkHashes\x12'\x0a\x02kv\x18\x05 \x01(\x0b2\x17.layout.v1.KVRecordSpecR\x02kv\x12C\x0a\x0dauthorization\x18\x06 \x01(\x0b2\x1d.layout.v1.RelayAuthorizationR\x0dauthorization\"\x89\x01\x0a\x12RelayAuthorization\x12\x1b\x0a\x09data_hash\x18\x01 \x01(\x0cR\x08dataHash\x12\x1b\x0a\x09file_size\x18\x02 \x01(\x04R\x08fileSize\x12\x1b\x0a\x09signed_at\x18\x03 \x01(\x04R\x08signedAt\x12\x1c\x0a\x09signature\x18\x04 \x01(\x0cR\x09signature\"(\x0a\x0cKVRecordSpec\x12\x18\x0a\x07streams\x18\x01 \x03(\x0cR\x07streams\"\xac\x01\x0a\x14SubmitUploadResponse\x12\x17\x0a\x07file_id\x18\x01 \x01(\x04R\x06fileId\x12\x1b\x0a\x09start_pos\x18\x02 \x01(\x04R\x08startPos\x12\x1d\x0a\x0achunk_size\x18\x03 \x01(\x03R\x09chunkSize\x12\x14\x0a\x05dedup\x18\x04 \x01(\x08R\x05dedup\x12)\x0a\x10write_capability\x18\x05 \x01(\x0cR\x0fwriteCapability\"\x93\x01\x0a\x15CompleteUploadRequest\x12\x17\x0a\x07file_id\x18\x01 \x01(\x04R\x06fileId\x12\x1c\x0a\x09positions\x18\x02 \x03(\x04R\x09positions\x12C\x0a\x0dauthorization\x18\x03 \x01(\x0b2\x1d.layout.v1.RelayAuthorizationR\x0dauthorization\"\xc6\x01\x0a\x0cProbeFailure\x12\x1a\x0a\x08position\x18\x01 \x01(\x04R\x08position\x12\x1a\x0a\x08endpoint\x18\x02 \x01(\x09R\x08endpoint\x12\x14\x0a\x05state\x18\x03 \x01(\x09R\x05state\x12 \x0a\x0bunreachable\x18\x04 \x01(\x08R\x0bunreachable\x12!\x0a\x0cepoch_behind\x18\x05 \x01(\x08R\x0bepochBehind\x12#\x0a\x0dhash_mismatch\x18\x06 \x01(\x08R\x0chashMismatch\"|\x0a\x16CompleteUploadResponse\x12-\x0a\x06status\x18\x01 \x01(\x0e2\x15.layout.v1.FileStatusR\x06status\x123\x0a\x08failures\x18\x02 \x03(\x0b2\x17.layout.v1.ProbeFailureR\x08failures\")\x0a\x0eGetFileRequest\x12\x17\x0a\x07file_id\x18\x01 \x01(\x04R\x06fileId\"\xec\x01\x0a\x0fGetFileResponse\x12\x12\x0a\x04user\x18\x01 \x01(\x09R\x04user\x12\x1b\x0a\x09file_size\x18\x02 \x01(\x03R\x08fileSize\x12\x1b\x0a\x09data_hash\x18\x03 \x01(\x0cR\x08dataHash\x12-\x0a\x06status\x18\x04 \x01(\x0e2\x15.layout.v1.FileStatusR\x06status\x12\x1c\x0a\x09positions\x18\x05 \x03(\x04R\x09positions\x12!\x0a\x0cchunk_hashes\x18\x06 \x01(\x0cR\x0bchunkHashes\x12\x1b\x0a\x09start_pos\x18\x07 \x01(\x04R\x08startPos\"3\x0a\x14GetFileByHashRequest\x12\x1b\x0a\x09data_hash\x18\x01 \x01(\x0cR\x08dataHash\"A\x0a\x08FileCopy\x12\x17\x0a\x07file_id\x18\x01 \x01(\x04R\x06fileId\x12\x1c\x0a\x09positions\x18\x02 \x03(\x04R\x09positions\"\xa3\x01\x0a\x15GetFileByHashResponse\x12\x1b\x0a\x09file_size\x18\x01 \x01(\x03R\x08fileSize\x12\x1d\x0a\x0achunk_size\x18\x02 \x01(\x03R\x09chunkSize\x12!\x0a\x0cchunk_hashes\x18\x03 \x01(\x0cR\x0bchunkHashes\x12+\x0a\x06copies\x18\x04 \x03(\x0b2\x13.layout.v1.FileCopyR\x06copies\"\xa7\x01\x0a\x10ListFilesRequest\x12\x12\x0a\x04user\x18\x01 \x01(\x09R\x04user\x12\x14\x0a\x05limit\x18\x02 \x01(\x0dR\x05limit\x12$\x0a\x0ebefore_file_id\x18\x03 \x01(\x04R\x0cbeforeFileId\x12C\x0a\x0dauthorization\x18\x04 \x01(\x0b2\x1d.layout.v1.RelayAuthorizationR\x0dauthorization\"\x82\x01\x0a\x0aListedFile\x12\x17\x0a\x07file_id\x18\x01 \x01(\x04R\x06fileId\x12\x1b\x0a\x09data_hash\x18\x02 \x01(\x0cR\x08dataHash\x12\x1b\x0a\x09file_size\x18\x03 \x01(\x03R\x08fileSize\x12!\x0a\x0cavailable_at\x18\x04 \x01(\x03R\x0bavailableAt\"o\x0a\x11ListFilesResponse\x12+\x0a\x05files\x18\x01 \x03(\x0b2\x15.layout.v1.ListedFileR\x05files\x12-\x0a\x13next_before_file_id\x18\x02 \x01(\x04R\x10nextBeforeFileId\"\x89\x01\x0a\x11DeleteFileRequest\x12\x12\x0a\x04user\x18\x01 \x01(\x09R\x04user\x12\x1b\x0a\x09data_hash\x18\x02 \x01(\x0cR\x08dataHash\x12C\x0a\x0dauthorization\x18\x03 \x01(\x0b2\x1d.layout.v1.RelayAuthorizationR\x0dauthorization\"\x87\x01\x0a\x12DeleteFileResponse\x12\x17\x0a\x07file_id\x18\x01 \x01(\x04R\x06fileId\x12\x1d\x0a\x0adeleted_at\x18\x02 \x01(\x03R\x09deletedAt\x12\x1f\x0a\x0bdeleted_now\x18\x03 \x01(\x08R\x0adeletedNow\x12\x18\x0a\x07erasing\x18\x04 \x01(\x04R\x07erasing\"j\x0a\x12ReplaceNodeRequest\x12(\x0a\x10dead_provider_id\x18\x01 \x01(\x04R\x0edeadProviderId\x12*\x0a\x08new_node\x18\x02 \x01(\x0b2\x0f.layout.v1.NodeR\x07newNode\"+\x0a\x13ReplaceNodeResponse\x12\x14\x0a\x05epoch\x18\x01 \x01(\x04R\x05epoch\"@\x0a\x11AddStripesRequest\x12+\x0a\x07stripes\x18\x01 \x03(\x0b2\x11.layout.v1.StripeR\x07stripes\"O\x0a\x12AddStripesResponse\x12\x14\x0a\x05epoch\x18\x01 \x01(\x04R\x05epoch\x12#\x0a\x0dsegment_start\x18\x02 \x01(\x04R\x0csegmentStart\"\x1a\x0a\x18GetReconfigStatusRequest\"\xae\x01\x0a\x11CapacityNodeUsage\x12\x1f\x0a\x0bprovider_id\x18\x01 \x01(\x04R\x0aproviderId\x12\x1a\x0a\x08endpoint\x18\x02 \x01(\x09R\x08endpoint\x12\x1d\x0a\x0aused_bytes\x18\x03 \x01(\x04R\x09usedBytes\x12\x1f\x0a\x0bquota_bytes\x18\x04 \x01(\x04R\x0aquotaBytes\x12\x1c\x0a\x09reachable\x18\x05 \x01(\x08R\x09reachable\"k\x0a\x0fCapacityTrigger\x12\x1f\x0a\x0bprovider_id\x18\x01 \x01(\x04R\x0aproviderId\x12\x14\x0a\x05epoch\x18\x02 \x01(\x04R\x05epoch\x12!\x0a\x0ctriggered_at\x18\x03 \x01(\x03R\x0btriggeredAt\"\xb4\x03\x0a\x19GetReconfigStatusResponse\x12\x14\x0a\x05epoch\x18\x01 \x01(\x04R\x05epoch\x12.\x0a\x05state\x18\x02 \x01(\x0e2\x18.layout.v1.ReconfigStateR\x05state\x12\x1c\x0a\x09operation\x18\x03 \x01(\x09R\x09operation\x12;\x0a\x0anode_usage\x18\x04 \x03(\x0b2\x1c.layout.v1.CapacityNodeUsageR\x09nodeUsage\x12F\x0a\x11last_auto_trigger\x18\x05 \x01(\x0b2\x1a.layout.v1.CapacityTriggerR\x0flastAutoTrigger\x12-\x0a\x12capacity_suspended\x18\x06 \x01(\x08R\x11capacitySuspended\x126\x0a\x0bnode_health\x18\x07 \x03(\x0b2\x15.layout.v1.NodeHealthR\x0anodeHealth\x12G\x0a\x11replacement_holds\x18\x08 \x03(\x0b2\x1a.layout.v1.ReplacementHoldR\x10replacementHolds\"H\x0a\x0fReplacementHold\x12\x1f\x0a\x0bprovider_id\x18\x01 \x01(\x04R\x0aproviderId\x12\x14\x0a\x05until\x18\x02 \x01(\x03R\x05until\"\xab\x01\x0a\x0aNodeHealth\x12\x1f\x0a\x0bprovider_id\x18\x01 \x01(\x04R\x0aproviderId\x12\x1a\x0a\x08endpoint\x18\x02 \x01(\x09R\x08endpoint\x12\x0e\x0a\x02up\x18\x03 \x01(\x08R\x02up\x121\x0a\x14consecutive_failures\x18\x04 \x01(\x0dR\x13consecutiveFailures\x12\x1d\x0a\x0adown_since\x18\x05 \x01(\x03R\x09downSince\"\x17\x0a\x15ResumeReconfigRequest\"|\x0a\x16ResumeReconfigResponse\x12\x14\x0a\x05epoch\x18\x01 \x01(\x04R\x05epoch\x12.\x0a\x05state\x18\x02 \x01(\x0e2\x18.layout.v1.ReconfigStateR\x05state\x12\x1c\x0a\x09operation\x18\x03 \x01(\x09R\x09operation\"\x16\x0a\x14AbortReconfigRequest\"-\x0a\x15AbortReconfigResponse\x12\x14\x0a\x05epoch\x18\x01 \x01(\x04R\x05epoch\"[\x0a\x15UpdateEndpointRequest\x12\x1f\x0a\x0bprovider_id\x18\x01 \x01(\x04R\x0aproviderId\x12!\x0a\x0cnew_endpoint\x18\x02 \x01(\x09R\x0bnewEndpoint\".\x0a\x16UpdateEndpointResponse\x12\x14\x0a\x05epoch\x18\x01 \x01(\x04R\x05epoch\"R\x0a\x13AnnounceNodeRequest\x12\x1f\x0a\x0bprovider_id\x18\x01 \x01(\x04R\x0aproviderId\x12\x1a\x0a\x08endpoint\x18\x02 \x01(\x09R\x08endpoint\"\x16\x0a\x14AnnounceNodeResponse\";\x0a\x18RemoveStandbyNodeRequest\x12\x1f\x0a\x0bprovider_id\x18\x01 \x01(\x04R\x0aproviderId\"5\x0a\x19RemoveStandbyNodeResponse\x12\x18\x0a\x07removed\x18\x01 \x01(\x08R\x07removed\"O\x0a\x16HoldReplacementRequest\x12\x1f\x0a\x0bprovider_id\x18\x01 \x01(\x04R\x0aproviderId\x12\x14\x0a\x05until\x18\x02 \x01(\x03R\x05until\"5\x0a\x17HoldReplacementResponse\x12\x1a\x0a\x08released\x18\x01 \x01(\x08R\x08released\"\xad\x01\x0a\x1bAuthorizeHotDownloadRequest\x12\x1b\x0a\x09data_hash\x18\x01 \x01(\x0cR\x08dataHash\x12C\x0a\x0dauthorization\x18\x02 \x01(\x0b2\x1d.layout.v1.RelayAuthorizationR\x0dauthorization\x12,\x0a\x12avoid_provider_ids\x18\x03 \x03(\x04R\x10avoidProviderIds\"\xd5\x02\x0a\x1cAuthorizeHotDownloadResponse\x12\x1f\x0a\x0bprovider_id\x18\x02 \x01(\x04R\x0aproviderId\x12\x10\x0a\x03url\x18\x03 \x01(\x09R\x03url\x12\x1b\x0a\x09file_size\x18\x04 \x01(\x04R\x08fileSize\x12\x1d\x0a\x0achunk_size\x18\x05 \x01(\x04R\x09chunkSize\x12\x1d\x0a\x0aexpires_at\x18\x06 \x01(\x04R\x09expiresAt\x12\x1b\x0a\x09ticket_id\x18\x07 \x01(\x0cR\x08ticketId\x12\x1d\x0a\x0aaccount_id\x18\x08 \x01(\x09R\x09accountId\x12!\x0a\x0cprincipal_id\x18\x09 \x01(\x09R\x0bprincipalId\x12\x15\x0a\x06key_id\x18\x0a \x01(\x09R\x05keyId\x12\x1b\x0a\x09max_bytes\x18\x0b \x01(\x04R\x08maxBytes\x12\x14\x0a\x05nonce\x18\x0c \x01(\x04R\x05nonce\"m\x0a\x12GetStandingRequest\x12\x12\x0a\x04user\x18\x01 \x01(\x09R\x04user\x12C\x0a\x0dauthorization\x18\x02 \x01(\x0b2\x1d.layout.v1.RelayAuthorizationR\x0dauthorization\"\xb2\x02\x0a\x13GetStandingResponse\x12\x1d\x0a\x0aaccount_id\x18\x08 \x01(\x09R\x09accountId\x12!\x0a\x0cprincipal_id\x18\x09 \x01(\x09R\x0bprincipalId\x12\x15\x0a\x06key_id\x18\x0a \x01(\x09R\x05keyId\x12\x18\x0a\x07verdict\x18\x0b \x01(\x09R\x07verdict\x12\x16\x0a\x06reason\x18\x0c \x01(\x09R\x06reason\x12\x1b\x0a\x09resets_at\x18\x0d \x01(\x03R\x08resetsAt\x12.\x0a\x10allowance_micros\x18\x0e \x01(\x03H\x00R\x0fallowanceMicros\x88\x01\x01\x12.\x0a\x05payer\x18\x0f \x01(\x0b2\x18.layout.v1.PayerStandingR\x05payerB\x13\x0a\x11_allowance_micros\"\xad\x01\x0a\x0dPayerStanding\x12\x19\x0a\x08payer_id\x18\x01 \x01(\x09R\x07payerId\x12\x1f\x0a\x0blive_micros\x18\x02 \x01(\x03R\x0aliveMicros\x12)\x0a\x10recurring_micros\x18\x03 \x01(\x03R\x0frecurringMicros\x12\x1f\x0a\x0brunway_secs\x18\x04 \x01(\x03R\x0arunwaySecs\x12\x14\x0a\x05lasts\x18\x05 \x01(\x08R\x05lasts\"\x12\x0a\x10GetPricesRequest\"\xbd\x01\x0a\x11GetPricesResponse\x12!\x0a\x0cwindow_start\x18\x01 \x01(\x03R\x0bwindowStart\x12<\x0a\x1bstorage_micros_per_tib_hour\x18\x02 \x01(\x03R\x17storageMicrosPerTibHour\x12+\x0a\x12hot_micros_per_gib\x18\x03 \x01(\x03R\x0fhotMicrosPerGib\x12\x1a\x0a\x08replicas\x18\x04 \x01(\x0dR\x08replicas\"X\x0a\x0eHotTicketUsage\x12\x1b\x0a\x09ticket_id\x18\x01 \x01(\x0cR\x08ticketId\x12)\x0a\x10cumulative_bytes\x18\x02 \x01(\x04R\x0fcumulativeBytes\"\xbd\x01\x0a\x15ReportHotUsageRequest\x12\x10\x0a\x03url\x18\x01 \x01(\x09R\x03url\x12\x1f\x0a\x0bmax_streams\x18\x02 \x01(\x0dR\x0amaxStreams\x12\x18\x0a\x07streams\x18\x03 \x01(\x0dR\x07streams\x12&\x0a\x0ffree_disk_bytes\x18\x04 \x01(\x04R\x0dfreeDiskBytes\x12/\x0a\x05usage\x18\x05 \x03(\x0b2\x19.layout.v1.HotTicketUsageR\x05usage\"m\x0a\x16ReportHotUsageResponse\x12.\x0a\x13deleted_data_hashes\x18\x01 \x03(\x0cR\x11deletedDataHashes\x12#\x0a\x0drefused_lines\x18\x02 \x01(\x0dR\x0crefusedLines\"8\x0a\x15FilesAvailableRequest\x12\x1f\x0a\x0bdata_hashes\x18\x01 \x03(\x0cR\x0adataHashes\"6\x0a\x16FilesAvailableResponse\x12\x1c\x0a\x09available\x18\x01 \x03(\x08R\x09available*\xaa\x05\x0a\x0dRefusalReason\x12\x1e\x0a\x1aREFUSAL_REASON_UNSPECIFIED\x10\x00\x12#\x0a\x1fREFUSAL_REASON_RECONFIG_PENDING\x10\x01\x12\x1e\x0a\x1aREFUSAL_REASON_STRIPE_DOWN\x10\x02\x12\x1f\x0a\x1bREFUSAL_REASON_RETRY_BUDGET\x10\x03\x12\x1e\x0a\x1aREFUSAL_REASON_PENDING_CAP\x10\x04\x12 \x0a\x1cREFUSAL_REASON_KV_RECORD_CAP\x10\x05\x12!\x0a\x1dREFUSAL_REASON_STREAM_UNKNOWN\x10\x06\x12!\x0a\x1dREFUSAL_REASON_STREAM_DROPPED\x10\x08\x12\x1f\x0a\x1bREFUSAL_REASON_NOT_A_WRITER\x10\x09\x12%\x0a!REFUSAL_REASON_RECORD_UNAVAILABLE\x10\x0c\x12!\x0a\x1dREFUSAL_REASON_FORMAT_VERSION\x10\x0d\x12\x1e\x0a\x1aREFUSAL_REASON_DECLARATION\x10\x0e\x12\x1b\x0a\x17REFUSAL_REASON_RELEASED\x10\x0f\x12(\x0a$REFUSAL_REASON_AUTHORIZATION_MISSING\x10\x10\x12(\x0a$REFUSAL_REASON_AUTHORIZATION_INVALID\x10\x11\x12(\x0a$REFUSAL_REASON_AUTHORIZATION_EXPIRED\x10\x12\x12)\x0a%REFUSAL_REASON_AUTHORIZATION_MISMATCH\x10\x13\x12\x1e\x0a\x1aREFUSAL_REASON_NO_HOT_NODE\x10\x14\x12\x1a\x0a\x16REFUSAL_REASON_ACCOUNT\x10\x15*]\x0a\x0aFileStatus\x12\x1b\x0a\x17FILE_STATUS_UNSPECIFIED\x10\x00\x12\x17\x0a\x13FILE_STATUS_PENDING\x10\x01\x12\x19\x0a\x15FILE_STATUS_AVAILABLE\x10\x02*\x87\x01\x0a\x0dReconfigState\x12\x1e\x0a\x1aRECONFIG_STATE_UNSPECIFIED\x10\x00\x12\x19\x0a\x15RECONFIG_STATE_ACTIVE\x10\x01\x12\x1a\x0a\x16RECONFIG_STATE_SEALING\x10\x02\x12\x1f\x0a\x1bRECONFIG_STATE_TRANSFERRING\x10\x032\xa6\x0e\x0a\x0dLayoutService\x12F\x0a\x09GetLayout\x12\x1b.layout.v1.GetLayoutRequest\x1a\x1c.layout.v1.GetLayoutResponse\x12I\x0a\x0aNextTokens\x12\x1c.layout.v1.NextTokensRequest\x1a\x1d.layout.v1.NextTokensResponse\x12O\x0a\x0cSubmitUpload\x12\x1e.layout.v1.SubmitUploadRequest\x1a\x1f.layout.v1.SubmitUploadResponse\x12U\x0a\x0eCompleteUpload\x12 .layout.v1.CompleteUploadRequest\x1a!.layout.v1.CompleteUploadResponse\x12@\x0a\x07GetFile\x12\x19.layout.v1.GetFileRequest\x1a\x1a.layout.v1.GetFileResponse\x12R\x0a\x0dGetFileByHash\x12\x1f.layout.v1.GetFileByHashRequest\x1a .layout.v1.GetFileByHashResponse\x12F\x0a\x09ListFiles\x12\x1b.layout.v1.ListFilesRequest\x1a\x1c.layout.v1.ListFilesResponse\x12I\x0a\x0aDeleteFile\x12\x1c.layout.v1.DeleteFileRequest\x1a\x1d.layout.v1.DeleteFileResponse\x12L\x0a\x0bReplaceNode\x12\x1d.layout.v1.ReplaceNodeRequest\x1a\x1e.layout.v1.ReplaceNodeResponse\x12I\x0a\x0aAddStripes\x12\x1c.layout.v1.AddStripesRequest\x1a\x1d.layout.v1.AddStripesResponse\x12^\x0a\x11GetReconfigStatus\x12#.layout.v1.GetReconfigStatusRequest\x1a$.layout.v1.GetReconfigStatusResponse\x12U\x0a\x0eResumeReconfig\x12 .layout.v1.ResumeReconfigRequest\x1a!.layout.v1.ResumeReconfigResponse\x12R\x0a\x0dAbortReconfig\x12\x1f.layout.v1.AbortReconfigRequest\x1a .layout.v1.AbortReconfigResponse\x12U\x0a\x0eUpdateEndpoint\x12 .layout.v1.UpdateEndpointRequest\x1a!.layout.v1.UpdateEndpointResponse\x12O\x0a\x0cAnnounceNode\x12\x1e.layout.v1.AnnounceNodeRequest\x1a\x1f.layout.v1.AnnounceNodeResponse\x12^\x0a\x11RemoveStandbyNode\x12#.layout.v1.RemoveStandbyNodeRequest\x1a$.layout.v1.RemoveStandbyNodeResponse\x12X\x0a\x0fHoldReplacement\x12!.layout.v1.HoldReplacementRequest\x1a\".layout.v1.HoldReplacementResponse\x12g\x0a\x14AuthorizeHotDownload\x12&.layout.v1.AuthorizeHotDownloadRequest\x1a'.layout.v1.AuthorizeHotDownloadResponse\x12L\x0a\x0bGetStanding\x12\x1d.layout.v1.GetStandingRequest\x1a\x1e.layout.v1.GetStandingResponse\x12U\x0a\x0eReportHotUsage\x12 .layout.v1.ReportHotUsageRequest\x1a!.layout.v1.ReportHotUsageResponse\x12U\x0a\x0eFilesAvailable\x12 .layout.v1.FilesAvailableRequest\x1a!.layout.v1.FilesAvailableResponse\x12F\x0a\x09GetPrices\x12\x1b.layout.v1.GetPricesRequest\x1a\x1c.layout.v1.GetPricesResponseBYZWgithub.com/0gfoundation/0g-storage-v2-sdk/0g-storage-common/proto/gen/layoutv1;layoutv1b\x06proto3"
+const file_layout_v1_layout_proto_rawDesc = "\x0a\x16layout/v1/layout.proto\x12\x09layout.v1\"\x12\x0a\x10GetLayoutRequest\"\xaa\x01\x0a\x11GetLayoutResponse\x12\x14\x0a\x05epoch\x18\x01 \x01(\x04R\x05epoch\x12\x0c\x0a\x01r\x18\x02 \x01(\x0dR\x01r\x12\x1d\x0a\x0achunk_size\x18\x03 \x01(\x03R\x09chunkSize\x12.\x0a\x08segments\x18\x04 \x03(\x0b2\x12.layout.v1.SegmentR\x08segments\x12\"\x0a\x0dmax_file_size\x18\x05 \x01(\x03R\x0bmaxFileSize\"S\x0a\x07Segment\x12\x1b\x0a\x09start_pos\x18\x01 \x01(\x04R\x08startPos\x12+\x0a\x07stripes\x18\x02 \x03(\x0b2\x11.layout.v1.StripeR\x07stripes\"/\x0a\x06Stripe\x12%\x0a\x05nodes\x18\x01 \x03(\x0b2\x0f.layout.v1.NodeR\x05nodes\"n\x0a\x04Node\x12\x1f\x0a\x0bprovider_id\x18\x01 \x01(\x04R\x0aproviderId\x12\x1a\x0a\x08endpoint\x18\x02 \x01(\x09R\x08endpoint\x12)\x0a\x10operator_address\x18\x03 \x01(\x09R\x0foperatorAddress\"\x87\x01\x0a\x11NextTokensRequest\x12\x14\x0a\x05count\x18\x01 \x01(\x0dR\x05count\x12\x17\x0a\x07file_id\x18\x02 \x01(\x04R\x06fileId\x12C\x0a\x0dauthorization\x18\x03 \x01(\x0b2\x1d.layout.v1.RelayAuthorizationR\x0dauthorization\"r\x0a\x12NextTokensResponse\x12\x1b\x0a\x09start_pos\x18\x01 \x01(\x04R\x08startPos\x12\x14\x0a\x05epoch\x18\x02 \x01(\x04R\x05epoch\x12)\x0a\x10write_capability\x18\x03 \x01(\x0cR\x0fwriteCapability\"\xd5\x01\x0a\x07Refusal\x120\x0a\x06reason\x18\x01 \x01(\x0e2\x18.layout.v1.RefusalReasonR\x06reason\x12\x14\x0a\x05retry\x18\x02 \x01(\x08R\x05retry\x12%\x0a\x0eaccount_reason\x18\x03 \x01(\x09R\x0daccountReason\x12\x1b\x0a\x09resets_at\x18\x04 \x01(\x03R\x08resetsAt\x12\x1f\x0a\x0bconsole_url\x18\x05 \x01(\x09R\x0aconsoleUrl\x12\x1d\x0a\x0achanged_at\x18\x06 \x01(\x03R\x09changedAt\"\xf4\x01\x0a\x13SubmitUploadRequest\x12\x12\x0a\x04user\x18\x01 \x01(\x09R\x04user\x12\x1b\x0a\x09file_size\x18\x02 \x01(\x03R\x08fileSize\x12\x1b\x0a\x09data_hash\x18\x03 \x01(\x0cR\x08dataHash\x12!\x0a\x0cchunk_hashes\x18\x04 \x01(\x0cR\x0bchunkHashes\x12'\x0a\x02kv\x18\x05 \x01(\x0b2\x17.layout.v1.KVRecordSpecR\x02kv\x12C\x0a\x0dauthorization\x18\x06 \x01(\x0b2\x1d.layout.v1.RelayAuthorizationR\x0dauthorization\"\x89\x01\x0a\x12RelayAuthorization\x12\x1b\x0a\x09data_hash\x18\x01 \x01(\x0cR\x08dataHash\x12\x1b\x0a\x09file_size\x18\x02 \x01(\x04R\x08fileSize\x12\x1b\x0a\x09signed_at\x18\x03 \x01(\x04R\x08signedAt\x12\x1c\x0a\x09signature\x18\x04 \x01(\x0cR\x09signature\"\x9a\x01\x0a\x09ReadGrant\x12\x1b\x0a\x09data_hash\x18\x01 \x01(\x0cR\x08dataHash\x12\x1b\x0a\x09signed_at\x18\x02 \x01(\x04R\x08signedAt\x12\x1d\x0a\x0aexpires_at\x18\x03 \x01(\x04R\x09expiresAt\x12\x1c\x0a\x09signature\x18\x04 \x01(\x0cR\x09signature\x12\x16\x0a\x06object\x18\x05 \x01(\x08R\x06object\"t\x0a\x0aReadTicket\x12\x1b\x0a\x09start_pos\x18\x01 \x01(\x04R\x08startPos\x12\x14\x0a\x05count\x18\x02 \x01(\x04R\x05count\x12\x14\x0a\x05token\x18\x03 \x01(\x0cR\x05token\x12\x1d\x0a\x0aexpires_at\x18\x04 \x01(\x04R\x09expiresAt\"(\x0a\x0cKVRecordSpec\x12\x18\x0a\x07streams\x18\x01 \x03(\x0cR\x07streams\"\xac\x01\x0a\x14SubmitUploadResponse\x12\x17\x0a\x07file_id\x18\x01 \x01(\x04R\x06fileId\x12\x1b\x0a\x09start_pos\x18\x02 \x01(\x04R\x08startPos\x12\x1d\x0a\x0achunk_size\x18\x03 \x01(\x03R\x09chunkSize\x12\x14\x0a\x05dedup\x18\x04 \x01(\x08R\x05dedup\x12)\x0a\x10write_capability\x18\x05 \x01(\x0cR\x0fwriteCapability\"\x93\x01\x0a\x15CompleteUploadRequest\x12\x17\x0a\x07file_id\x18\x01 \x01(\x04R\x06fileId\x12\x1c\x0a\x09positions\x18\x02 \x03(\x04R\x09positions\x12C\x0a\x0dauthorization\x18\x03 \x01(\x0b2\x1d.layout.v1.RelayAuthorizationR\x0dauthorization\"\xc6\x01\x0a\x0cProbeFailure\x12\x1a\x0a\x08position\x18\x01 \x01(\x04R\x08position\x12\x1a\x0a\x08endpoint\x18\x02 \x01(\x09R\x08endpoint\x12\x14\x0a\x05state\x18\x03 \x01(\x09R\x05state\x12 \x0a\x0bunreachable\x18\x04 \x01(\x08R\x0bunreachable\x12!\x0a\x0cepoch_behind\x18\x05 \x01(\x08R\x0bepochBehind\x12#\x0a\x0dhash_mismatch\x18\x06 \x01(\x08R\x0chashMismatch\"|\x0a\x16CompleteUploadResponse\x12-\x0a\x06status\x18\x01 \x01(\x0e2\x15.layout.v1.FileStatusR\x06status\x123\x0a\x08failures\x18\x02 \x03(\x0b2\x17.layout.v1.ProbeFailureR\x08failures\")\x0a\x0eGetFileRequest\x12\x17\x0a\x07file_id\x18\x01 \x01(\x04R\x06fileId\"\xb2\x02\x0a\x0fGetFileResponse\x12\x12\x0a\x04user\x18\x01 \x01(\x09R\x04user\x12\x1b\x0a\x09file_size\x18\x02 \x01(\x03R\x08fileSize\x12\x1b\x0a\x09data_hash\x18\x03 \x01(\x0cR\x08dataHash\x12-\x0a\x06status\x18\x04 \x01(\x0e2\x15.layout.v1.FileStatusR\x06status\x12\x1c\x0a\x09positions\x18\x05 \x03(\x04R\x09positions\x12!\x0a\x0cchunk_hashes\x18\x06 \x01(\x0cR\x0bchunkHashes\x12\x1b\x0a\x09start_pos\x18\x07 \x01(\x04R\x08startPos\x12!\x0a\x0csubmitted_at\x18\x08 \x01(\x03R\x0bsubmittedAt\x12!\x0a\x0cavailable_at\x18\x09 \x01(\x03R\x0bavailableAt\"3\x0a\x14GetFileByHashRequest\x12\x1b\x0a\x09data_hash\x18\x01 \x01(\x0cR\x08dataHash\"r\x0a\x08FileCopy\x12\x17\x0a\x07file_id\x18\x01 \x01(\x04R\x06fileId\x12\x1c\x0a\x09positions\x18\x02 \x03(\x04R\x09positions\x12/\x0a\x07tickets\x18\x03 \x03(\x0b2\x15.layout.v1.ReadTicketR\x07tickets\"\xa3\x01\x0a\x15GetFileByHashResponse\x12\x1b\x0a\x09file_size\x18\x01 \x01(\x03R\x08fileSize\x12\x1d\x0a\x0achunk_size\x18\x02 \x01(\x03R\x09chunkSize\x12!\x0a\x0cchunk_hashes\x18\x03 \x01(\x0cR\x0bchunkHashes\x12+\x0a\x06copies\x18\x04 \x03(\x0b2\x13.layout.v1.FileCopyR\x06copies\"\xa7\x01\x0a\x10ListFilesRequest\x12\x12\x0a\x04user\x18\x01 \x01(\x09R\x04user\x12\x14\x0a\x05limit\x18\x02 \x01(\x0dR\x05limit\x12$\x0a\x0ebefore_file_id\x18\x03 \x01(\x04R\x0cbeforeFileId\x12C\x0a\x0dauthorization\x18\x04 \x01(\x0b2\x1d.layout.v1.RelayAuthorizationR\x0dauthorization\"\xb2\x01\x0a\x0aListedFile\x12\x17\x0a\x07file_id\x18\x01 \x01(\x04R\x06fileId\x12\x1b\x0a\x09data_hash\x18\x02 \x01(\x0cR\x08dataHash\x12\x1b\x0a\x09file_size\x18\x03 \x01(\x03R\x08fileSize\x12!\x0a\x0cavailable_at\x18\x04 \x01(\x03R\x0bavailableAt\x12\x16\x0a\x06public\x18\x05 \x01(\x08R\x06public\x12\x16\x0a\x06object\x18\x06 \x01(\x08R\x06object\"o\x0a\x11ListFilesResponse\x12+\x0a\x05files\x18\x01 \x03(\x0b2\x15.layout.v1.ListedFileR\x05files\x12-\x0a\x13next_before_file_id\x18\x02 \x01(\x04R\x10nextBeforeFileId\"\x89\x01\x0a\x11DeleteFileRequest\x12\x12\x0a\x04user\x18\x01 \x01(\x09R\x04user\x12\x1b\x0a\x09data_hash\x18\x02 \x01(\x0cR\x08dataHash\x12C\x0a\x0dauthorization\x18\x03 \x01(\x0b2\x1d.layout.v1.RelayAuthorizationR\x0dauthorization\"\x87\x01\x0a\x12DeleteFileResponse\x12\x17\x0a\x07file_id\x18\x01 \x01(\x04R\x06fileId\x12\x1d\x0a\x0adeleted_at\x18\x02 \x01(\x03R\x09deletedAt\x12\x1f\x0a\x0bdeleted_now\x18\x03 \x01(\x08R\x0adeletedNow\x12\x18\x0a\x07erasing\x18\x04 \x01(\x04R\x07erasing\"j\x0a\x12ReplaceNodeRequest\x12(\x0a\x10dead_provider_id\x18\x01 \x01(\x04R\x0edeadProviderId\x12*\x0a\x08new_node\x18\x02 \x01(\x0b2\x0f.layout.v1.NodeR\x07newNode\"+\x0a\x13ReplaceNodeResponse\x12\x14\x0a\x05epoch\x18\x01 \x01(\x04R\x05epoch\"@\x0a\x11AddStripesRequest\x12+\x0a\x07stripes\x18\x01 \x03(\x0b2\x11.layout.v1.StripeR\x07stripes\"O\x0a\x12AddStripesResponse\x12\x14\x0a\x05epoch\x18\x01 \x01(\x04R\x05epoch\x12#\x0a\x0dsegment_start\x18\x02 \x01(\x04R\x0csegmentStart\"\x1a\x0a\x18GetReconfigStatusRequest\"\xae\x01\x0a\x11CapacityNodeUsage\x12\x1f\x0a\x0bprovider_id\x18\x01 \x01(\x04R\x0aproviderId\x12\x1a\x0a\x08endpoint\x18\x02 \x01(\x09R\x08endpoint\x12\x1d\x0a\x0aused_bytes\x18\x03 \x01(\x04R\x09usedBytes\x12\x1f\x0a\x0bquota_bytes\x18\x04 \x01(\x04R\x0aquotaBytes\x12\x1c\x0a\x09reachable\x18\x05 \x01(\x08R\x09reachable\"k\x0a\x0fCapacityTrigger\x12\x1f\x0a\x0bprovider_id\x18\x01 \x01(\x04R\x0aproviderId\x12\x14\x0a\x05epoch\x18\x02 \x01(\x04R\x05epoch\x12!\x0a\x0ctriggered_at\x18\x03 \x01(\x03R\x0btriggeredAt\"\xb4\x03\x0a\x19GetReconfigStatusResponse\x12\x14\x0a\x05epoch\x18\x01 \x01(\x04R\x05epoch\x12.\x0a\x05state\x18\x02 \x01(\x0e2\x18.layout.v1.ReconfigStateR\x05state\x12\x1c\x0a\x09operation\x18\x03 \x01(\x09R\x09operation\x12;\x0a\x0anode_usage\x18\x04 \x03(\x0b2\x1c.layout.v1.CapacityNodeUsageR\x09nodeUsage\x12F\x0a\x11last_auto_trigger\x18\x05 \x01(\x0b2\x1a.layout.v1.CapacityTriggerR\x0flastAutoTrigger\x12-\x0a\x12capacity_suspended\x18\x06 \x01(\x08R\x11capacitySuspended\x126\x0a\x0bnode_health\x18\x07 \x03(\x0b2\x15.layout.v1.NodeHealthR\x0anodeHealth\x12G\x0a\x11replacement_holds\x18\x08 \x03(\x0b2\x1a.layout.v1.ReplacementHoldR\x10replacementHolds\"H\x0a\x0fReplacementHold\x12\x1f\x0a\x0bprovider_id\x18\x01 \x01(\x04R\x0aproviderId\x12\x14\x0a\x05until\x18\x02 \x01(\x03R\x05until\"\xab\x01\x0a\x0aNodeHealth\x12\x1f\x0a\x0bprovider_id\x18\x01 \x01(\x04R\x0aproviderId\x12\x1a\x0a\x08endpoint\x18\x02 \x01(\x09R\x08endpoint\x12\x0e\x0a\x02up\x18\x03 \x01(\x08R\x02up\x121\x0a\x14consecutive_failures\x18\x04 \x01(\x0dR\x13consecutiveFailures\x12\x1d\x0a\x0adown_since\x18\x05 \x01(\x03R\x09downSince\"\x17\x0a\x15ResumeReconfigRequest\"|\x0a\x16ResumeReconfigResponse\x12\x14\x0a\x05epoch\x18\x01 \x01(\x04R\x05epoch\x12.\x0a\x05state\x18\x02 \x01(\x0e2\x18.layout.v1.ReconfigStateR\x05state\x12\x1c\x0a\x09operation\x18\x03 \x01(\x09R\x09operation\"\x16\x0a\x14AbortReconfigRequest\"-\x0a\x15AbortReconfigResponse\x12\x14\x0a\x05epoch\x18\x01 \x01(\x04R\x05epoch\"[\x0a\x15UpdateEndpointRequest\x12\x1f\x0a\x0bprovider_id\x18\x01 \x01(\x04R\x0aproviderId\x12!\x0a\x0cnew_endpoint\x18\x02 \x01(\x09R\x0bnewEndpoint\".\x0a\x16UpdateEndpointResponse\x12\x14\x0a\x05epoch\x18\x01 \x01(\x04R\x05epoch\"R\x0a\x13AnnounceNodeRequest\x12\x1f\x0a\x0bprovider_id\x18\x01 \x01(\x04R\x0aproviderId\x12\x1a\x0a\x08endpoint\x18\x02 \x01(\x09R\x08endpoint\"\x16\x0a\x14AnnounceNodeResponse\";\x0a\x18RemoveStandbyNodeRequest\x12\x1f\x0a\x0bprovider_id\x18\x01 \x01(\x04R\x0aproviderId\"5\x0a\x19RemoveStandbyNodeResponse\x12\x18\x0a\x07removed\x18\x01 \x01(\x08R\x07removed\"O\x0a\x16HoldReplacementRequest\x12\x1f\x0a\x0bprovider_id\x18\x01 \x01(\x04R\x0aproviderId\x12\x14\x0a\x05until\x18\x02 \x01(\x03R\x05until\"5\x0a\x17HoldReplacementResponse\x12\x1a\x0a\x08released\x18\x01 \x01(\x08R\x08released\"\xa4\x02\x0a\x1bAuthorizeHotDownloadRequest\x12\x1b\x0a\x09data_hash\x18\x01 \x01(\x0cR\x08dataHash\x12C\x0a\x0dauthorization\x18\x02 \x01(\x0b2\x1d.layout.v1.RelayAuthorizationR\x0dauthorization\x12,\x0a\x12avoid_provider_ids\x18\x03 \x03(\x04R\x10avoidProviderIds\x12*\x0a\x05grant\x18\x04 \x01(\x0b2\x14.layout.v1.ReadGrantR\x05grant\x12\x1f\x0a\x0bobject_list\x18\x05 \x01(\x0cR\x0aobjectList\x12(\x0a\x10owner_account_id\x18\x06 \x01(\x09R\x0eownerAccountId\"\xe6\x02\x0a\x1cAuthorizeHotDownloadResponse\x12\x1f\x0a\x0bprovider_id\x18\x02 \x01(\x04R\x0aproviderId\x12\x10\x0a\x03url\x18\x03 \x01(\x09R\x03url\x12\x1b\x0a\x09file_size\x18\x04 \x01(\x04R\x08fileSize\x12\x1d\x0a\x0achunk_size\x18\x05 \x01(\x04R\x09chunkSize\x12\x1d\x0a\x0aexpires_at\x18\x06 \x01(\x04R\x09expiresAt\x12\x1b\x0a\x09ticket_id\x18\x07 \x01(\x0cR\x08ticketId\x12\x1b\x0a\x09max_bytes\x18\x0b \x01(\x04R\x08maxBytes\x12\x14\x0a\x05nonce\x18\x0c \x01(\x04R\x05nonce\x12\x16\x0a\x06reader\x18\x0d \x01(\x0cR\x06reader\x12\x1c\x0a\x09signature\x18\x0e \x01(\x0cR\x09signatureJ\x04\x08\x08\x10\x09J\x04\x08\x09\x10\x0aJ\x04\x08\x0a\x10\x0bR\x0aaccount_idR\x0cprincipal_idR\x06key_id\"m\x0a\x12GetStandingRequest\x12\x12\x0a\x04user\x18\x01 \x01(\x09R\x04user\x12C\x0a\x0dauthorization\x18\x02 \x01(\x0b2\x1d.layout.v1.RelayAuthorizationR\x0dauthorization\"\xb2\x02\x0a\x13GetStandingResponse\x12\x1d\x0a\x0aaccount_id\x18\x08 \x01(\x09R\x09accountId\x12!\x0a\x0cprincipal_id\x18\x09 \x01(\x09R\x0bprincipalId\x12\x15\x0a\x06key_id\x18\x0a \x01(\x09R\x05keyId\x12\x18\x0a\x07verdict\x18\x0b \x01(\x09R\x07verdict\x12\x16\x0a\x06reason\x18\x0c \x01(\x09R\x06reason\x12\x1b\x0a\x09resets_at\x18\x0d \x01(\x03R\x08resetsAt\x12.\x0a\x10allowance_micros\x18\x0e \x01(\x03H\x00R\x0fallowanceMicros\x88\x01\x01\x12.\x0a\x05payer\x18\x0f \x01(\x0b2\x18.layout.v1.PayerStandingR\x05payerB\x13\x0a\x11_allowance_micros\"\xad\x01\x0a\x0dPayerStanding\x12\x19\x0a\x08payer_id\x18\x01 \x01(\x09R\x07payerId\x12\x1f\x0a\x0blive_micros\x18\x02 \x01(\x03R\x0aliveMicros\x12)\x0a\x10recurring_micros\x18\x03 \x01(\x03R\x0frecurringMicros\x12\x1f\x0a\x0brunway_secs\x18\x04 \x01(\x03R\x0arunwaySecs\x12\x14\x0a\x05lasts\x18\x05 \x01(\x08R\x05lasts\"\x12\x0a\x10GetPricesRequest\"\xbd\x01\x0a\x11GetPricesResponse\x12!\x0a\x0cwindow_start\x18\x01 \x01(\x03R\x0bwindowStart\x12<\x0a\x1bstorage_micros_per_tib_hour\x18\x02 \x01(\x03R\x17storageMicrosPerTibHour\x12+\x0a\x12hot_micros_per_gib\x18\x03 \x01(\x03R\x0fhotMicrosPerGib\x12\x1a\x0a\x08replicas\x18\x04 \x01(\x0dR\x08replicas\"X\x0a\x0eHotTicketUsage\x12\x1b\x0a\x09ticket_id\x18\x01 \x01(\x0cR\x08ticketId\x12)\x0a\x10cumulative_bytes\x18\x02 \x01(\x04R\x0fcumulativeBytes\"\xd7\x01\x0a\x15ReportHotUsageRequest\x12\x10\x0a\x03url\x18\x01 \x01(\x09R\x03url\x12#\x0a\x0dmax_downloads\x18\x02 \x01(\x0dR\x0cmaxDownloads\x12\x1c\x0a\x09downloads\x18\x03 \x01(\x0dR\x09downloads\x12&\x0a\x0ffree_disk_bytes\x18\x04 \x01(\x04R\x0dfreeDiskBytes\x12/\x0a\x05usage\x18\x05 \x03(\x0b2\x19.layout.v1.HotTicketUsageR\x05usage\x12\x10\x0a\x03now\x18\x06 \x01(\x04R\x03now\"m\x0a\x16ReportHotUsageResponse\x12.\x0a\x13deleted_data_hashes\x18\x01 \x03(\x0cR\x11deletedDataHashes\x12#\x0a\x0drefused_lines\x18\x02 \x01(\x0dR\x0crefusedLines\"8\x0a\x15FilesAvailableRequest\x12\x1f\x0a\x0bdata_hashes\x18\x01 \x03(\x0cR\x0adataHashes\"6\x0a\x16FilesAvailableResponse\x12\x1c\x0a\x09available\x18\x01 \x03(\x08R\x09available\"i\x0a\x15GetReadTicketsRequest\x12\x17\x0a\x07file_id\x18\x01 \x01(\x04R\x06fileId\x12\x1b\x0a\x09data_hash\x18\x02 \x01(\x0cR\x08dataHash\x12\x1a\x0a\x08position\x18\x03 \x01(\x04R\x08position\"I\x0a\x16GetReadTicketsResponse\x12/\x0a\x07tickets\x18\x01 \x03(\x0b2\x15.layout.v1.ReadTicketR\x07tickets\"M\x0a\x11VerifyFileRequest\x12\x17\x0a\x07file_id\x18\x01 \x01(\x04R\x06fileId\x12\x1f\x0a\x0bprovider_id\x18\x02 \x01(\x04R\x0aproviderId\">\x0a\x12VerifyFileResponse\x12\x16\x0a\x06chunks\x18\x01 \x01(\x04R\x06chunks\x12\x10\x0a\x03bad\x18\x02 \x03(\x04R\x03bad\"\xc0\x01\x0a\x18SetFileVisibilityRequest\x12\x12\x0a\x04user\x18\x01 \x01(\x09R\x04user\x12\x1b\x0a\x09data_hash\x18\x02 \x01(\x0cR\x08dataHash\x12\x16\x0a\x06public\x18\x03 \x01(\x08R\x06public\x12\x16\x0a\x06object\x18\x04 \x01(\x08R\x06object\x12C\x0a\x0dauthorization\x18\x05 \x01(\x0b2\x1d.layout.v1.RelayAuthorizationR\x0dauthorization\"\x83\x01\x0a\x19SetFileVisibilityResponse\x12\x17\x0a\x07file_id\x18\x01 \x01(\x04R\x06fileId\x12\x16\x0a\x06public\x18\x02 \x01(\x08R\x06public\x12\x16\x0a\x06object\x18\x03 \x01(\x08R\x06object\x12\x1d\x0a\x0aaccount_id\x18\x04 \x01(\x09R\x09accountId\"\x8c\x01\x0a\x14EndReadGrantsRequest\x12\x12\x0a\x04user\x18\x01 \x01(\x09R\x04user\x12\x1b\x0a\x09data_hash\x18\x02 \x01(\x0cR\x08dataHash\x12C\x0a\x0dauthorization\x18\x03 \x01(\x0b2\x1d.layout.v1.RelayAuthorizationR\x0dauthorization\"U\x0a\x15EndReadGrantsResponse\x12\x17\x0a\x07file_id\x18\x01 \x01(\x04R\x06fileId\x12#\x0a\x0dgrants_cutoff\x18\x02 \x01(\x03R\x0cgrantsCutoff*\xdb\x06\x0a\x0dRefusalReason\x12\x1e\x0a\x1aREFUSAL_REASON_UNSPECIFIED\x10\x00\x12#\x0a\x1fREFUSAL_REASON_RECONFIG_PENDING\x10\x01\x12\x1e\x0a\x1aREFUSAL_REASON_STRIPE_DOWN\x10\x02\x12\x1f\x0a\x1bREFUSAL_REASON_RETRY_BUDGET\x10\x03\x12\x1e\x0a\x1aREFUSAL_REASON_PENDING_CAP\x10\x04\x12 \x0a\x1cREFUSAL_REASON_KV_RECORD_CAP\x10\x05\x12!\x0a\x1dREFUSAL_REASON_STREAM_UNKNOWN\x10\x06\x12!\x0a\x1dREFUSAL_REASON_STREAM_DROPPED\x10\x08\x12\x1f\x0a\x1bREFUSAL_REASON_NOT_A_WRITER\x10\x09\x12%\x0a!REFUSAL_REASON_RECORD_UNAVAILABLE\x10\x0c\x12!\x0a\x1dREFUSAL_REASON_FORMAT_VERSION\x10\x0d\x12\x1e\x0a\x1aREFUSAL_REASON_DECLARATION\x10\x0e\x12\x1b\x0a\x17REFUSAL_REASON_RELEASED\x10\x0f\x12(\x0a$REFUSAL_REASON_AUTHORIZATION_MISSING\x10\x10\x12(\x0a$REFUSAL_REASON_AUTHORIZATION_INVALID\x10\x11\x12(\x0a$REFUSAL_REASON_AUTHORIZATION_EXPIRED\x10\x12\x12)\x0a%REFUSAL_REASON_AUTHORIZATION_MISMATCH\x10\x13\x12\x1e\x0a\x1aREFUSAL_REASON_NO_HOT_NODE\x10\x14\x12\x1a\x0a\x16REFUSAL_REASON_ACCOUNT\x10\x15\x12%\x0a!REFUSAL_REASON_READ_GRANT_INVALID\x10\x16\x12%\x0a!REFUSAL_REASON_READ_GRANT_EXPIRED\x10\x17\x12#\x0a\x1fREFUSAL_REASON_OWNER_CANNOT_PAY\x10\x18\x12\x1b\x0a\x17REFUSAL_REASON_HOT_BUSY\x10\x19\x12\x1f\x0a\x1bREFUSAL_REASON_KV_READ_RATE\x10\x1a*]\x0a\x0aFileStatus\x12\x1b\x0a\x17FILE_STATUS_UNSPECIFIED\x10\x00\x12\x17\x0a\x13FILE_STATUS_PENDING\x10\x01\x12\x19\x0a\x15FILE_STATUS_AVAILABLE\x10\x02*\x87\x01\x0a\x0dReconfigState\x12\x1e\x0a\x1aRECONFIG_STATE_UNSPECIFIED\x10\x00\x12\x19\x0a\x15RECONFIG_STATE_ACTIVE\x10\x01\x12\x1a\x0a\x16RECONFIG_STATE_SEALING\x10\x02\x12\x1f\x0a\x1bRECONFIG_STATE_TRANSFERRING\x10\x032\xfc\x10\x0a\x0dLayoutService\x12F\x0a\x09GetLayout\x12\x1b.layout.v1.GetLayoutRequest\x1a\x1c.layout.v1.GetLayoutResponse\x12I\x0a\x0aNextTokens\x12\x1c.layout.v1.NextTokensRequest\x1a\x1d.layout.v1.NextTokensResponse\x12O\x0a\x0cSubmitUpload\x12\x1e.layout.v1.SubmitUploadRequest\x1a\x1f.layout.v1.SubmitUploadResponse\x12U\x0a\x0eCompleteUpload\x12 .layout.v1.CompleteUploadRequest\x1a!.layout.v1.CompleteUploadResponse\x12@\x0a\x07GetFile\x12\x19.layout.v1.GetFileRequest\x1a\x1a.layout.v1.GetFileResponse\x12R\x0a\x0dGetFileByHash\x12\x1f.layout.v1.GetFileByHashRequest\x1a .layout.v1.GetFileByHashResponse\x12F\x0a\x09ListFiles\x12\x1b.layout.v1.ListFilesRequest\x1a\x1c.layout.v1.ListFilesResponse\x12I\x0a\x0aDeleteFile\x12\x1c.layout.v1.DeleteFileRequest\x1a\x1d.layout.v1.DeleteFileResponse\x12L\x0a\x0bReplaceNode\x12\x1d.layout.v1.ReplaceNodeRequest\x1a\x1e.layout.v1.ReplaceNodeResponse\x12I\x0a\x0aAddStripes\x12\x1c.layout.v1.AddStripesRequest\x1a\x1d.layout.v1.AddStripesResponse\x12^\x0a\x11GetReconfigStatus\x12#.layout.v1.GetReconfigStatusRequest\x1a$.layout.v1.GetReconfigStatusResponse\x12U\x0a\x0eResumeReconfig\x12 .layout.v1.ResumeReconfigRequest\x1a!.layout.v1.ResumeReconfigResponse\x12R\x0a\x0dAbortReconfig\x12\x1f.layout.v1.AbortReconfigRequest\x1a .layout.v1.AbortReconfigResponse\x12U\x0a\x0eUpdateEndpoint\x12 .layout.v1.UpdateEndpointRequest\x1a!.layout.v1.UpdateEndpointResponse\x12O\x0a\x0cAnnounceNode\x12\x1e.layout.v1.AnnounceNodeRequest\x1a\x1f.layout.v1.AnnounceNodeResponse\x12^\x0a\x11RemoveStandbyNode\x12#.layout.v1.RemoveStandbyNodeRequest\x1a$.layout.v1.RemoveStandbyNodeResponse\x12X\x0a\x0fHoldReplacement\x12!.layout.v1.HoldReplacementRequest\x1a\".layout.v1.HoldReplacementResponse\x12g\x0a\x14AuthorizeHotDownload\x12&.layout.v1.AuthorizeHotDownloadRequest\x1a'.layout.v1.AuthorizeHotDownloadResponse\x12L\x0a\x0bGetStanding\x12\x1d.layout.v1.GetStandingRequest\x1a\x1e.layout.v1.GetStandingResponse\x12U\x0a\x0eReportHotUsage\x12 .layout.v1.ReportHotUsageRequest\x1a!.layout.v1.ReportHotUsageResponse\x12U\x0a\x0eFilesAvailable\x12 .layout.v1.FilesAvailableRequest\x1a!.layout.v1.FilesAvailableResponse\x12F\x0a\x09GetPrices\x12\x1b.layout.v1.GetPricesRequest\x1a\x1c.layout.v1.GetPricesResponse\x12U\x0a\x0eGetReadTickets\x12 .layout.v1.GetReadTicketsRequest\x1a!.layout.v1.GetReadTicketsResponse\x12I\x0a\x0aVerifyFile\x12\x1c.layout.v1.VerifyFileRequest\x1a\x1d.layout.v1.VerifyFileResponse\x12^\x0a\x11SetFileVisibility\x12#.layout.v1.SetFileVisibilityRequest\x1a$.layout.v1.SetFileVisibilityResponse\x12R\x0a\x0dEndReadGrants\x12\x1f.layout.v1.EndReadGrantsRequest\x1a .layout.v1.EndReadGrantsResponseBYZWgithub.com/0gfoundation/0g-storage-v2-sdk/0g-storage-common/proto/gen/layoutv1;layoutv1b\x06proto3"
 
 var (
 	file_layout_v1_layout_proto_rawDescOnce sync.Once
@@ -4029,7 +4805,7 @@ func file_layout_v1_layout_proto_rawDescGZIP() []byte {
 }
 
 var file_layout_v1_layout_proto_enumTypes = make([]protoimpl.EnumInfo, 3)
-var file_layout_v1_layout_proto_msgTypes = make([]protoimpl.MessageInfo, 59)
+var file_layout_v1_layout_proto_msgTypes = make([]protoimpl.MessageInfo, 69)
 var file_layout_v1_layout_proto_goTypes = []any{
 	(RefusalReason)(0),                   // 0: layout.v1.RefusalReason
 	(FileStatus)(0),                      // 1: layout.v1.FileStatus
@@ -4044,55 +4820,65 @@ var file_layout_v1_layout_proto_goTypes = []any{
 	(*Refusal)(nil),                      // 10: layout.v1.Refusal
 	(*SubmitUploadRequest)(nil),          // 11: layout.v1.SubmitUploadRequest
 	(*RelayAuthorization)(nil),           // 12: layout.v1.RelayAuthorization
-	(*KVRecordSpec)(nil),                 // 13: layout.v1.KVRecordSpec
-	(*SubmitUploadResponse)(nil),         // 14: layout.v1.SubmitUploadResponse
-	(*CompleteUploadRequest)(nil),        // 15: layout.v1.CompleteUploadRequest
-	(*ProbeFailure)(nil),                 // 16: layout.v1.ProbeFailure
-	(*CompleteUploadResponse)(nil),       // 17: layout.v1.CompleteUploadResponse
-	(*GetFileRequest)(nil),               // 18: layout.v1.GetFileRequest
-	(*GetFileResponse)(nil),              // 19: layout.v1.GetFileResponse
-	(*GetFileByHashRequest)(nil),         // 20: layout.v1.GetFileByHashRequest
-	(*FileCopy)(nil),                     // 21: layout.v1.FileCopy
-	(*GetFileByHashResponse)(nil),        // 22: layout.v1.GetFileByHashResponse
-	(*ListFilesRequest)(nil),             // 23: layout.v1.ListFilesRequest
-	(*ListedFile)(nil),                   // 24: layout.v1.ListedFile
-	(*ListFilesResponse)(nil),            // 25: layout.v1.ListFilesResponse
-	(*DeleteFileRequest)(nil),            // 26: layout.v1.DeleteFileRequest
-	(*DeleteFileResponse)(nil),           // 27: layout.v1.DeleteFileResponse
-	(*ReplaceNodeRequest)(nil),           // 28: layout.v1.ReplaceNodeRequest
-	(*ReplaceNodeResponse)(nil),          // 29: layout.v1.ReplaceNodeResponse
-	(*AddStripesRequest)(nil),            // 30: layout.v1.AddStripesRequest
-	(*AddStripesResponse)(nil),           // 31: layout.v1.AddStripesResponse
-	(*GetReconfigStatusRequest)(nil),     // 32: layout.v1.GetReconfigStatusRequest
-	(*CapacityNodeUsage)(nil),            // 33: layout.v1.CapacityNodeUsage
-	(*CapacityTrigger)(nil),              // 34: layout.v1.CapacityTrigger
-	(*GetReconfigStatusResponse)(nil),    // 35: layout.v1.GetReconfigStatusResponse
-	(*ReplacementHold)(nil),              // 36: layout.v1.ReplacementHold
-	(*NodeHealth)(nil),                   // 37: layout.v1.NodeHealth
-	(*ResumeReconfigRequest)(nil),        // 38: layout.v1.ResumeReconfigRequest
-	(*ResumeReconfigResponse)(nil),       // 39: layout.v1.ResumeReconfigResponse
-	(*AbortReconfigRequest)(nil),         // 40: layout.v1.AbortReconfigRequest
-	(*AbortReconfigResponse)(nil),        // 41: layout.v1.AbortReconfigResponse
-	(*UpdateEndpointRequest)(nil),        // 42: layout.v1.UpdateEndpointRequest
-	(*UpdateEndpointResponse)(nil),       // 43: layout.v1.UpdateEndpointResponse
-	(*AnnounceNodeRequest)(nil),          // 44: layout.v1.AnnounceNodeRequest
-	(*AnnounceNodeResponse)(nil),         // 45: layout.v1.AnnounceNodeResponse
-	(*RemoveStandbyNodeRequest)(nil),     // 46: layout.v1.RemoveStandbyNodeRequest
-	(*RemoveStandbyNodeResponse)(nil),    // 47: layout.v1.RemoveStandbyNodeResponse
-	(*HoldReplacementRequest)(nil),       // 48: layout.v1.HoldReplacementRequest
-	(*HoldReplacementResponse)(nil),      // 49: layout.v1.HoldReplacementResponse
-	(*AuthorizeHotDownloadRequest)(nil),  // 50: layout.v1.AuthorizeHotDownloadRequest
-	(*AuthorizeHotDownloadResponse)(nil), // 51: layout.v1.AuthorizeHotDownloadResponse
-	(*GetStandingRequest)(nil),           // 52: layout.v1.GetStandingRequest
-	(*GetStandingResponse)(nil),          // 53: layout.v1.GetStandingResponse
-	(*PayerStanding)(nil),                // 54: layout.v1.PayerStanding
-	(*GetPricesRequest)(nil),             // 55: layout.v1.GetPricesRequest
-	(*GetPricesResponse)(nil),            // 56: layout.v1.GetPricesResponse
-	(*HotTicketUsage)(nil),               // 57: layout.v1.HotTicketUsage
-	(*ReportHotUsageRequest)(nil),        // 58: layout.v1.ReportHotUsageRequest
-	(*ReportHotUsageResponse)(nil),       // 59: layout.v1.ReportHotUsageResponse
-	(*FilesAvailableRequest)(nil),        // 60: layout.v1.FilesAvailableRequest
-	(*FilesAvailableResponse)(nil),       // 61: layout.v1.FilesAvailableResponse
+	(*ReadGrant)(nil),                    // 13: layout.v1.ReadGrant
+	(*ReadTicket)(nil),                   // 14: layout.v1.ReadTicket
+	(*KVRecordSpec)(nil),                 // 15: layout.v1.KVRecordSpec
+	(*SubmitUploadResponse)(nil),         // 16: layout.v1.SubmitUploadResponse
+	(*CompleteUploadRequest)(nil),        // 17: layout.v1.CompleteUploadRequest
+	(*ProbeFailure)(nil),                 // 18: layout.v1.ProbeFailure
+	(*CompleteUploadResponse)(nil),       // 19: layout.v1.CompleteUploadResponse
+	(*GetFileRequest)(nil),               // 20: layout.v1.GetFileRequest
+	(*GetFileResponse)(nil),              // 21: layout.v1.GetFileResponse
+	(*GetFileByHashRequest)(nil),         // 22: layout.v1.GetFileByHashRequest
+	(*FileCopy)(nil),                     // 23: layout.v1.FileCopy
+	(*GetFileByHashResponse)(nil),        // 24: layout.v1.GetFileByHashResponse
+	(*ListFilesRequest)(nil),             // 25: layout.v1.ListFilesRequest
+	(*ListedFile)(nil),                   // 26: layout.v1.ListedFile
+	(*ListFilesResponse)(nil),            // 27: layout.v1.ListFilesResponse
+	(*DeleteFileRequest)(nil),            // 28: layout.v1.DeleteFileRequest
+	(*DeleteFileResponse)(nil),           // 29: layout.v1.DeleteFileResponse
+	(*ReplaceNodeRequest)(nil),           // 30: layout.v1.ReplaceNodeRequest
+	(*ReplaceNodeResponse)(nil),          // 31: layout.v1.ReplaceNodeResponse
+	(*AddStripesRequest)(nil),            // 32: layout.v1.AddStripesRequest
+	(*AddStripesResponse)(nil),           // 33: layout.v1.AddStripesResponse
+	(*GetReconfigStatusRequest)(nil),     // 34: layout.v1.GetReconfigStatusRequest
+	(*CapacityNodeUsage)(nil),            // 35: layout.v1.CapacityNodeUsage
+	(*CapacityTrigger)(nil),              // 36: layout.v1.CapacityTrigger
+	(*GetReconfigStatusResponse)(nil),    // 37: layout.v1.GetReconfigStatusResponse
+	(*ReplacementHold)(nil),              // 38: layout.v1.ReplacementHold
+	(*NodeHealth)(nil),                   // 39: layout.v1.NodeHealth
+	(*ResumeReconfigRequest)(nil),        // 40: layout.v1.ResumeReconfigRequest
+	(*ResumeReconfigResponse)(nil),       // 41: layout.v1.ResumeReconfigResponse
+	(*AbortReconfigRequest)(nil),         // 42: layout.v1.AbortReconfigRequest
+	(*AbortReconfigResponse)(nil),        // 43: layout.v1.AbortReconfigResponse
+	(*UpdateEndpointRequest)(nil),        // 44: layout.v1.UpdateEndpointRequest
+	(*UpdateEndpointResponse)(nil),       // 45: layout.v1.UpdateEndpointResponse
+	(*AnnounceNodeRequest)(nil),          // 46: layout.v1.AnnounceNodeRequest
+	(*AnnounceNodeResponse)(nil),         // 47: layout.v1.AnnounceNodeResponse
+	(*RemoveStandbyNodeRequest)(nil),     // 48: layout.v1.RemoveStandbyNodeRequest
+	(*RemoveStandbyNodeResponse)(nil),    // 49: layout.v1.RemoveStandbyNodeResponse
+	(*HoldReplacementRequest)(nil),       // 50: layout.v1.HoldReplacementRequest
+	(*HoldReplacementResponse)(nil),      // 51: layout.v1.HoldReplacementResponse
+	(*AuthorizeHotDownloadRequest)(nil),  // 52: layout.v1.AuthorizeHotDownloadRequest
+	(*AuthorizeHotDownloadResponse)(nil), // 53: layout.v1.AuthorizeHotDownloadResponse
+	(*GetStandingRequest)(nil),           // 54: layout.v1.GetStandingRequest
+	(*GetStandingResponse)(nil),          // 55: layout.v1.GetStandingResponse
+	(*PayerStanding)(nil),                // 56: layout.v1.PayerStanding
+	(*GetPricesRequest)(nil),             // 57: layout.v1.GetPricesRequest
+	(*GetPricesResponse)(nil),            // 58: layout.v1.GetPricesResponse
+	(*HotTicketUsage)(nil),               // 59: layout.v1.HotTicketUsage
+	(*ReportHotUsageRequest)(nil),        // 60: layout.v1.ReportHotUsageRequest
+	(*ReportHotUsageResponse)(nil),       // 61: layout.v1.ReportHotUsageResponse
+	(*FilesAvailableRequest)(nil),        // 62: layout.v1.FilesAvailableRequest
+	(*FilesAvailableResponse)(nil),       // 63: layout.v1.FilesAvailableResponse
+	(*GetReadTicketsRequest)(nil),        // 64: layout.v1.GetReadTicketsRequest
+	(*GetReadTicketsResponse)(nil),       // 65: layout.v1.GetReadTicketsResponse
+	(*VerifyFileRequest)(nil),            // 66: layout.v1.VerifyFileRequest
+	(*VerifyFileResponse)(nil),           // 67: layout.v1.VerifyFileResponse
+	(*SetFileVisibilityRequest)(nil),     // 68: layout.v1.SetFileVisibilityRequest
+	(*SetFileVisibilityResponse)(nil),    // 69: layout.v1.SetFileVisibilityResponse
+	(*EndReadGrantsRequest)(nil),         // 70: layout.v1.EndReadGrantsRequest
+	(*EndReadGrantsResponse)(nil),        // 71: layout.v1.EndReadGrantsResponse
 }
 var file_layout_v1_layout_proto_depIdxs = []int32{
 	5,  // 0: layout.v1.GetLayoutResponse.segments:type_name -> layout.v1.Segment
@@ -4100,77 +4886,90 @@ var file_layout_v1_layout_proto_depIdxs = []int32{
 	7,  // 2: layout.v1.Stripe.nodes:type_name -> layout.v1.Node
 	12, // 3: layout.v1.NextTokensRequest.authorization:type_name -> layout.v1.RelayAuthorization
 	0,  // 4: layout.v1.Refusal.reason:type_name -> layout.v1.RefusalReason
-	13, // 5: layout.v1.SubmitUploadRequest.kv:type_name -> layout.v1.KVRecordSpec
+	15, // 5: layout.v1.SubmitUploadRequest.kv:type_name -> layout.v1.KVRecordSpec
 	12, // 6: layout.v1.SubmitUploadRequest.authorization:type_name -> layout.v1.RelayAuthorization
 	12, // 7: layout.v1.CompleteUploadRequest.authorization:type_name -> layout.v1.RelayAuthorization
 	1,  // 8: layout.v1.CompleteUploadResponse.status:type_name -> layout.v1.FileStatus
-	16, // 9: layout.v1.CompleteUploadResponse.failures:type_name -> layout.v1.ProbeFailure
+	18, // 9: layout.v1.CompleteUploadResponse.failures:type_name -> layout.v1.ProbeFailure
 	1,  // 10: layout.v1.GetFileResponse.status:type_name -> layout.v1.FileStatus
-	21, // 11: layout.v1.GetFileByHashResponse.copies:type_name -> layout.v1.FileCopy
-	12, // 12: layout.v1.ListFilesRequest.authorization:type_name -> layout.v1.RelayAuthorization
-	24, // 13: layout.v1.ListFilesResponse.files:type_name -> layout.v1.ListedFile
-	12, // 14: layout.v1.DeleteFileRequest.authorization:type_name -> layout.v1.RelayAuthorization
-	7,  // 15: layout.v1.ReplaceNodeRequest.new_node:type_name -> layout.v1.Node
-	6,  // 16: layout.v1.AddStripesRequest.stripes:type_name -> layout.v1.Stripe
-	2,  // 17: layout.v1.GetReconfigStatusResponse.state:type_name -> layout.v1.ReconfigState
-	33, // 18: layout.v1.GetReconfigStatusResponse.node_usage:type_name -> layout.v1.CapacityNodeUsage
-	34, // 19: layout.v1.GetReconfigStatusResponse.last_auto_trigger:type_name -> layout.v1.CapacityTrigger
-	37, // 20: layout.v1.GetReconfigStatusResponse.node_health:type_name -> layout.v1.NodeHealth
-	36, // 21: layout.v1.GetReconfigStatusResponse.replacement_holds:type_name -> layout.v1.ReplacementHold
-	2,  // 22: layout.v1.ResumeReconfigResponse.state:type_name -> layout.v1.ReconfigState
-	12, // 23: layout.v1.AuthorizeHotDownloadRequest.authorization:type_name -> layout.v1.RelayAuthorization
-	12, // 24: layout.v1.GetStandingRequest.authorization:type_name -> layout.v1.RelayAuthorization
-	54, // 25: layout.v1.GetStandingResponse.payer:type_name -> layout.v1.PayerStanding
-	57, // 26: layout.v1.ReportHotUsageRequest.usage:type_name -> layout.v1.HotTicketUsage
-	3,  // 27: layout.v1.LayoutService.GetLayout:input_type -> layout.v1.GetLayoutRequest
-	8,  // 28: layout.v1.LayoutService.NextTokens:input_type -> layout.v1.NextTokensRequest
-	11, // 29: layout.v1.LayoutService.SubmitUpload:input_type -> layout.v1.SubmitUploadRequest
-	15, // 30: layout.v1.LayoutService.CompleteUpload:input_type -> layout.v1.CompleteUploadRequest
-	18, // 31: layout.v1.LayoutService.GetFile:input_type -> layout.v1.GetFileRequest
-	20, // 32: layout.v1.LayoutService.GetFileByHash:input_type -> layout.v1.GetFileByHashRequest
-	23, // 33: layout.v1.LayoutService.ListFiles:input_type -> layout.v1.ListFilesRequest
-	26, // 34: layout.v1.LayoutService.DeleteFile:input_type -> layout.v1.DeleteFileRequest
-	28, // 35: layout.v1.LayoutService.ReplaceNode:input_type -> layout.v1.ReplaceNodeRequest
-	30, // 36: layout.v1.LayoutService.AddStripes:input_type -> layout.v1.AddStripesRequest
-	32, // 37: layout.v1.LayoutService.GetReconfigStatus:input_type -> layout.v1.GetReconfigStatusRequest
-	38, // 38: layout.v1.LayoutService.ResumeReconfig:input_type -> layout.v1.ResumeReconfigRequest
-	40, // 39: layout.v1.LayoutService.AbortReconfig:input_type -> layout.v1.AbortReconfigRequest
-	42, // 40: layout.v1.LayoutService.UpdateEndpoint:input_type -> layout.v1.UpdateEndpointRequest
-	44, // 41: layout.v1.LayoutService.AnnounceNode:input_type -> layout.v1.AnnounceNodeRequest
-	46, // 42: layout.v1.LayoutService.RemoveStandbyNode:input_type -> layout.v1.RemoveStandbyNodeRequest
-	48, // 43: layout.v1.LayoutService.HoldReplacement:input_type -> layout.v1.HoldReplacementRequest
-	50, // 44: layout.v1.LayoutService.AuthorizeHotDownload:input_type -> layout.v1.AuthorizeHotDownloadRequest
-	52, // 45: layout.v1.LayoutService.GetStanding:input_type -> layout.v1.GetStandingRequest
-	58, // 46: layout.v1.LayoutService.ReportHotUsage:input_type -> layout.v1.ReportHotUsageRequest
-	60, // 47: layout.v1.LayoutService.FilesAvailable:input_type -> layout.v1.FilesAvailableRequest
-	55, // 48: layout.v1.LayoutService.GetPrices:input_type -> layout.v1.GetPricesRequest
-	4,  // 49: layout.v1.LayoutService.GetLayout:output_type -> layout.v1.GetLayoutResponse
-	9,  // 50: layout.v1.LayoutService.NextTokens:output_type -> layout.v1.NextTokensResponse
-	14, // 51: layout.v1.LayoutService.SubmitUpload:output_type -> layout.v1.SubmitUploadResponse
-	17, // 52: layout.v1.LayoutService.CompleteUpload:output_type -> layout.v1.CompleteUploadResponse
-	19, // 53: layout.v1.LayoutService.GetFile:output_type -> layout.v1.GetFileResponse
-	22, // 54: layout.v1.LayoutService.GetFileByHash:output_type -> layout.v1.GetFileByHashResponse
-	25, // 55: layout.v1.LayoutService.ListFiles:output_type -> layout.v1.ListFilesResponse
-	27, // 56: layout.v1.LayoutService.DeleteFile:output_type -> layout.v1.DeleteFileResponse
-	29, // 57: layout.v1.LayoutService.ReplaceNode:output_type -> layout.v1.ReplaceNodeResponse
-	31, // 58: layout.v1.LayoutService.AddStripes:output_type -> layout.v1.AddStripesResponse
-	35, // 59: layout.v1.LayoutService.GetReconfigStatus:output_type -> layout.v1.GetReconfigStatusResponse
-	39, // 60: layout.v1.LayoutService.ResumeReconfig:output_type -> layout.v1.ResumeReconfigResponse
-	41, // 61: layout.v1.LayoutService.AbortReconfig:output_type -> layout.v1.AbortReconfigResponse
-	43, // 62: layout.v1.LayoutService.UpdateEndpoint:output_type -> layout.v1.UpdateEndpointResponse
-	45, // 63: layout.v1.LayoutService.AnnounceNode:output_type -> layout.v1.AnnounceNodeResponse
-	47, // 64: layout.v1.LayoutService.RemoveStandbyNode:output_type -> layout.v1.RemoveStandbyNodeResponse
-	49, // 65: layout.v1.LayoutService.HoldReplacement:output_type -> layout.v1.HoldReplacementResponse
-	51, // 66: layout.v1.LayoutService.AuthorizeHotDownload:output_type -> layout.v1.AuthorizeHotDownloadResponse
-	53, // 67: layout.v1.LayoutService.GetStanding:output_type -> layout.v1.GetStandingResponse
-	59, // 68: layout.v1.LayoutService.ReportHotUsage:output_type -> layout.v1.ReportHotUsageResponse
-	61, // 69: layout.v1.LayoutService.FilesAvailable:output_type -> layout.v1.FilesAvailableResponse
-	56, // 70: layout.v1.LayoutService.GetPrices:output_type -> layout.v1.GetPricesResponse
-	49, // [49:71] is the sub-list for method output_type
-	27, // [27:49] is the sub-list for method input_type
-	27, // [27:27] is the sub-list for extension type_name
-	27, // [27:27] is the sub-list for extension extendee
-	0,  // [0:27] is the sub-list for field type_name
+	14, // 11: layout.v1.FileCopy.tickets:type_name -> layout.v1.ReadTicket
+	23, // 12: layout.v1.GetFileByHashResponse.copies:type_name -> layout.v1.FileCopy
+	12, // 13: layout.v1.ListFilesRequest.authorization:type_name -> layout.v1.RelayAuthorization
+	26, // 14: layout.v1.ListFilesResponse.files:type_name -> layout.v1.ListedFile
+	12, // 15: layout.v1.DeleteFileRequest.authorization:type_name -> layout.v1.RelayAuthorization
+	7,  // 16: layout.v1.ReplaceNodeRequest.new_node:type_name -> layout.v1.Node
+	6,  // 17: layout.v1.AddStripesRequest.stripes:type_name -> layout.v1.Stripe
+	2,  // 18: layout.v1.GetReconfigStatusResponse.state:type_name -> layout.v1.ReconfigState
+	35, // 19: layout.v1.GetReconfigStatusResponse.node_usage:type_name -> layout.v1.CapacityNodeUsage
+	36, // 20: layout.v1.GetReconfigStatusResponse.last_auto_trigger:type_name -> layout.v1.CapacityTrigger
+	39, // 21: layout.v1.GetReconfigStatusResponse.node_health:type_name -> layout.v1.NodeHealth
+	38, // 22: layout.v1.GetReconfigStatusResponse.replacement_holds:type_name -> layout.v1.ReplacementHold
+	2,  // 23: layout.v1.ResumeReconfigResponse.state:type_name -> layout.v1.ReconfigState
+	12, // 24: layout.v1.AuthorizeHotDownloadRequest.authorization:type_name -> layout.v1.RelayAuthorization
+	13, // 25: layout.v1.AuthorizeHotDownloadRequest.grant:type_name -> layout.v1.ReadGrant
+	12, // 26: layout.v1.GetStandingRequest.authorization:type_name -> layout.v1.RelayAuthorization
+	56, // 27: layout.v1.GetStandingResponse.payer:type_name -> layout.v1.PayerStanding
+	59, // 28: layout.v1.ReportHotUsageRequest.usage:type_name -> layout.v1.HotTicketUsage
+	14, // 29: layout.v1.GetReadTicketsResponse.tickets:type_name -> layout.v1.ReadTicket
+	12, // 30: layout.v1.SetFileVisibilityRequest.authorization:type_name -> layout.v1.RelayAuthorization
+	12, // 31: layout.v1.EndReadGrantsRequest.authorization:type_name -> layout.v1.RelayAuthorization
+	3,  // 32: layout.v1.LayoutService.GetLayout:input_type -> layout.v1.GetLayoutRequest
+	8,  // 33: layout.v1.LayoutService.NextTokens:input_type -> layout.v1.NextTokensRequest
+	11, // 34: layout.v1.LayoutService.SubmitUpload:input_type -> layout.v1.SubmitUploadRequest
+	17, // 35: layout.v1.LayoutService.CompleteUpload:input_type -> layout.v1.CompleteUploadRequest
+	20, // 36: layout.v1.LayoutService.GetFile:input_type -> layout.v1.GetFileRequest
+	22, // 37: layout.v1.LayoutService.GetFileByHash:input_type -> layout.v1.GetFileByHashRequest
+	25, // 38: layout.v1.LayoutService.ListFiles:input_type -> layout.v1.ListFilesRequest
+	28, // 39: layout.v1.LayoutService.DeleteFile:input_type -> layout.v1.DeleteFileRequest
+	30, // 40: layout.v1.LayoutService.ReplaceNode:input_type -> layout.v1.ReplaceNodeRequest
+	32, // 41: layout.v1.LayoutService.AddStripes:input_type -> layout.v1.AddStripesRequest
+	34, // 42: layout.v1.LayoutService.GetReconfigStatus:input_type -> layout.v1.GetReconfigStatusRequest
+	40, // 43: layout.v1.LayoutService.ResumeReconfig:input_type -> layout.v1.ResumeReconfigRequest
+	42, // 44: layout.v1.LayoutService.AbortReconfig:input_type -> layout.v1.AbortReconfigRequest
+	44, // 45: layout.v1.LayoutService.UpdateEndpoint:input_type -> layout.v1.UpdateEndpointRequest
+	46, // 46: layout.v1.LayoutService.AnnounceNode:input_type -> layout.v1.AnnounceNodeRequest
+	48, // 47: layout.v1.LayoutService.RemoveStandbyNode:input_type -> layout.v1.RemoveStandbyNodeRequest
+	50, // 48: layout.v1.LayoutService.HoldReplacement:input_type -> layout.v1.HoldReplacementRequest
+	52, // 49: layout.v1.LayoutService.AuthorizeHotDownload:input_type -> layout.v1.AuthorizeHotDownloadRequest
+	54, // 50: layout.v1.LayoutService.GetStanding:input_type -> layout.v1.GetStandingRequest
+	60, // 51: layout.v1.LayoutService.ReportHotUsage:input_type -> layout.v1.ReportHotUsageRequest
+	62, // 52: layout.v1.LayoutService.FilesAvailable:input_type -> layout.v1.FilesAvailableRequest
+	57, // 53: layout.v1.LayoutService.GetPrices:input_type -> layout.v1.GetPricesRequest
+	64, // 54: layout.v1.LayoutService.GetReadTickets:input_type -> layout.v1.GetReadTicketsRequest
+	66, // 55: layout.v1.LayoutService.VerifyFile:input_type -> layout.v1.VerifyFileRequest
+	68, // 56: layout.v1.LayoutService.SetFileVisibility:input_type -> layout.v1.SetFileVisibilityRequest
+	70, // 57: layout.v1.LayoutService.EndReadGrants:input_type -> layout.v1.EndReadGrantsRequest
+	4,  // 58: layout.v1.LayoutService.GetLayout:output_type -> layout.v1.GetLayoutResponse
+	9,  // 59: layout.v1.LayoutService.NextTokens:output_type -> layout.v1.NextTokensResponse
+	16, // 60: layout.v1.LayoutService.SubmitUpload:output_type -> layout.v1.SubmitUploadResponse
+	19, // 61: layout.v1.LayoutService.CompleteUpload:output_type -> layout.v1.CompleteUploadResponse
+	21, // 62: layout.v1.LayoutService.GetFile:output_type -> layout.v1.GetFileResponse
+	24, // 63: layout.v1.LayoutService.GetFileByHash:output_type -> layout.v1.GetFileByHashResponse
+	27, // 64: layout.v1.LayoutService.ListFiles:output_type -> layout.v1.ListFilesResponse
+	29, // 65: layout.v1.LayoutService.DeleteFile:output_type -> layout.v1.DeleteFileResponse
+	31, // 66: layout.v1.LayoutService.ReplaceNode:output_type -> layout.v1.ReplaceNodeResponse
+	33, // 67: layout.v1.LayoutService.AddStripes:output_type -> layout.v1.AddStripesResponse
+	37, // 68: layout.v1.LayoutService.GetReconfigStatus:output_type -> layout.v1.GetReconfigStatusResponse
+	41, // 69: layout.v1.LayoutService.ResumeReconfig:output_type -> layout.v1.ResumeReconfigResponse
+	43, // 70: layout.v1.LayoutService.AbortReconfig:output_type -> layout.v1.AbortReconfigResponse
+	45, // 71: layout.v1.LayoutService.UpdateEndpoint:output_type -> layout.v1.UpdateEndpointResponse
+	47, // 72: layout.v1.LayoutService.AnnounceNode:output_type -> layout.v1.AnnounceNodeResponse
+	49, // 73: layout.v1.LayoutService.RemoveStandbyNode:output_type -> layout.v1.RemoveStandbyNodeResponse
+	51, // 74: layout.v1.LayoutService.HoldReplacement:output_type -> layout.v1.HoldReplacementResponse
+	53, // 75: layout.v1.LayoutService.AuthorizeHotDownload:output_type -> layout.v1.AuthorizeHotDownloadResponse
+	55, // 76: layout.v1.LayoutService.GetStanding:output_type -> layout.v1.GetStandingResponse
+	61, // 77: layout.v1.LayoutService.ReportHotUsage:output_type -> layout.v1.ReportHotUsageResponse
+	63, // 78: layout.v1.LayoutService.FilesAvailable:output_type -> layout.v1.FilesAvailableResponse
+	58, // 79: layout.v1.LayoutService.GetPrices:output_type -> layout.v1.GetPricesResponse
+	65, // 80: layout.v1.LayoutService.GetReadTickets:output_type -> layout.v1.GetReadTicketsResponse
+	67, // 81: layout.v1.LayoutService.VerifyFile:output_type -> layout.v1.VerifyFileResponse
+	69, // 82: layout.v1.LayoutService.SetFileVisibility:output_type -> layout.v1.SetFileVisibilityResponse
+	71, // 83: layout.v1.LayoutService.EndReadGrants:output_type -> layout.v1.EndReadGrantsResponse
+	58, // [58:84] is the sub-list for method output_type
+	32, // [32:58] is the sub-list for method input_type
+	32, // [32:32] is the sub-list for extension type_name
+	32, // [32:32] is the sub-list for extension extendee
+	0,  // [0:32] is the sub-list for field type_name
 }
 
 func init() { file_layout_v1_layout_proto_init() }
@@ -4178,14 +4977,14 @@ func file_layout_v1_layout_proto_init() {
 	if File_layout_v1_layout_proto != nil {
 		return
 	}
-	file_layout_v1_layout_proto_msgTypes[50].OneofWrappers = []any{}
+	file_layout_v1_layout_proto_msgTypes[52].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_layout_v1_layout_proto_rawDesc), len(file_layout_v1_layout_proto_rawDesc)),
 			NumEnums:      3,
-			NumMessages:   59,
+			NumMessages:   69,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

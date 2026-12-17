@@ -12,16 +12,9 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 
 	"github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-client/relayclient"
+	"github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-client/transfer"
 	"github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-common/relayauth"
 )
-
-// testnetChainID is the testnet chain's id: with StoragePayouts, the domain
-// a relayed request is signed under. It is the -chain-id default.
-const testnetChainID = 16602
-
-// testnetStoragePayouts is the testnet's StoragePayouts, the deployment's
-// anchor (spec §6): the -payouts default.
-const testnetStoragePayouts = "0xcc1C3838D7E0DD987780fff7f28EAC7c70C5489b"
 
 // testnetRelayer is the testnet's relayer, the -relayer default while
 // -layout is left at the testnet's too (relayerFlags.effective).
@@ -29,8 +22,8 @@ const testnetRelayer = "https://galileo-storage-v2-relayer.0g.ai"
 
 // relayerFlags holds the relayer a verb goes through and the domain its
 // requests are signed under, registered on the verbs that can go through
-// one (upload, download -hash, download -object, delete, list, balance),
-// beside their transport flags.
+// one (upload, download, delete, list, balance, share, publish,
+// unpublish, end-links), beside their transport flags, if any.
 type relayerFlags struct {
 	fs      *flag.FlagSet
 	url     *string
@@ -45,20 +38,14 @@ func addRelayerFlags(fs *flag.FlagSet) relayerFlags {
 	return relayerFlags{
 		fs:      fs,
 		url:     fs.String("relayer", testnetRelayer, "go through this relayer, each byte of an upload sent once: https://host, or http:// for a loopback host; empty: the direct path. The default is the testnet's while -layout is left unset; another -layout goes direct unless -relayer names one"),
-		chainID: fs.Uint64("chain-id", testnetChainID, "the chain id relayed requests are signed under; the default is the testnet's"),
-		payouts: fs.String("payouts", testnetStoragePayouts, "the StoragePayouts relayed requests are signed under (EIP-55 hex); the default is the testnet's"),
+		chainID: fs.Uint64("chain-id", relayauth.TestnetChainID, "the chain id relayed requests are signed under; the default is the testnet's"),
+		payouts: fs.String("payouts", relayauth.TestnetStoragePayouts, "the StoragePayouts relayed requests are signed under (EIP-55 hex); the default is the testnet's"),
 	}
 }
 
 // asked reports whether -relayer was given on the command line.
 func (r relayerFlags) asked() bool {
 	return given(r.fs, "relayer")
-}
-
-// names reports whether -relayer was given naming a relayer: -relayer ""
-// names none, the direct path.
-func (r relayerFlags) names() bool {
-	return r.asked() && *r.url != ""
 }
 
 // effective is the relayer the verb goes through: -relayer as given, or else
@@ -85,6 +72,11 @@ func given(fs *flag.FlagSet, name string) bool {
 // flags' error; the zero address as StoragePayouts is one too, naming no
 // deployment.
 func (r relayerFlags) client(key *ecdsa.PrivateKey) (*relayclient.Client, error) {
+	return r.clientWith(key, relayclient.Options{})
+}
+
+// clientWith is client with the relayer client's options opts.
+func (r relayerFlags) clientWith(key *ecdsa.PrivateKey, opts relayclient.Options) (*relayclient.Client, error) {
 	url := r.effective()
 	if url == "" {
 		return nil, nil
@@ -99,7 +91,7 @@ func (r relayerFlags) client(key *ecdsa.PrivateKey) (*relayclient.Client, error)
 	if *r.chainID == 0 {
 		return nil, errors.New("-chain-id must be the chain's id, not 0")
 	}
-	return relayclient.New(url, key, relayauth.Domain{ChainID: *r.chainID, VerifyingContract: payouts}, relayclient.Options{})
+	return relayclient.New(url, key, relayauth.Domain{ChainID: *r.chainID, VerifyingContract: payouts}, opts)
 }
 
 // otherDomain reports a relayer that names another signing domain than
@@ -116,13 +108,13 @@ func otherDomain(stderr io.Writer, verb string, err error) bool {
 
 // runRelayedUpload uploads f, size bytes, through rc and prints its one-line
 // outcome, as runUploadFile prints a direct upload's, saving the manifest
-// UploadFile built from the reservation's start and the moved map. A dedup
-// keeps a manifest of this content at manifestPath and removes any other:
-// the relayer's API has no stored file's positions to rewrite it with. An
+// UploadFile built. A dedup saves the manifest the client computed while
+// hashing, as runUploadFile does. An
 // upload the relayer could not complete yet saves the manifest so far and
 // exits 1, as does any failure; success exits 0. A relayer of another
-// signing domain than the flags' is the usage error 2.
-func runRelayedUpload(ctx context.Context, rc *relayclient.Client, f *os.File, size int64, manifestPath string, stdout, stderr io.Writer) int {
+// signing domain than the flags' is the usage error 2. A stored file is
+// then handed to after, if any, whose exit code is the upload's.
+func runRelayedUpload(ctx context.Context, rc *relayclient.Client, f *os.File, size int64, manifestPath string, stdout, stderr io.Writer, after afterUpload) int {
 	fileID, m, err := rc.UploadFile(ctx, f, size)
 	if otherDomain(stderr, "upload", err) {
 		return 2
@@ -140,19 +132,30 @@ func runRelayedUpload(ctx context.Context, rc *relayclient.Client, f *os.File, s
 		return 1
 	}
 	if isDedupManifest(m) {
-		switch _, removed, rerr := keepManifestOf(manifestPath, m.DataHash); {
-		case rerr != nil:
-			fmt.Fprintf(stderr, "client: upload: the manifest at %s describes other content, and could not be removed: %v\n", manifestPath, rerr)
-		case removed:
-			fmt.Fprintf(stderr, "client: upload: removed the manifest at %s, which described other content\n", manifestPath)
+		if serr := saveDedupManifest(m, manifestPath); serr != nil {
+			fmt.Fprintf(stderr, "client: upload: %v\n", serr)
 		}
 		fmt.Fprintln(stdout, describeDedup(fileID, m))
-		return 0
+		return afterStored(m, after, stderr)
 	}
 	if err := m.Save(manifestPath); err != nil {
 		fmt.Fprintf(stderr, "client: upload: %v\n", err)
 		return 1
 	}
 	fmt.Fprintln(stdout, describeUploadFileOutcome(fileID, m, nil))
-	return 0
+	return afterStored(m, after, stderr)
+}
+
+// afterStored runs after, if any, on the file m describes, stored, and
+// answers its exit code, else 0.
+func afterStored(m transfer.Manifest, after afterUpload, stderr io.Writer) int {
+	if after == nil {
+		return 0
+	}
+	hash, err := parseHash("hash", m.DataHash)
+	if err != nil {
+		fmt.Fprintf(stderr, "client: upload: stored, but its manifest's data hash: %v\n", err)
+		return 1
+	}
+	return after(hash, false)
 }

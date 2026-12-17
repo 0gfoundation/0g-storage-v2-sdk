@@ -334,7 +334,7 @@ func TestUpload_ReTokenPausesAfterAnUnreachableReplica(t *testing.T) {
 	// Two pauses between the down head's three Writes, then one before the
 	// re-token that lands the chunk on stripe 1.
 	if elapsed := time.Since(start); elapsed < (DefaultRetriesPerReplica+1)*backoff {
-		t.Errorf("committed at pos %v after %v: no pause before the re-token", m.Positions, elapsed)
+		t.Errorf("committed at pos %v after %v: no pause before the re-token", m.positions, elapsed)
 	}
 }
 

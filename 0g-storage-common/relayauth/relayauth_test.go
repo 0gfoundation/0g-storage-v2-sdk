@@ -23,6 +23,11 @@ var (
 	testHot      = Statement{Kind: HotDownload, DataHash: testUpload.DataHash, SignedAt: 1_762_000_000}
 	testStanding = Statement{Kind: Standing, SignedAt: 1_762_000_000}
 	testList     = Statement{Kind: List, SignedAt: 1_762_000_000}
+
+	testPublish       = Statement{Kind: Publish, DataHash: testUpload.DataHash, SignedAt: 1_762_000_000}
+	testPublishObject = Statement{Kind: PublishObject, DataHash: testUpload.DataHash, SignedAt: 1_762_000_000}
+	testUnpublish     = Statement{Kind: Unpublish, DataHash: testUpload.DataHash, SignedAt: 1_762_000_000}
+	testEndReadGrants = Statement{Kind: EndReadGrants, DataHash: testUpload.DataHash, SignedAt: 1_762_000_000}
 )
 
 func mustKey(t *testing.T) (*ecdsa.PrivateKey, common.Address) {
@@ -37,18 +42,23 @@ func mustKey(t *testing.T) (*ecdsa.PrivateKey, common.Address) {
 // The digest is EIP-712's, computed the way a wallet computes it: what
 // go-ethereum's typed-data hasher makes of the same domain and message.
 func TestDigestIsEIP712(t *testing.T) {
-	for _, s := range []Statement{testUpload, testDelete, testHot, testStanding, testList} {
+	for _, s := range []Statement{testUpload, testDelete, testHot, testStanding, testList,
+		testPublish, testPublishObject, testUnpublish, testEndReadGrants} {
 		td := apitypes.TypedData{
 			Types: apitypes.Types{
 				"EIP712Domain": {
 					{Name: "name", Type: "string"}, {Name: "version", Type: "string"},
 					{Name: "chainId", Type: "uint256"}, {Name: "verifyingContract", Type: "address"},
 				},
-				"Upload":      {{Name: "dataHash", Type: "bytes32"}, {Name: "fileSize", Type: "uint64"}, {Name: "signedAt", Type: "uint64"}},
-				"Delete":      {{Name: "dataHash", Type: "bytes32"}, {Name: "signedAt", Type: "uint64"}},
-				"HotDownload": {{Name: "dataHash", Type: "bytes32"}, {Name: "signedAt", Type: "uint64"}},
-				"Standing":    {{Name: "signedAt", Type: "uint64"}},
-				"List":        {{Name: "signedAt", Type: "uint64"}},
+				"Upload":        {{Name: "dataHash", Type: "bytes32"}, {Name: "fileSize", Type: "uint64"}, {Name: "signedAt", Type: "uint64"}},
+				"Delete":        {{Name: "dataHash", Type: "bytes32"}, {Name: "signedAt", Type: "uint64"}},
+				"HotDownload":   {{Name: "dataHash", Type: "bytes32"}, {Name: "signedAt", Type: "uint64"}},
+				"Standing":      {{Name: "signedAt", Type: "uint64"}},
+				"List":          {{Name: "signedAt", Type: "uint64"}},
+				"Publish":       {{Name: "dataHash", Type: "bytes32"}, {Name: "signedAt", Type: "uint64"}},
+				"PublishObject": {{Name: "dataHash", Type: "bytes32"}, {Name: "signedAt", Type: "uint64"}},
+				"Unpublish":     {{Name: "dataHash", Type: "bytes32"}, {Name: "signedAt", Type: "uint64"}},
+				"EndReadGrants": {{Name: "dataHash", Type: "bytes32"}, {Name: "signedAt", Type: "uint64"}},
 			},
 			PrimaryType: s.Kind.String(),
 			Domain: apitypes.TypedDataDomain{
@@ -61,7 +71,7 @@ func TestDigestIsEIP712(t *testing.T) {
 		switch s.Kind {
 		case Upload:
 			td.Message["dataHash"], td.Message["fileSize"] = s.DataHash.Hex(), new(big.Int).SetUint64(s.FileSize)
-		case Delete, HotDownload:
+		case Delete, HotDownload, Publish, PublishObject, Unpublish, EndReadGrants:
 			td.Message["dataHash"] = s.DataHash.Hex()
 		}
 		want, _, err := apitypes.TypedDataAndHash(td)
@@ -281,6 +291,32 @@ func TestFromProto(t *testing.T) {
 	if testHot.Proto(sig).GetFileSize() != 0 {
 		t.Error("a HotDownload carries a file size")
 	}
+	// The visibility statements travel as a Delete does: a data hash, no size.
+	for _, st := range []Statement{testPublish, testPublishObject, testUnpublish, testEndReadGrants} {
+		a := st.Proto(sig)
+		if a.GetFileSize() != 0 {
+			t.Errorf("a %s carries a file size", st.Kind)
+		}
+		if s, got, err := FromProto(st.Kind, a); err != nil || s != st || !bytes.Equal(got, sig) {
+			t.Errorf("%s round trip = %+v %x %v, want %+v", st.Kind, s, got, err, st)
+		}
+		if _, _, err := FromProto(st.Kind, &layoutv1.RelayAuthorization{DataHash: make([]byte, 31)}); !errors.Is(err, ErrInvalid) {
+			t.Errorf("%s with a 31-byte hash: err = %v, want ErrInvalid", st.Kind, err)
+		}
+	}
+}
+
+// The visibility kinds follow KVCall, so no kind before them changes value,
+// and each is named by its EIP-712 type.
+func TestVisibilityKindsNameTheirTypes(t *testing.T) {
+	if Publish != 6 || PublishObject != 7 || Unpublish != 8 || EndReadGrants != 9 {
+		t.Errorf("kinds = %d %d %d %d, want 6 7 8 9", Publish, PublishObject, Unpublish, EndReadGrants)
+	}
+	for k, want := range map[Kind]string{Publish: "Publish", PublishObject: "PublishObject", Unpublish: "Unpublish", EndReadGrants: "EndReadGrants"} {
+		if got := k.String(); got != want {
+			t.Errorf("String = %q, want %q", got, want)
+		}
+	}
 }
 
 func TestWithin(t *testing.T) {
@@ -300,6 +336,29 @@ func TestWithin(t *testing.T) {
 	} {
 		if got := Within(c.signedAt, now, w); got != c.want {
 			t.Errorf("Within(%d) = %v, want %v", c.signedAt, got, c.want)
+		}
+	}
+}
+
+// Every statement that names content has its own type, so a signature over
+// one never recovers its signer as another: a wallet that signed a Publish
+// has not signed an Unpublish, nor a Delete (private-reads-design.md §8.4).
+func TestContentStatementsNeverVerifyAsEachOther(t *testing.T) {
+	key, addr := mustKey(t)
+	kinds := []Kind{Delete, HotDownload, Publish, PublishObject, Unpublish, EndReadGrants}
+	for _, a := range kinds {
+		s := Statement{Kind: a, DataHash: testDelete.DataHash, SignedAt: 1_762_000_000}
+		sig, err := Sign(testDomain, s, key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, b := range kinds {
+			as := s
+			as.Kind = b
+			got, err := Recover(testDomain, as, sig)
+			if (a == b) != (err == nil && got == addr) {
+				t.Errorf("%s signed, recovered as %s: %s (%v)", a, b, got.Hex(), err)
+			}
 		}
 	}
 }

@@ -14,8 +14,11 @@ import "layout/v1/layout.proto";
 //
 // Who may call what, enforced by the layout's caller gate in secure mode: the
 // stream admin and ownership calls and ListUncommitted require a user-context
-// binding that controls the caller field; Commit and ReleaseRecord require
-// the binding to own the record. GetStream and KVSync are open reads. With
+// binding that controls the caller field, and so does LookupKey, which any
+// storage key of an account may call about its account's keys; Commit and
+// ReleaseRecord require the binding to own the record. GetStream is an open
+// read; KVSync is read-gated under the KV rule: a user-context binding whose
+// key has storage.kv on (private-reads-design.md §11.2). With
 // [auth] insecure = true (dev only) there are no bindings: the caller is the
 // one the request names, unproven, still resolved through the account
 // service.
@@ -104,8 +107,60 @@ service KVService {
   rpc ReleaseRecord(ReleaseRecordRequest) returns (ReleaseRecordResponse);
 
   // KVSync returns the commit log after commit number from, in order, in a
-  // page bounded by bytes that holds at least one entry.
+  // page bounded by bytes that holds at least one entry, and that stops
+  // before its entries would hold more than MaxTicketsPerPage (128) read
+  // tickets; the instance asks again from where it ended.
   rpc KVSync(KVSyncRequest) returns (KVSyncResponse);
+
+  // LookupKey answers who key is in the caller's own account, for a KV
+  // instance that admits remote callers (kv-remote-access-design.md §6): its
+  // level, its principal and its expiry, and the domain user statements are
+  // signed under, on every answer. A key of any other account, or none, is
+  // UNKNOWN; the answer never says which. Any storage key of an account may
+  // ask about its account's keys. A key that is not 0x and 40 hex digits is
+  // INVALID_ARGUMENT; a layout in insecure mode, which holds no signing
+  // domain, answers FAILED_PRECONDITION; misses past the asking key's or its
+  // account's rate are RESOURCE_EXHAUSTED with the account refusal
+  // lookup_rate.
+  rpc LookupKey(LookupKeyRequest) returns (LookupKeyResponse);
+}
+
+// LookupKeyRequest asks about key in the account of caller.
+message LookupKeyRequest {
+  string caller = 1; // the asking key's address: a KV instance's
+  string key = 2;    // the address asked about
+}
+
+// KeyLevel is a key's level at a guarded KV instance, by its flags and its
+// principal's role (kv-remote-access-design.md §5.1): READ < WRITE < MANAGE
+// < OWN, each including those below it; UNKNOWN and NONE are no level.
+enum KeyLevel {
+  KEY_LEVEL_UNSPECIFIED = 0;
+  // KEY_LEVEL_UNKNOWN: unknown, revoked, expired, not a storage key, of an
+  // inactive account or principal, or of another account.
+  KEY_LEVEL_UNKNOWN = 1;
+  // KEY_LEVEL_NONE: a live key of the account with storage.read or
+  // storage.kv off.
+  KEY_LEVEL_NONE = 2;
+  // KEY_LEVEL_READ: storage.read and storage.kv on. No key is answered READ
+  // while WRITE takes the same flags; it stays for the gate's table.
+  KEY_LEVEL_READ = 3;
+  // KEY_LEVEL_WRITE: storage.read and storage.kv on.
+  KEY_LEVEL_WRITE = 4;
+  // KEY_LEVEL_MANAGE: WRITE, and the principal is an admin or an owner of
+  // the account.
+  KEY_LEVEL_MANAGE = 5;
+  // KEY_LEVEL_OWN: WRITE, and the principal is an owner of the account.
+  KEY_LEVEL_OWN = 6;
+}
+
+// LookupKeyResponse is the layout's answer about a key.
+message LookupKeyResponse {
+  KeyLevel level = 1;
+  string principal_id = 2;  // set for NONE and above
+  int64 expires_at = 3;     // the key's expiry, Unix seconds; 0 for none
+  uint64 chain_id = 4;      // the signing domain (relayer-design.md §8.2),
+  string storage_payouts = 5; // on every answer, UNKNOWN included
 }
 
 // StreamState is a stream's lifecycle: active until a holder of the owner
@@ -362,4 +417,9 @@ message LogEntry {
   // backup, has another. An instance checks the entry it applied last
   // against it on every page and reply.
   bytes tag = 14;
+  // tickets are read tickets for the record's ranges, naming the caller: at
+  // most MaxTicketsPerCopy (32). None on a drop, withheld or reclaimed
+  // entry, which has no record to read, nor on a Commit reply's entries when
+  // the caller's storage.kv flag is off (private-reads-design.md §11.2).
+  repeated layout.v1.ReadTicket tickets = 15;
 }

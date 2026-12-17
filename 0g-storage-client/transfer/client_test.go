@@ -28,29 +28,36 @@ func newTestClient(t testing.TB, conn grpc.ClientConnInterface, opts Options) *C
 }
 
 // clientUpload uploads data through c, failing the test on an error.
-func clientUpload(t *testing.T, c *Client, data []byte) Manifest {
+func clientUpload(t *testing.T, c *Client, data []byte) stored {
 	t.Helper()
-	_, m, err := c.UploadFile(context.Background(), testUser, bytes.NewReader(data), int64(len(data)))
+	_, m, positions, err := c.upload(context.Background(), testUser, bytes.NewReader(data), int64(len(data)), nil, nil)
 	if err != nil {
 		t.Fatalf("UploadFile: %v", err)
 	}
-	return m
+	return stored{Manifest: m, positions: positions}
 }
 
-// clientDownload downloads m through c and checks it reads back as data.
-func clientDownload(t *testing.T, c *Client, m Manifest, data []byte) {
+// readWhole serves m's one copy by hash and reads it whole through
+// FileByHash and ReadRange, as a hot node does; it fails t unless the bytes
+// are data.
+func readWhole(t *testing.T, c *Client, srv *fakeLayout, m stored, data []byte) {
 	t.Helper()
+	srv.serveFileByHash(m)
+	hash, err := hex.DecodeString(m.DataHash)
+	if err != nil {
+		t.Fatal(err)
+	}
 	var got bytes.Buffer
-	if err := c.Download(context.Background(), m, &got); err != nil {
-		t.Fatalf("Download: %v", err)
+	if err := readRange(context.Background(), c, hash, 0, m.FileSize, &got); err != nil {
+		t.Fatalf("read back: %v", err)
 	}
 	if !bytes.Equal(got.Bytes(), data) {
-		t.Fatal("Download returned other bytes than were uploaded")
+		t.Fatal("the read returned other bytes than were uploaded")
 	}
 }
 
 // Files sent through one Client share its node connections: two uploads and
-// three downloads dial each node once, where each package-level upload, a
+// their two reads dial each node once, where each package-level upload, a
 // Client of its own, dials every node it touches again.
 func TestClient_FilesShareTheNodeConnections(t *testing.T) {
 	_, s0, s1 := newStripes()
@@ -58,25 +65,16 @@ func TestClient_FilesShareTheNodeConnections(t *testing.T) {
 	c := newTestClient(t, conn, insecureOpts)
 
 	files := [][]byte{mkData(3 * 64), mkData(2*64 + 7)} // both span both stripes
-	var ms []Manifest
+	var ms []stored
 	for _, data := range files {
 		ms = append(ms, clientUpload(t, c, data))
 	}
 	for i, m := range ms {
-		clientDownload(t, c, m, files[i])
-	}
-	srv.serveFileByHash(ms[0])
-	hash, err := hex.DecodeString(ms[0].DataHash)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var got bytes.Buffer
-	if err := c.DownloadByHash(context.Background(), hash, &got); err != nil || !bytes.Equal(got.Bytes(), files[0]) {
-		t.Fatalf("DownloadByHash = %v, or other bytes than were uploaded", err)
+		readWhole(t, c, srv, m, files[i])
 	}
 	for i, u := range allUnits(s0, s1) {
 		if got := u.dials.Load(); got != 1 {
-			t.Errorf("unit %d was dialed %d times for five files, want once", i, got)
+			t.Errorf("unit %d was dialed %d times for two files and their reads, want once", i, got)
 		}
 	}
 
@@ -98,7 +96,7 @@ func TestClient_FilesShareTheNodeConnections(t *testing.T) {
 // makes even inside one file, idles a connection there too.
 func TestClient_AFileAfterTheIdleCloseRedials(t *testing.T) {
 	_, s0, s1 := newStripes()
-	conn, _ := startClusterConn(t, 64, s0, s1)
+	conn, srv := startClusterConn(t, 64, s0, s1)
 	opts := insecureOpts
 	opts.IdleConnTimeout = 50 * time.Millisecond
 	c := newTestClient(t, conn, opts)
@@ -118,7 +116,7 @@ func TestClient_AFileAfterTheIdleCloseRedials(t *testing.T) {
 		idled[i] = u.dials.Load()
 	}
 	data := mkData(4 * 64) // spans both stripes: it writes to every unit
-	clientDownload(t, c, clientUpload(t, c, data), data)
+	readWhole(t, c, srv, clientUpload(t, c, data), data)
 	for i, u := range units {
 		if got := u.dials.Load(); got <= idled[i] {
 			t.Errorf("unit %d: %d dials, none since its idle close; want the next file to dial it again", i, got)
@@ -157,13 +155,13 @@ func TestClient_ConcurrentUploadsKeepTheirOwnCapabilities(t *testing.T) {
 	c := newTestClient(t, conn, insecureOpts)
 
 	const files = 8
-	data, ms, errs := make([][]byte, files), make([]Manifest, files), make([]error, files)
+	data, ms, errs := make([][]byte, files), make([]stored, files), make([]error, files)
 	var wg sync.WaitGroup
 	for i := range files {
 		data[i] = bytes.Repeat([]byte{byte(i + 1)}, 3*64+i)
 		user := fmt.Sprintf("0x%040x", 0xa0+i)
 		wg.Go(func() {
-			_, ms[i], errs[i] = c.UploadFile(context.Background(), user, bytes.NewReader(data[i]), int64(len(data[i])))
+			_, ms[i].Manifest, ms[i].positions, errs[i] = c.upload(context.Background(), user, bytes.NewReader(data[i]), int64(len(data[i])), nil, nil)
 		})
 	}
 	wg.Wait()
@@ -171,7 +169,7 @@ func TestClient_ConcurrentUploadsKeepTheirOwnCapabilities(t *testing.T) {
 		if errs[i] != nil {
 			t.Fatalf("upload %d: %v", i, errs[i])
 		}
-		clientDownload(t, c, ms[i], data[i])
+		readWhole(t, c, srv, ms[i], data[i])
 	}
 	for i, u := range allUnits(s0, s1) {
 		u.mu.Lock()
@@ -193,7 +191,7 @@ func TestClient_KeepsNoCapabilityOnceAFileIsDone(t *testing.T) {
 	c := newTestClient(t, conn, insecureOpts)
 	var positions []uint64
 	for i := range 4 {
-		positions = append(positions, clientUpload(t, c, mkData(3*64+i)).Positions...)
+		positions = append(positions, clientUpload(t, c, mkData(3*64+i)).positions...)
 	}
 	for _, pos := range positions {
 		head := [2]*fakeUnit{s0[0], s1[0]}[pos%2]
@@ -226,7 +224,7 @@ func TestClient_AnUploadAfterAReplacementMovesToTheNewNode(t *testing.T) {
 	data := mkData(4 * 64)
 	m := clientUpload(t, c, data)
 	waitFor(t, "the replaced provider's connection to close", func() bool { return s0[1].open.Load() == 0 })
-	for _, pos := range m.Positions {
+	for _, pos := range m.positions {
 		if _, ok := replacement.stored(pos); pos%2 == 0 && !ok {
 			t.Errorf("stripe 0's pos %d is not on the replacement", pos)
 		}
@@ -239,12 +237,12 @@ func TestClient_AnUploadAfterAReplacementMovesToTheNewNode(t *testing.T) {
 			t.Errorf("unit %d was dialed %d times, want its one connection kept", i, got)
 		}
 	}
-	clientDownload(t, c, m, data)
+	readWhole(t, c, srv, m, data)
 }
 
 // A closed Client fails every operation at once, before any RPC: an upload
 // submits no file, which would sit PENDING on the user's allowance, and
-// re-tokens nothing; neither download asks the layout or dials a node.
+// re-tokens nothing; neither read asks the layout or dials a node.
 func TestClient_AClosedClientFailsAtOnce(t *testing.T) {
 	_, s0, s1 := newStripes()
 	conn, srv := startClusterConn(t, 64, s0, s1)
@@ -253,6 +251,10 @@ func TestClient_AClosedClientFailsAtOnce(t *testing.T) {
 	m := clientUpload(t, c, data)
 	srv.serveFileByHash(m)
 	hash, err := hex.DecodeString(m.DataHash)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, err := c.FileByHash(context.Background(), hash)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -268,10 +270,11 @@ func TestClient_AClosedClientFailsAtOnce(t *testing.T) {
 
 	ctx := context.Background()
 	_, _, uerr := c.UploadFile(ctx, testUser, bytes.NewReader(data), int64(len(data)))
+	_, ferr := c.FileByHash(ctx, hash)
 	for op, err := range map[string]error{
-		"UploadFile":     uerr,
-		"Download":       c.Download(ctx, m, io.Discard),
-		"DownloadByHash": c.DownloadByHash(ctx, hash, io.Discard),
+		"UploadFile": uerr,
+		"FileByHash": ferr,
+		"ReadRange":  c.ReadRange(ctx, f, 0, f.FileSize, io.Discard),
 	} {
 		if !errors.Is(err, errClientClosed) {
 			t.Errorf("%s on a closed Client = %v, want %q", op, err, errClientClosed)

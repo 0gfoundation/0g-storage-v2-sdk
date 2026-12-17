@@ -26,7 +26,7 @@ func TestChainRead_VerifiedReadsSpreadOverTheChain(t *testing.T) {
 
 	for pos := uint64(0); pos < n; pos++ {
 		want := []byte(fmt.Sprint("chunk ", pos))
-		got, err := chainRead(context.Background(), p, res, pos, 0, func(b []byte) bool { return bytes.Equal(b, want) })
+		got, err := chainRead(context.Background(), p, res, pos, 0, func(b []byte) bool { return bytes.Equal(b, want) }, nil)
 		if err != nil || !bytes.Equal(got, want) {
 			t.Fatalf("pos %d: chainRead = %q, %v", pos, got, err)
 		}
@@ -71,7 +71,7 @@ func TestChainRead_SpreadReadFallsBack(t *testing.T) {
 			tc.head(head)
 			res := chainOf(t, 1, head, mid, tail)
 
-			got, err := chainRead(context.Background(), newPool(t), res, pos, 0, func(b []byte) bool { return bytes.Equal(b, good) })
+			got, err := chainRead(context.Background(), newPool(t), res, pos, 0, func(b []byte) bool { return bytes.Equal(b, good) }, nil)
 			if err != nil || !bytes.Equal(got, good) {
 				t.Fatalf("chainRead = %q, %v; want the chunk", got, err)
 			}
@@ -97,7 +97,7 @@ func TestChainRead_SpreadReadPastAHeadAheadOfTheEpoch(t *testing.T) {
 	head.minEpoch = 2
 	res := chainOf(t, 1, head, mid, tail)
 
-	got, err := chainRead(context.Background(), newPool(t), res, pos, 0, func(b []byte) bool { return bytes.Equal(b, good) })
+	got, err := chainRead(context.Background(), newPool(t), res, pos, 0, func(b []byte) bool { return bytes.Equal(b, good) }, nil)
 	if err != nil || !bytes.Equal(got, good) {
 		t.Fatalf("chainRead = %q, %v; want the chunk", got, err)
 	}

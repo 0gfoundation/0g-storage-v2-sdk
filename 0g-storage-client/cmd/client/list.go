@@ -22,7 +22,8 @@ const maxListLimit = 1000
 //	client list [-user-key <path>] [-limit <n>] [-before <id>] [-relayer <url>]
 //
 // It prints the stored files of the user key's account, whichever of the
-// account's keys uploaded them, newest first, one per line
+// account's keys uploaded them, newest first, one per line with its
+// visibility (private, public or object)
 // (storage-accounts-design.md §7). -limit caps the page (1 to 1000; unset,
 // the layout's 100) and -before, the next page's value a listing printed,
 // lists only the files below that id. A page with more after it ends with
@@ -84,19 +85,32 @@ func runList(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-// describeListing renders a page of an account's files, one line each, and the
-// -before of the next page when more follow.
+// describeListing renders a page of an account's files, one line each with
+// its visibility, and the -before of the next page when more follow.
 func describeListing(l transfer.Listing) string {
 	if len(l.Files) == 0 {
 		return "client: list: no files\n"
 	}
 	var out string
 	for _, f := range l.Files {
-		out += fmt.Sprintf("client: list: fileId=%d dataHash=%s size=%d availableAt=%s\n",
-			f.FileID, hex.EncodeToString(f.DataHash), f.FileSize, f.AvailableAt.UTC().Format(time.RFC3339))
+		out += fmt.Sprintf("client: list: fileId=%d dataHash=%s size=%d availableAt=%s visibility=%s\n",
+			f.FileID, hex.EncodeToString(f.DataHash), f.FileSize, f.AvailableAt.UTC().Format(time.RFC3339), visibilityOf(f))
 	}
 	if l.Next != 0 {
 		out += fmt.Sprintf("client: list: more: -before %d\n", l.Next)
 	}
 	return out
+}
+
+// visibilityOf is a listed file's visibility (private-reads-design.md
+// §5.1): "object" when published as an object's list, which opens its
+// pieces too, "public" when published alone, else "private".
+func visibilityOf(f transfer.ListedFile) string {
+	switch {
+	case f.Public && f.Object:
+		return "object"
+	case f.Public:
+		return "public"
+	}
+	return "private"
 }

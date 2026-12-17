@@ -16,6 +16,7 @@ import (
 
 	"github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-client/internal/relayfake"
 	"github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-client/relayclient"
+	"github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-client/transfer"
 	"github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-common/placement"
 )
 
@@ -144,5 +145,48 @@ func TestARefusedRelayedUploadSaysWhatToDo(t *testing.T) {
 	want := "client: upload: the paying account has no funds left: an owner or billing manager tops it up at https://console.example\n"
 	if code != 1 || !strings.Contains(stderr, want) {
 		t.Fatalf("exit %d, stderr %q; want 1 and %q", code, stderr, want)
+	}
+}
+
+// A failed download that is no account refusal names what to do, and no
+// other path: no file the key or grant reads, which names both flags; an
+// owner that cannot pay, naming the owner as the cause; a grant that does
+// not open the file; a deployment without hot storage; no hot node to serve
+// it. An object's missing piece, a delete's not-found and an unknown failure
+// have no such hint.
+func TestDownloadHints(t *testing.T) {
+	for _, want := range []string{"-user-key", "-grant"} {
+		if !strings.Contains(hintNotFound, want) {
+			t.Errorf("hintNotFound %q does not name %s", hintNotFound, want)
+		}
+	}
+	for _, want := range []string{"owner", "funds", "budget", "storage.hot", "standing"} {
+		if !strings.Contains(hintOwnerCannotPay, want) {
+			t.Errorf("hintOwnerCannotPay %q does not name %s", hintOwnerCannotPay, want)
+		}
+	}
+	notFound := &relayclient.Error{Status: 404, Code: "NotFound", Message: "not found"}
+	for name, c := range map[string]struct {
+		verb string
+		err  error
+		want string
+	}{
+		"not found":        {"download", fmt.Errorf("transfer: object 01: %w: %w", transfer.ErrNoSuchFile, notFound), hintNotFound},
+		"no hot storage":   {"download", fmt.Errorf("x: %w", relayclient.ErrNoDownloads), hintNoDownloads},
+		"no hot node":      {"download", fmt.Errorf("%w: %w", relayclient.ErrHotUnavailable, &relayclient.Error{Status: 503, Code: "Unavailable", Reason: "NO_HOT_NODE"}), hintNoHotNode},
+		"owner cannot pay": {"download", fmt.Errorf("%w: %w", relayclient.ErrOwnerCannotPay, &relayclient.Error{Status: 402, Code: "FailedPrecondition", Reason: "OWNER_CANNOT_PAY"}), hintOwnerCannotPay},
+		"bad grant":        {"download", fmt.Errorf("the grant is not this file's: %w", &relayclient.Error{Status: 401, Code: "PermissionDenied", Reason: "READ_GRANT_INVALID"}), hintBadGrant},
+		"expired grant":    {"download", &relayclient.Error{Status: 401, Code: "PermissionDenied", Reason: "READ_GRANT_EXPIRED"}, hintBadGrant},
+		"a missing piece":  {"download", transfer.ErrPieceMissing{Index: 1, Pieces: 3}, ""},
+		"a delete's":       {"delete", fmt.Errorf("x: %w", transfer.ErrNoSuchFile), ""},
+		"unknown":          {"download", errors.New("x"), ""},
+	} {
+		want := ""
+		if c.want != "" {
+			want = "client: " + c.verb + ": " + c.want + "\n"
+		}
+		if got := hintLine(c.verb, c.err); got != want {
+			t.Errorf("%s: hintLine = %q, want %q", name, got, want)
+		}
 	}
 }
