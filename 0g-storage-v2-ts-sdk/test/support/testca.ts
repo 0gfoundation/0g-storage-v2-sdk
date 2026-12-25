@@ -8,7 +8,7 @@ import {
 import type { Identity } from "../../src/auth/binding.js";
 
 // TestCa is a private CA and a server certificate it issued for localhost
-// and 127.0.0.1, as a guarded KV instance's operator would get one: caPem
+// and 127.0.0.1, as a KV instance serving TLS would get one: caPem
 // is what a client is given as ca, leaf what the server presents.
 export interface TestCa {
   caPem: string;

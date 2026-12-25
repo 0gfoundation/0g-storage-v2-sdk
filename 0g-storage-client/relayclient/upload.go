@@ -44,29 +44,32 @@ type Begun struct {
 }
 
 // uploadStatement is the Upload statement over a file of size bytes with
-// dataHash, for a signedAt: what every call of one upload is signed with.
-func uploadStatement(size int64, dataHash []byte) func(uint64) relayauth.Statement {
+// dataHash, for as's owner under its label, for a signedAt: what every call
+// of one upload is signed with.
+func uploadStatement(as transfer.As, size int64, dataHash []byte) func(uint64) relayauth.Statement {
 	return func(signedAt uint64) relayauth.Statement {
-		return relayauth.Statement{Kind: relayauth.Upload, DataHash: [32]byte(dataHash), FileSize: uint64(size), SignedAt: signedAt}
+		return relayauth.Statement{Kind: relayauth.Upload, Owner: as.Owner, Label: as.Label, DataHash: [32]byte(dataHash), FileSize: uint64(size), SignedAt: signedAt}
 	}
 }
 
 // Begin is POST /v1/uploads (relayer-design.md §5.1) for the size-byte file
-// with dataHash and leaves: it reserves the file, resumes it (resume, or a
+// with dataHash and leaves, for as's owner under its label, both named in
+// the body and signed: it reserves the file, resumes it (resume, or a
 // non-empty moved map, has the relayer probe which chunks are stored, the
 // moved ones where they moved), or answers a dedup. An answer cutting the
 // file into other chunks than its leaves, or naming missing chunks outside
 // them, is ErrMalformedAnswer.
-func (c *Client) Begin(ctx context.Context, size int64, dataHash []byte, leaves []datahash.Hash, resume bool, moved map[int]uint64) (Begun, error) {
+func (c *Client) Begin(ctx context.Context, as transfer.As, size int64, dataHash []byte, leaves []datahash.Hash, resume bool, moved map[int]uint64) (Begun, error) {
 	if err := c.signing(ctx); err != nil {
 		return Begun{}, err
 	}
-	body, err := json.Marshal(relaywire.BeginRequest{FileSize: &size, DataHash: relaywire.Hash(dataHash), ChunkHashes: datahash.Pack(leaves), Resume: resume, Moved: moved})
+	body, err := json.Marshal(relaywire.BeginRequest{FileSize: &size, DataHash: relaywire.Hash(dataHash), ChunkHashes: datahash.Pack(leaves), Resume: resume, Moved: moved,
+		Owner: as.Owner, Label: as.Label})
 	if err != nil {
 		return Begun{}, err
 	}
 	var a relaywire.Begun
-	r := request{method: http.MethodPost, path: "v1/uploads", body: body, header: map[string]string{"Content-Type": contentJSON}, statement: uploadStatement(size, dataHash)}
+	r := request{method: http.MethodPost, path: "v1/uploads", body: body, header: map[string]string{"Content-Type": contentJSON}, statement: uploadStatement(as, size, dataHash)}
 	if err := c.retrying(ctx, func() error { return c.do(ctx, r, &a) }); err != nil {
 		return Begun{}, err
 	}
@@ -81,14 +84,14 @@ func (c *Client) Begin(ctx context.Context, size int64, dataHash []byte, leaves 
 
 // Part is PUT /v1/uploads/{fileId}/chunks/{from} (§5.3): the bytes of
 // consecutive chunks from chunk from, carrying the write permission, signed
-// over the size-byte file with dataHash. It is made once: a part that ends
-// early answers an *Error with what it stored and moved, for the caller to
-// send the rest.
-func (c *Client) Part(ctx context.Context, size int64, dataHash []byte, fileID uint64, from int, capability, chunks []byte) (relaywire.Written, error) {
+// over the size-byte file with dataHash for as, as its begin was. It is made
+// once: a part that ends early answers an *Error with what it stored and
+// moved, for the caller to send the rest.
+func (c *Client) Part(ctx context.Context, as transfer.As, size int64, dataHash []byte, fileID uint64, from int, capability, chunks []byte) (relaywire.Written, error) {
 	var a relaywire.Written
 	r := request{method: http.MethodPut, path: "v1/uploads/" + strconv.FormatUint(fileID, 10) + "/chunks/" + strconv.Itoa(from), body: chunks,
 		header:    map[string]string{"Content-Type": "application/octet-stream", "X-0G-Capability": base64Std(capability)},
-		statement: uploadStatement(size, dataHash)}
+		statement: uploadStatement(as, size, dataHash)}
 	if err := c.do(ctx, r, &a); err != nil {
 		return relaywire.Written{}, err
 	}
@@ -96,14 +99,14 @@ func (c *Client) Part(ctx context.Context, size int64, dataHash []byte, fileID u
 }
 
 // Complete is POST /v1/uploads/{fileId}/complete (§5.5), with where the
-// chunks that moved landed.
-func (c *Client) Complete(ctx context.Context, size int64, dataHash []byte, fileID uint64, moved map[int]uint64) error {
+// chunks that moved landed, signed for as, as its begin was.
+func (c *Client) Complete(ctx context.Context, as transfer.As, size int64, dataHash []byte, fileID uint64, moved map[int]uint64) error {
 	body, err := json.Marshal(relaywire.CompleteRequest{Moved: moved})
 	if err != nil {
 		return err
 	}
 	r := request{method: http.MethodPost, path: "v1/uploads/" + strconv.FormatUint(fileID, 10) + "/complete", body: body,
-		header: map[string]string{"Content-Type": contentJSON}, statement: uploadStatement(size, dataHash)}
+		header: map[string]string{"Content-Type": contentJSON}, statement: uploadStatement(as, size, dataHash)}
 	return c.retrying(ctx, func() error { return c.do(ctx, r, nil) })
 }
 
@@ -126,7 +129,21 @@ func (c *Client) Complete(ctx context.Context, size int64, dataHash []byte, file
 // cannot complete is ErrNotAvailable, with the manifest so far. Running a
 // failed upload again resumes it.
 func (c *Client) UploadFile(ctx context.Context, r io.ReaderAt, size int64) (fileID uint64, m transfer.Manifest, err error) {
-	return c.upload(ctx, r, size, nil)
+	return c.UploadFileAs(ctx, r, size, transfer.As{})
+}
+
+// UploadFileAs is UploadFile for as: the file is as.Owner's, under as.Label,
+// both signed with every call, and a dedup answers a file of that owner's
+// under that label only.
+func (c *Client) UploadFileAs(ctx context.Context, r io.ReaderAt, size int64, as transfer.As) (fileID uint64, m transfer.Manifest, err error) {
+	return c.upload(ctx, r, size, nil, as)
+}
+
+// UploadLabelled is UploadFileAs for owner ("" for the key's own account)
+// under label, answering the file id alone.
+func (c *Client) UploadLabelled(ctx context.Context, owner string, label []byte, r io.ReaderAt, size int64) (fileID uint64, err error) {
+	fileID, _, err = c.UploadFileAs(ctx, r, size, transfer.As{Owner: owner, Label: label})
+	return fileID, err
 }
 
 // The client is the files an object is stored on through the relayer: one
@@ -153,13 +170,13 @@ func (c *Client) Limits(ctx context.Context) (chunkSize, maxFileSize int64, err 
 // dataHash: bytes that hash otherwise are transfer.ErrChanged, refused before
 // the upload begins, so nothing is signed for them or billed.
 func (c *Client) Upload(ctx context.Context, r io.ReaderAt, size int64, dataHash []byte) error {
-	_, _, err := c.upload(ctx, r, size, dataHash)
+	_, _, err := c.upload(ctx, r, size, dataHash, transfer.As{})
 	return err
 }
 
-// upload is UploadFile; with want set, r must hash to it before the upload
+// upload is UploadFileAs; with want set, r must hash to it before the upload
 // begins.
-func (c *Client) upload(ctx context.Context, r io.ReaderAt, size int64, want []byte) (fileID uint64, m transfer.Manifest, err error) {
+func (c *Client) upload(ctx context.Context, r io.ReaderAt, size int64, want []byte, as transfer.As) (fileID uint64, m transfer.Manifest, err error) {
 	info, err := c.Info(ctx)
 	if err == nil {
 		err = c.signing(ctx) // before the file is hashed, from the domain info named
@@ -183,7 +200,7 @@ func (c *Client) upload(ctx context.Context, r io.ReaderAt, size int64, want []b
 	if c.opts.PartBytes > 0 {
 		partBytes = min(partBytes, c.opts.PartBytes)
 	}
-	u := &upload{c: c, r: r, size: size, sum: sum, chunkSize: info.ChunkSize, partChunks: max(1, int(partBytes/info.ChunkSize)), moved: map[int]uint64{}}
+	u := &upload{c: c, as: as, r: r, size: size, sum: sum, chunkSize: info.ChunkSize, partChunks: max(1, int(partBytes/info.ChunkSize)), moved: map[int]uint64{}}
 	return u.run(ctx)
 }
 
@@ -213,6 +230,7 @@ type part struct{ from, to, tries int }
 // with complete and on every begin after the first (relayer-design.md §5.4).
 type upload struct {
 	c          *Client
+	as         transfer.As
 	r          io.ReaderAt
 	size       int64
 	sum        datahash.Result
@@ -273,7 +291,7 @@ func (u *upload) run(ctx context.Context) (uint64, transfer.Manifest, error) {
 			return u.begun.FileID, transfer.Manifest{}, fmt.Errorf("relayclient: upload: the file grew during the upload: it holds more than the %d bytes hashed", u.size)
 		}
 		completions++
-		err = u.c.Complete(ctx, u.size, u.sum.DataHash[:], u.begun.FileID, u.moved)
+		err = u.c.Complete(ctx, u.as, u.size, u.sum.DataHash[:], u.begun.FileID, u.moved)
 		var e *Error
 		switch {
 		case err == nil:
@@ -312,11 +330,11 @@ func (u *upload) run(ctx context.Context) (uint64, transfer.Manifest, error) {
 // file the layout reclaimed say: the begin is made again without it, and the
 // chunks it named are written again.
 func (u *upload) begin(ctx context.Context, resume bool) (relaywire.ChunkRanges, error) {
-	b, err := u.c.Begin(ctx, u.size, u.sum.DataHash[:], u.sum.Leaves, resume, u.moved)
+	b, err := u.c.Begin(ctx, u.as, u.size, u.sum.DataHash[:], u.sum.Leaves, resume, u.moved)
 	var e *Error
 	if errors.As(err, &e) && e.Reason == "MOVED_INVALID" && len(u.moved) > 0 {
 		clear(u.moved)
-		b, err = u.c.Begin(ctx, u.size, u.sum.DataHash[:], u.sum.Leaves, true, u.moved)
+		b, err = u.c.Begin(ctx, u.as, u.size, u.sum.DataHash[:], u.sum.Leaves, true, u.moved)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("relayclient: upload: begin: %w", err)
@@ -382,7 +400,7 @@ func (u *upload) part(ctx context.Context, p part) ([]part, bool, error) {
 			return nil, false, fmt.Errorf("relayclient: upload: chunk %d changed since it was hashed: the file was modified during the upload", i)
 		}
 	}
-	w, err := u.c.Part(ctx, u.size, u.sum.DataHash[:], u.begun.FileID, p.from, u.begun.Capability, buf)
+	w, err := u.c.Part(ctx, u.as, u.size, u.sum.DataHash[:], u.begun.FileID, p.from, u.begun.Capability, buf)
 	if err == nil {
 		return nil, false, u.record(w)
 	}

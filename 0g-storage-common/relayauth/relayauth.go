@@ -4,39 +4,47 @@
 //
 //	EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)
 //	  name "0G Storage", version "1", the chain's id, StoragePayouts
-//	Upload(bytes32 dataHash,uint64 fileSize,uint64 signedAt)
-//	Delete(bytes32 dataHash,uint64 signedAt)
+//	Upload(string owner,bytes label,bytes32 dataHash,uint64 fileSize,uint64 signedAt)
+//	Delete(bytes label,bytes32 dataHash,uint64 signedAt)
 //	HotDownload(bytes32 dataHash,uint64 signedAt)
 //	Standing(uint64 signedAt)
 //	List(uint64 signedAt)
-//	KVCall(address instance,string method,bytes32 bodyHash,uint64 signedAt)
 //	Publish(bytes32 dataHash,uint64 signedAt)
 //	PublishObject(bytes32 dataHash,uint64 signedAt)
 //	Unpublish(bytes32 dataHash,uint64 signedAt)
 //	EndReadGrants(bytes32 dataHash,uint64 signedAt)
 //	Read(bytes32 dataHash,uint64 signedAt,uint64 expiresAt)
 //	ReadObject(bytes32 objectId,uint64 signedAt,uint64 expiresAt)
+//	GrantUpload(string grantee,bytes label,uint64 dailyByteCap,uint64 signedAt)
+//	RevokeUpload(string grantee,bytes label,uint64 signedAt)
+//	ListUploadGrants(uint64 signedAt)
+//	ListUploads(bytes label,uint64 signedAt)
 //
-// signed by the user's key as 65 bytes, R ‖ S ‖ V with V in {0, 1}. A
-// HotDownload asks for a ticket to a paid download (hot-storage-design.md
-// §3.1); it has a Delete's fields, so only the type hash tells the two apart.
-// A Standing reads the standing of the signer's account and a List its files
-// (storage-accounts-design.md §6): neither names content, so they too differ
-// in their type hashes alone. A KVCall is one call to a guarded KV instance
-// (kv-remote-access-design.md §4): the instance's operator address, the
-// call's gRPC path and the SHA-256 of its first message; the instance
-// verifies it and no relayer carries it. A Publish, a PublishObject and an
-// Unpublish change a file's visibility, carried on SetFileVisibility, and an
-// EndReadGrants ends the file's read grants signed so far, carried on
-// EndReadGrants (private-reads-design.md §5.2, §8.4): each has a Delete's
-// fields and its own type hash. A Read and a ReadObject are read grants
-// (private-reads-design.md §6.1): bearer statements that let whoever holds one
-// download a file, or an object and its pieces, until expiresAt. They travel
-// as a layout.v1.ReadGrant and in URLs (grant.go), never as a
-// RelayAuthorization. The encoder is hand-rolled: every type holds only static
-// words, a KVCall's method hashed as EIP-712 hashes a string. The layout
-// verifies the relayer's statements; the relayer checks them on arrival and
-// carries them; the Go CLI and the e2e sign them.
+// signed by the user's key as 65 bytes, R ‖ S ‖ V with V in {0, 1}. An
+// Upload names the account that owns the file, "" for the signer's own, and
+// the file's label, empty for none; a Delete names the label of the file it
+// deletes. A HotDownload asks for a ticket to a paid download
+// (hot-storage-design.md §3.1). A Standing reads the standing of the
+// signer's account and a List its files (storage-accounts-design.md §6):
+// neither names content, so they differ in their type hashes alone. A
+// Publish, a PublishObject and an Unpublish change a file's visibility,
+// carried on SetFileVisibility, and an EndReadGrants ends the file's read
+// grants signed so far, carried on EndReadGrants (private-reads-design.md
+// §5.2, §8.4): each has a HotDownload's fields and its own type hash. A Read
+// and a ReadObject are read grants (private-reads-design.md §6.1): bearer
+// statements that let whoever holds one download a file, or an object and
+// its pieces, until expiresAt. They travel as a layout.v1.ReadGrant and in
+// URLs (grant.go), never as a RelayAuthorization. A GrantUpload lets the
+// grantee account upload, under the label, files the signer's account owns
+// and pays for, at most dailyByteCap bytes a UTC day (0 = uncapped); a
+// RevokeUpload ends that grant; a ListUploadGrants reads the signer's
+// account's grants, and so differs from a List in its type hash alone. A
+// ListUploads pages the signer's account's uploads under the label, in
+// position order; where it starts and how many it reads are unsigned, as
+// they only choose a page. The encoder is hand-rolled: every field is a static word but an owner, a
+// grantee and a label, which are hashed as keccak256 of their bytes, as
+// EIP-712 hashes a string and a bytes. The layout verifies the relayer's statements; the relayer checks
+// them on arrival and carries them; the Go CLI and the e2e sign them.
 package relayauth
 
 import (
@@ -60,12 +68,11 @@ const (
 
 const (
 	domainType   = "EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)"
-	uploadType   = "Upload(bytes32 dataHash,uint64 fileSize,uint64 signedAt)"
-	deleteType   = "Delete(bytes32 dataHash,uint64 signedAt)"
+	uploadType   = "Upload(string owner,bytes label,bytes32 dataHash,uint64 fileSize,uint64 signedAt)"
+	deleteType   = "Delete(bytes label,bytes32 dataHash,uint64 signedAt)"
 	hotType      = "HotDownload(bytes32 dataHash,uint64 signedAt)"
 	standingType = "Standing(uint64 signedAt)"
 	listType     = "List(uint64 signedAt)"
-	kvCallType   = "KVCall(address instance,string method,bytes32 bodyHash,uint64 signedAt)"
 
 	publishType       = "Publish(bytes32 dataHash,uint64 signedAt)"
 	publishObjectType = "PublishObject(bytes32 dataHash,uint64 signedAt)"
@@ -73,6 +80,11 @@ const (
 	endReadGrantsType = "EndReadGrants(bytes32 dataHash,uint64 signedAt)"
 	readType          = "Read(bytes32 dataHash,uint64 signedAt,uint64 expiresAt)"
 	readObjectType    = "ReadObject(bytes32 objectId,uint64 signedAt,uint64 expiresAt)"
+
+	grantUploadType      = "GrantUpload(string grantee,bytes label,uint64 dailyByteCap,uint64 signedAt)"
+	revokeUploadType     = "RevokeUpload(string grantee,bytes label,uint64 signedAt)"
+	listUploadGrantsType = "ListUploadGrants(uint64 signedAt)"
+	listUploadsType      = "ListUploads(bytes label,uint64 signedAt)"
 )
 
 // The type hashes and the hashed domain strings, computed once.
@@ -83,7 +95,6 @@ var (
 	hotTypeHash      = crypto.Keccak256([]byte(hotType))
 	standingTypeHash = crypto.Keccak256([]byte(standingType))
 	listTypeHash     = crypto.Keccak256([]byte(listType))
-	kvCallTypeHash   = crypto.Keccak256([]byte(kvCallType))
 	hashedName       = crypto.Keccak256([]byte(Name))
 	hashedVersion    = crypto.Keccak256([]byte(Version))
 
@@ -93,6 +104,11 @@ var (
 	endReadGrantsTypeHash = crypto.Keccak256([]byte(endReadGrantsType))
 	readTypeHash          = crypto.Keccak256([]byte(readType))
 	readObjectTypeHash    = crypto.Keccak256([]byte(readObjectType))
+
+	grantUploadTypeHash      = crypto.Keccak256([]byte(grantUploadType))
+	revokeUploadTypeHash     = crypto.Keccak256([]byte(revokeUploadType))
+	listUploadGrantsTypeHash = crypto.Keccak256([]byte(listUploadGrantsType))
+	listUploadsTypeHash      = crypto.Keccak256([]byte(listUploadsType))
 )
 
 // The reasons a statement is refused before its content is compared with a
@@ -129,10 +145,6 @@ const (
 	Standing
 	// List covers ListFiles: the files of the signer's account.
 	List
-	// KVCall covers one call to a guarded KV instance: its method and first
-	// message, at that instance alone (kv-remote-access-design.md §4). It
-	// never travels in a RelayAuthorization.
-	KVCall
 	// Publish covers SetFileVisibility{public: true, object: false}: the
 	// file opens to every reader, billed to its account.
 	Publish
@@ -150,6 +162,17 @@ const (
 	// ReadObject is a read grant for an object: its list file and the
 	// pieces the list names. It never travels in a RelayAuthorization.
 	ReadObject
+	// GrantUpload covers GrantUpload: the grantee may upload files the
+	// signer's account owns, under the label, within the daily cap.
+	GrantUpload
+	// RevokeUpload covers RevokeUpload: the grant ends.
+	RevokeUpload
+	// ListUploadGrants covers ListUploadGrants: the grants of the signer's
+	// account.
+	ListUploadGrants
+	// ListUploads covers ListUploads: the signer's account's uploads under
+	// the label.
+	ListUploads
 )
 
 // String is the kind's EIP-712 type name; a kind relayauth does not know is
@@ -166,8 +189,6 @@ func (k Kind) String() string {
 		return "Standing"
 	case List:
 		return "List"
-	case KVCall:
-		return "KVCall"
 	case Publish:
 		return "Publish"
 	case PublishObject:
@@ -180,32 +201,57 @@ func (k Kind) String() string {
 		return "Read"
 	case ReadObject:
 		return "ReadObject"
+	case GrantUpload:
+		return "GrantUpload"
+	case RevokeUpload:
+		return "RevokeUpload"
+	case ListUploadGrants:
+		return "ListUploadGrants"
+	case ListUploads:
+		return "ListUploads"
 	}
 	return fmt.Sprintf("Kind(%d)", int(k))
 }
 
 // namesContent reports whether k's statements name a data hash: every
-// kind's but a Standing's, a List's and a KVCall's.
-func (k Kind) namesContent() bool { return k != Standing && k != List && k != KVCall }
+// kind's but a Standing's, a List's, the grant kinds' and a ListUploads'.
+func (k Kind) namesContent() bool {
+	return k != Standing && k != List && k != ListUploadGrants && k != ListUploads && !k.takesGrantee()
+}
+
+// takesLabel reports whether k's statements name a label: an Upload's, a
+// Delete's, a GrantUpload's, a RevokeUpload's and a ListUploads'.
+func (k Kind) takesLabel() bool {
+	return k == Upload || k == Delete || k == ListUploads || k.takesGrantee()
+}
+
+// takesGrantee reports whether k's statements name a grantee: a
+// GrantUpload's and a RevokeUpload's.
+func (k Kind) takesGrantee() bool { return k == GrantUpload || k == RevokeUpload }
 
 // Statement is what a user signs. DataHash is every content kind's (an
-// Upload's, a Delete's, a HotDownload's, the visibility kinds' and a
-// grant's, an object id for a ReadObject), FileSize an Upload's alone,
-// ExpiresAt a grant's alone, and Instance, Method and BodyHash a KVCall's
-// alone; what a kind does not take is zero.
+// Upload's, a Delete's, a HotDownload's, the visibility kinds' and a read
+// grant's, an object id for a ReadObject), Owner and FileSize an Upload's
+// alone, Label an Upload's, a Delete's, a GrantUpload's, a RevokeUpload's
+// and a ListUploads', Grantee a GrantUpload's and a RevokeUpload's,
+// DailyByteCap a GrantUpload's alone, and ExpiresAt a read grant's alone;
+// what a kind does not take is zero.
 type Statement struct {
-	Kind     Kind
+	Kind Kind
+	// Owner is the account an Upload's file belongs to, a lowercase UUID,
+	// or "" for the signer's own account.
+	Owner string
+	// Label is the file's opaque label; empty is none.
+	Label    []byte
 	DataHash common.Hash
 	FileSize uint64
-	// Instance is the KV instance's operator address, Method the call's full
-	// gRPC path (/kvinstance.v1.Instance/Commit) and BodyHash the SHA-256 of
-	// its first request message, as sent.
-	Instance common.Address
-	Method   string
-	BodyHash common.Hash
 	SignedAt uint64 // unix seconds
 	// ExpiresAt is a Read's or a ReadObject's expiry, unix seconds.
 	ExpiresAt uint64
+	// Grantee is the account an upload grant names, a lowercase UUID.
+	Grantee string
+	// DailyByteCap is a GrantUpload's cap, bytes a UTC day; 0 is uncapped.
+	DailyByteCap uint64
 }
 
 // Separator is the domain separator:
@@ -224,14 +270,17 @@ func (d Domain) Separator() common.Hash {
 // not know panics: the RPC names the kind, so that is its caller's bug, and
 // hashing it as any other statement would sign or verify the wrong one.
 func (s Statement) StructHash() common.Hash {
-	b := make([]byte, 0, 5*32)
+	b := make([]byte, 0, 6*32)
 	switch s.Kind {
 	case Upload:
 		b = append(b, uploadTypeHash...)
+		b = append(b, crypto.Keccak256([]byte(s.Owner))...)
+		b = append(b, crypto.Keccak256(s.Label)...)
 		b = append(b, s.DataHash.Bytes()...)
 		b = appendUint(b, s.FileSize)
 	case Delete:
 		b = append(b, deleteTypeHash...)
+		b = append(b, crypto.Keccak256(s.Label)...)
 		b = append(b, s.DataHash.Bytes()...)
 	case HotDownload:
 		b = append(b, hotTypeHash...)
@@ -258,11 +307,20 @@ func (s Statement) StructHash() common.Hash {
 		b = append(b, standingTypeHash...)
 	case List:
 		b = append(b, listTypeHash...)
-	case KVCall:
-		b = append(b, kvCallTypeHash...)
-		b = append(b, common.LeftPadBytes(s.Instance.Bytes(), 32)...)
-		b = append(b, crypto.Keccak256([]byte(s.Method))...)
-		b = append(b, s.BodyHash.Bytes()...)
+	case GrantUpload:
+		b = append(b, grantUploadTypeHash...)
+		b = append(b, crypto.Keccak256([]byte(s.Grantee))...)
+		b = append(b, crypto.Keccak256(s.Label)...)
+		b = appendUint(b, s.DailyByteCap)
+	case RevokeUpload:
+		b = append(b, revokeUploadTypeHash...)
+		b = append(b, crypto.Keccak256([]byte(s.Grantee))...)
+		b = append(b, crypto.Keccak256(s.Label)...)
+	case ListUploadGrants:
+		b = append(b, listUploadGrantsTypeHash...)
+	case ListUploads:
+		b = append(b, listUploadsTypeHash...)
+		b = append(b, crypto.Keccak256(s.Label)...)
 	default:
 		panic("relayauth: no statement of " + s.Kind.String())
 	}
@@ -281,7 +339,12 @@ func (d Domain) Digest(s Statement) common.Hash {
 
 // Sign signs s under d with key, V in {0, 1}.
 func Sign(d Domain, s Statement, key *ecdsa.PrivateKey) ([]byte, error) {
-	digest := d.Digest(s)
+	return SignDigest(d.Digest(s), key)
+}
+
+// SignDigest signs an EIP-712 digest with key: 65 bytes, R ‖ S ‖ V with V
+// in {0, 1}.
+func SignDigest(digest [32]byte, key *ecdsa.PrivateKey) ([]byte, error) {
 	sig, err := crypto.Sign(digest[:], key)
 	if err != nil {
 		return nil, errors.New("relayauth: sign failed")
@@ -289,18 +352,23 @@ func Sign(d Domain, s Statement, key *ecdsa.PrivateKey) ([]byte, error) {
 	return sig, nil
 }
 
-// Recover returns the address that signed s under d. A signature that is not
-// 65 bytes, has V outside {0, 1} (a wallet's 27 and 28 included: clients
+// Recover returns the address that signed s under d, as RecoverDigest
+// does.
+func Recover(d Domain, s Statement, sig []byte) (common.Address, error) {
+	return RecoverDigest(d.Digest(s), sig)
+}
+
+// RecoverDigest returns the address that signed digest. A signature that is
+// not 65 bytes, has V outside {0, 1} (a wallet's 27 and 28 included: clients
 // normalize them), or recovers to no key is ErrInvalid. A high-S signature is
 // accepted, as bindings accept it: nothing keys on the signature's bytes.
-func Recover(d Domain, s Statement, sig []byte) (common.Address, error) {
+func RecoverDigest(digest [32]byte, sig []byte) (common.Address, error) {
 	if len(sig) != crypto.SignatureLength {
 		return common.Address{}, fmt.Errorf("%w: a %d-byte signature", ErrInvalid, len(sig))
 	}
 	if sig[crypto.RecoveryIDOffset] > 1 {
 		return common.Address{}, fmt.Errorf("%w: recovery id %d, want 0 or 1", ErrInvalid, sig[crypto.RecoveryIDOffset])
 	}
-	digest := d.Digest(s)
 	pub, err := crypto.SigToPub(digest[:], sig)
 	if err != nil {
 		return common.Address{}, fmt.Errorf("%w: the signature recovers to no key", ErrInvalid)
@@ -309,22 +377,37 @@ func Recover(d Domain, s Statement, sig []byte) (common.Address, error) {
 }
 
 // FromProto reads the statement a carried authorization makes, as the RPC
-// names its kind, and its signature. Nil is ErrMissing, and a KVCall or a
-// read grant, which no relayer carries, ErrInvalid. A Standing or a List
-// carrying a data hash or a file size is ErrInvalid, since neither names
-// content; for every other kind, a data hash other than 32 bytes is. The
-// signature is checked by Recover.
+// names its kind, and its signature. Nil is ErrMissing, and a read grant,
+// which no relayer carries, ErrInvalid. An owner on any kind but an Upload,
+// a label on any kind but an Upload, a Delete, a GrantUpload, a
+// RevokeUpload and a ListUploads, a grantee on any kind but a GrantUpload
+// and a RevokeUpload, and a cap on any but a GrantUpload, is ErrInvalid:
+// the signature covers none of them. A Standing, a List, a grant kind or a
+// ListUploads carrying a data hash or a file size is
+// ErrInvalid, since none names content; for every other kind, a data hash
+// other than 32 bytes is. The signature is checked by
+// Recover.
 func FromProto(kind Kind, a *layoutv1.RelayAuthorization) (Statement, []byte, error) {
 	if a == nil {
 		return Statement{}, nil, ErrMissing
 	}
-	switch kind {
-	case KVCall:
-		return Statement{}, nil, fmt.Errorf("%w: a KVCall is never carried", ErrInvalid)
-	case Read, ReadObject:
+	if kind == Read || kind == ReadObject {
 		return Statement{}, nil, fmt.Errorf("%w: a read grant is never carried", ErrInvalid)
 	}
-	s := Statement{Kind: kind, SignedAt: a.GetSignedAt()}
+	switch {
+	case a.GetOwner() != "" && kind != Upload:
+		return Statement{}, nil, fmt.Errorf("%w: a %s with an owner", ErrInvalid, kind)
+	case len(a.GetLabel()) != 0 && !kind.takesLabel():
+		return Statement{}, nil, fmt.Errorf("%w: a %s with a label", ErrInvalid, kind)
+	case a.GetGrantee() != "" && !kind.takesGrantee():
+		return Statement{}, nil, fmt.Errorf("%w: a %s with a grantee", ErrInvalid, kind)
+	case a.GetDailyByteCap() != 0 && kind != GrantUpload:
+		return Statement{}, nil, fmt.Errorf("%w: a %s with a daily byte cap", ErrInvalid, kind)
+	}
+	s := Statement{Kind: kind, SignedAt: a.GetSignedAt(), Grantee: a.GetGrantee(), DailyByteCap: a.GetDailyByteCap()}
+	if len(a.GetLabel()) != 0 {
+		s.Label = a.GetLabel()
+	}
 	if !kind.namesContent() {
 		switch {
 		case len(a.GetDataHash()) != 0:
@@ -339,28 +422,35 @@ func FromProto(kind Kind, a *layoutv1.RelayAuthorization) (Statement, []byte, er
 	}
 	s.DataHash = common.BytesToHash(a.GetDataHash())
 	if kind == Upload {
-		s.FileSize = a.GetFileSize()
+		s.Owner, s.FileSize = a.GetOwner(), a.GetFileSize()
 	}
 	return s, a.GetSignature(), nil
 }
 
 // Proto is s with its signature, as a relayer carries it: the data hash of
-// every kind that names content, the file size of an Upload alone. A KVCall
-// or a read grant panics: no relayer carries one, so that is its caller's
-// bug.
+// every kind that names content, the owner and the file size of an Upload
+// alone, the label of an Upload, a Delete, a GrantUpload, a RevokeUpload
+// and a ListUploads, the grantee of the last two and the cap of a GrantUpload
+// alone. A read grant panics: no relayer carries one, so that is its caller's bug.
 func (s Statement) Proto(sig []byte) *layoutv1.RelayAuthorization {
-	switch s.Kind {
-	case KVCall:
-		panic("relayauth: a KVCall is never carried")
-	case Read, ReadObject:
+	if s.Kind == Read || s.Kind == ReadObject {
 		panic("relayauth: a read grant is never carried")
 	}
 	a := &layoutv1.RelayAuthorization{SignedAt: s.SignedAt, Signature: sig}
 	if s.Kind.namesContent() {
 		a.DataHash = s.DataHash.Bytes()
 	}
+	if s.Kind.takesLabel() {
+		a.Label = s.Label
+	}
 	if s.Kind == Upload {
-		a.FileSize = s.FileSize
+		a.Owner, a.FileSize = s.Owner, s.FileSize
+	}
+	if s.Kind.takesGrantee() {
+		a.Grantee = s.Grantee
+	}
+	if s.Kind == GrantUpload {
+		a.DailyByteCap = s.DailyByteCap
 	}
 	return a
 }

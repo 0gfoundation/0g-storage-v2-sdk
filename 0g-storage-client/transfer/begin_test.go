@@ -42,7 +42,7 @@ func beginFor(t *testing.T, c *Client, auth *layoutv1.RelayAuthorization, data [
 	if err != nil {
 		t.Fatal(err)
 	}
-	return c.Begin(context.Background(), auth, testUser, int64(len(data)), sum.DataHash[:], sum.Leaves, resume, moved)
+	return c.Begin(context.Background(), auth, testUser, As{}, int64(len(data)), sum.DataHash[:], sum.Leaves, resume, moved)
 }
 
 // A fresh upload reserves the file and misses every chunk: the submit names
@@ -295,7 +295,7 @@ func TestBegin_AProbeItsCtxEndsIsCtxsError(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	b, err := c.Begin(ctx, nil, testUser, int64(len(data)), sum.DataHash[:], sum.Leaves, true, nil)
+	b, err := c.Begin(ctx, nil, testUser, As{}, int64(len(data)), sum.DataHash[:], sum.Leaves, true, nil)
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("Begin = %+v, %v; want ctx's error", b, err)
 	}
@@ -319,7 +319,7 @@ func TestBegin_ASubmitItsCtxEndsIsCtxsError(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	b, err := c.Begin(ctx, nil, testUser, int64(len(data)), sum.DataHash[:], sum.Leaves, false, nil)
+	b, err := c.Begin(ctx, nil, testUser, As{}, int64(len(data)), sum.DataHash[:], sum.Leaves, false, nil)
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("Begin = %+v, %v; want ctx's error", b, err)
 	}
@@ -402,5 +402,44 @@ func TestBegin_AHeadProbeSendsTheReservationsCapability(t *testing.T) {
 func TestBegin_AnInsecureHeadProbeSendsNoTicket(t *testing.T) {
 	if got := headProbeAt(t, nil); len(got) != 0 {
 		t.Errorf("the head probe carried %q, want no ticket", got)
+	}
+}
+
+// testOwner is an account another uploader may name as an upload's owner.
+const testOwner = "01930000-0000-7000-8000-00000000000a"
+
+// An upload names the owner and the label it is made for (LB-25): the submit
+// carries both, on UploadFileAs and on the relayer's Begin; UploadFile names
+// neither, the caller's own unlabelled upload.
+func TestUploadFileAsSendsOwnerAndLabel(t *testing.T) {
+	_, s0, s1 := newStripes()
+	conn, srv := startClusterConn(t, 64, s0, s1)
+	c := newTestClient(t, conn, insecureOpts)
+	data := mkData(3*64 + 5)
+	as := As{Owner: testOwner, Label: []byte("zg-kv")}
+
+	if _, _, err := c.UploadFileAs(context.Background(), testUser, bytes.NewReader(data), int64(len(data)), as); err != nil {
+		t.Fatalf("UploadFileAs: %v", err)
+	}
+	if sub := srv.lastSubmit(); sub.GetOwner() != testOwner || string(sub.GetLabel()) != "zg-kv" {
+		t.Errorf("UploadFileAs's submit = owner %q, label %q; want %q, %q", sub.GetOwner(), sub.GetLabel(), testOwner, "zg-kv")
+	}
+
+	sum, err := datahash.Compute(bytes.NewReader(data), int64(len(data)), 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Begin(context.Background(), nil, testUser, as, int64(len(data)), sum.DataHash[:], sum.Leaves, false, nil); err != nil {
+		t.Fatalf("Begin: %v", err)
+	}
+	if sub := srv.lastSubmit(); sub.GetOwner() != testOwner || string(sub.GetLabel()) != "zg-kv" {
+		t.Errorf("Begin's submit = owner %q, label %q; want %q, %q", sub.GetOwner(), sub.GetLabel(), testOwner, "zg-kv")
+	}
+
+	if _, _, err := c.UploadFile(context.Background(), testUser, bytes.NewReader(data), int64(len(data))); err != nil {
+		t.Fatalf("UploadFile: %v", err)
+	}
+	if sub := srv.lastSubmit(); sub.GetOwner() != "" || sub.GetLabel() != nil {
+		t.Errorf("UploadFile's submit = owner %q, label %q; want neither", sub.GetOwner(), sub.GetLabel())
 	}
 }

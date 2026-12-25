@@ -37,6 +37,13 @@ func golden(t *testing.T, name string) []byte {
 	return b
 }
 
+// transcribedLimits are the storage product's limits the golden answers were
+// transcribed under: DefaultConfig's and the kv flag storage's entry still
+// registered then. The golden answers are never changed to fit the fake.
+func transcribedLimits() []Limit {
+	return append(DefaultConfig().Limits, Limit{Name: "kv", Kind: "flag"})
+}
+
 // shape is the shape of body, one JSON document: the set of its paths, each
 // with its value's kind (object, array, string, number, bool or null),
 // "a.b[].c number", the elements of an array merged under "[]". A body that
@@ -116,6 +123,9 @@ func missing(a, b map[string]bool) []string {
 // kind, keeps the shape; TestFakeAnswersEveryOutcomeInOneReport and
 // TestFakeEmitsEveryChange catch those. The golden answers are never
 // changed to fit the fake.
+//
+// RM-29: the key, principals and accounts answers are set up under the
+// limits their golden answers were transcribed under.
 func TestFakeAnswersHaveTheServiceShapes(t *testing.T) {
 	for _, tc := range []struct {
 		golden string
@@ -123,14 +133,17 @@ func TestFakeAnswersHaveTheServiceShapes(t *testing.T) {
 		answer func(t *testing.T, w world) *httptest.ResponseRecorder // the fake's, w set up as the golden answer's world
 	}{
 		{"key.json", http.StatusOK, func(t *testing.T, w world) *httptest.ResponseRecorder {
+			w.f.SetProductLimits(transcribedLimits())
 			w.f.SetSuspension(w.a, 1_800_000_000, 1_802_592_000)
 			w.f.SetBudget(LevelKey, w.k, 400_000, 1_800_086_400)
 			return raw(t, w.f, w.layout, http.MethodGet, "/v1/keys/"+w.keyAddr.Hex(), "")
 		}},
 		{"principals.json", http.StatusOK, func(t *testing.T, w world) *httptest.ResponseRecorder {
+			w.f.SetProductLimits(transcribedLimits())
 			return raw(t, w.f, w.layout, http.MethodPost, "/v1/principals:lookup", idsBody(w.svc))
 		}},
 		{"accounts.json", http.StatusOK, func(t *testing.T, w world) *httptest.ResponseRecorder {
+			w.f.SetProductLimits(transcribedLimits())
 			w.f.SetAccountStatus(w.a, "closing")
 			w.f.SetEmailBound(w.a, false)
 			return raw(t, w.f, w.layout, http.MethodPost, "/v1/accounts:lookup", idsBody(w.a))

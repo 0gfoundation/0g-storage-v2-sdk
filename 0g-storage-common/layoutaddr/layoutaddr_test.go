@@ -9,9 +9,8 @@ import (
 	"github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-common/layoutaddr"
 )
 
-// Every address of the table, which the KV instance's kv.layout_address
-// meets too: an accepted one names its host:port, the port 443 when absent;
-// a refused one is an error naming the forms.
+// Every address of the table: an accepted one names its host:port, the port
+// 443 when absent; a refused one is an error naming the forms.
 func TestParseReadsTheTable(t *testing.T) {
 	b, err := os.ReadFile("testdata/addresses.json")
 	if err != nil {

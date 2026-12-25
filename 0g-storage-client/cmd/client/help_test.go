@@ -77,7 +77,7 @@ func TestHelpNamesShare(t *testing.T) {
 	help := stderr.String()
 	for _, want := range []string{
 		"client share       -hash <hex> [-object] [-expires <duration>] -user-key <path> [-relayer <url>]\n",
-		"Relayer (upload, download, delete, list, balance, share, publish, unpublish, end-links):\n",
+		"Relayer (upload, download, delete, list, balance, share, publish, unpublish, end-links, grant, revoke, grants, uploads):\n",
 	} {
 		if !strings.Contains(help, want) {
 			t.Errorf("client -h lacks %q:\n%s", want, help)
@@ -108,6 +108,23 @@ func TestHelpNamesTheVisibilityVerbs(t *testing.T) {
 		stderr.Reset()
 		if code := run([]string{verb}, strings.NewReader(""), &stdout, &stderr); code != 2 || !strings.Contains(stderr.String(), "usage: client "+verb) {
 			t.Errorf("client %s: exit %d, stderr %q; want its usage error", verb, code, stderr.String())
+		}
+	}
+}
+
+// LB-31: the help names upload's -owner and -label, delete's -label and
+// -expect-file-id, and file-status's -label.
+func TestHelpNamesTheLabelFlags(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	run([]string{"-h"}, strings.NewReader(""), &stdout, &stderr)
+	help := stderr.String()
+	for _, want := range []string{
+		"client upload      -file <path> -user-key <path> [-owner <account id>] [-label <text>] [-object] [-public] [-manifest <path>] [-relayer <url>]\n",
+		"client file-status (-file <id> | -hash <hex> [-label <text>]) -user-key <path>\n",
+		"client delete      (-hash <hex> [-label <text>] [-expect-file-id <id>] | -object <id>) -user-key <path> [-relayer <url>]\n",
+	} {
+		if !strings.Contains(help, want) {
+			t.Errorf("client -h lacks %q:\n%s", want, help)
 		}
 	}
 }

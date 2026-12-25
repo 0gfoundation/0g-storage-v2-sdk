@@ -32,7 +32,7 @@ export interface AccountRefusal {
 }
 
 // RefusedError is a refusal from the layout or a storage node: the gRPC code,
-// the refusal's reason (its enum name, e.g. "NOT_A_WRITER") and retry flag
+// the refusal's reason (its enum name, e.g. "PENDING_CAP") and retry flag
 // when the status carried one, and an account refusal's account reason,
 // resets_at and console.
 export class RefusedError extends StorageError {
@@ -212,10 +212,22 @@ export class RelayerError extends Error {
   }
 }
 
+// isRelayerNotFound is whether err is the relayer's own answer that what
+// was asked is not there: a 404 whose body is its NotFound refusal. A 404
+// without it, a plain-text one from whatever answers a wrong URL say, is
+// not.
+export function isRelayerNotFound(err: unknown): boolean {
+  return err instanceof RelayerError && err.status === 404 && err.answer.code === "NotFound";
+}
+
 // isRelayerTransient is whether a relayer request may succeed if made again:
-// its answer says retry, or it was a 429 or a 503, or no answer came back.
+// its answer says retry, or it was a 503, or a 429 but a grant's daily
+// cap's (UPLOAD_GRANT_CAP, not retried, which lifts at its resetsAt, past
+// any wait), or no answer came back.
 export function isRelayerTransient(err: unknown): boolean {
-  return err instanceof RelayerError && (err.answer.retry || err.status === 0 || err.status === 429 || err.status === 503);
+  if (!(err instanceof RelayerError)) return false;
+  const grantCap = err.status === 429 && !err.answer.retry && (err.answer.resetsAt ?? 0) > 0;
+  return err.answer.retry || err.status === 0 || (err.status === 429 && !grantCap) || err.status === 503;
 }
 
 // The refusal details a status may carry. A layout refusal's changedAt is set
@@ -342,7 +354,7 @@ function relayerPublicError(e: RelayerError, context: string): StorageError {
     case "CHUNK_MISMATCH":
       return new IntegrityError(msg, opts);
     case "":
-      return e.status === 404 ? new NoSuchFileError(msg, opts) : new StorageError(msg, opts);
+      return isRelayerNotFound(e) ? new NoSuchFileError(msg, opts) : new StorageError(msg, opts);
   }
   return new RefusedError(msg, { ...opts, reason, retry, ...account });
 }

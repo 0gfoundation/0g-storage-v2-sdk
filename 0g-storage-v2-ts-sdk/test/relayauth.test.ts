@@ -1,7 +1,6 @@
-import { createHash } from "node:crypto";
-import { concat, id, keccak256, toBeHex } from "ethers";
+import { TypedDataEncoder, concat, id, keccak256, toBeHex, toUtf8Bytes } from "ethers";
 import { describe, expect, it } from "vitest";
-import { digest, separator, sign, structHash, type Domain, type Statement } from "../src/relayauth.js";
+import { digest, separator, sign, structHash, typedData, type Domain, type Statement } from "../src/relayauth.js";
 import { recoverSigner } from "./support/sigs.js";
 import { hex, unhex, vector } from "./support/vectors.js";
 
@@ -10,14 +9,14 @@ interface RelayCase {
   chain_id: number;
   verifying_contract: string;
   kind: Statement["kind"];
+  owner?: string;
+  label?: string;
   data_hash: string;
   file_size: number | bigint;
-  instance: string;
-  method: string;
-  body_hash: string;
-  body?: string;
   signed_at: number | bigint;
   expires_at?: number | bigint;
+  grantee?: string;
+  daily_byte_cap?: number | bigint;
   separator: string;
   struct_hash: string;
   digest: string;
@@ -31,12 +30,25 @@ const domainOf = (c: RelayCase): Domain => ({ chainId: BigInt(c.chain_id), verif
 function statementOf(c: RelayCase): Statement {
   switch (c.kind) {
     case "Upload":
-      return { kind: "Upload", dataHash: unhex0x(c.data_hash), fileSize: BigInt(c.file_size), signedAt: BigInt(c.signed_at) };
+      return {
+        kind: "Upload", owner: c.owner ?? "", label: unhex0x(c.label ?? ""),
+        dataHash: unhex0x(c.data_hash), fileSize: BigInt(c.file_size), signedAt: BigInt(c.signed_at),
+      };
+    case "Delete":
+      return { kind: "Delete", label: unhex0x(c.label ?? ""), dataHash: unhex0x(c.data_hash), signedAt: BigInt(c.signed_at) };
     case "Standing":
     case "List":
+    case "ListUploadGrants":
       return { kind: c.kind, signedAt: BigInt(c.signed_at) };
-    case "KVCall":
-      return { kind: "KVCall", instance: c.instance, method: c.method, bodyHash: unhex0x(c.body_hash), signedAt: BigInt(c.signed_at) };
+    case "GrantUpload":
+      return {
+        kind: "GrantUpload", grantee: c.grantee ?? "", label: unhex0x(c.label ?? ""),
+        dailyByteCap: BigInt(c.daily_byte_cap ?? 0), signedAt: BigInt(c.signed_at),
+      };
+    case "RevokeUpload":
+      return { kind: "RevokeUpload", grantee: c.grantee ?? "", label: unhex0x(c.label ?? ""), signedAt: BigInt(c.signed_at) };
+    case "ListUploads":
+      return { kind: "ListUploads", label: unhex0x(c.label ?? ""), signedAt: BigInt(c.signed_at) };
     case "Read":
       return { kind: "Read", dataHash: unhex0x(c.data_hash), signedAt: BigInt(c.signed_at), expiresAt: BigInt(c.expires_at ?? 0) };
     case "ReadObject":
@@ -50,25 +62,26 @@ function statementOf(c: RelayCase): Statement {
 // recovering to it but the high-S twin, which it never signs.
 const SIGNED = [
   "upload", "delete", "hot-download", "standing", "list", "empty-file", "widest-values",
-  "kv-status", "kv-drop-stream", "kv-commit-header", "kv-widest-signed-at",
   "publish", "publish-object", "unpublish", "end-read-grants", "read", "read-object",
+  "upload-own", "upload-owner", "upload-labelled", "upload-owner-labelled", "delete-labelled", "delete-unlabelled",
+  "grant-upload", "revoke-upload", "list-upload-grants", "list-uploads",
 ];
 
 describe("relay statements, against Go's vectors", () => {
-  it("holds the cases Go's tests pin", () => {
+  it("holds the cases Go's tests pin, and no KV call", () => {
     expect(relay.cases.map((c) => c.name)).toEqual(
-      expect.arrayContaining([
-        ...SIGNED, "high-s", "recovery-id-27", "delete-verified-as-hot-download", "list-verified-as-standing",
-        "kv-high-s", "kv-recovery-id-2", "kv-recovery-id-3", "kv-call-verified-as-delete", "delete-verified-as-kv-call",
-        "kv-verified-for-another-method", "kv-verified-for-another-instance",
-      ]),
+      expect.arrayContaining([...SIGNED, "high-s", "recovery-id-27", "upload-verified-as-delete", "list-verified-as-standing"]),
     );
+    // A Delete names a label besides its data hash: it is crossed with no kind.
+    expect(relay.cases.filter((c) => c.name.startsWith("delete-verified-as-"))).toEqual([]);
+    expect(relay.cases.filter((c) => c.name.includes("kv-") || (c.kind as string) === "KVCall")).toEqual([]);
   });
 
   // A signature over one content statement, checked as another, recovers
-  // someone else: every ordered pair of the eight kinds that name content.
-  it("holds every cross pair of the eight content kinds", () => {
-    const kinds = ["delete", "hot-download", "publish", "publish-object", "unpublish", "end-read-grants", "read", "read-object"];
+  // someone else: every ordered pair of the seven kinds that name a data
+  // hash alone (a grant's with its expiry).
+  it("holds every cross pair of the seven content kinds", () => {
+    const kinds = ["hot-download", "publish", "publish-object", "unpublish", "end-read-grants", "read", "read-object"];
     for (const a of kinds) {
       for (const b of kinds.filter((k) => k !== a)) {
         const c = relay.cases.find((x) => x.name === `${a}-verified-as-${b}`);
@@ -76,11 +89,6 @@ describe("relay statements, against Go's vectors", () => {
         expect(recoverSigner(digest(domainOf(c!), statementOf(c!)), unhex0x(c!.signature))).not.toBe(relay.signer);
       }
     }
-  });
-
-  it.each(relay.cases.filter((c) => c.kind === "KVCall").map((c) => [c.name, c] as const))("%s binds the SHA-256 of its body", (_name, c) => {
-    expect(c.body).toBeDefined();
-    expect("0x" + createHash("sha256").update(unhex0x(c.body!)).digest("hex")).toBe(c.body_hash);
   });
 
   it.each(relay.cases.map((c) => [c.name, c] as const))("%s hashes as Go hashes it", (_name, c) => {
@@ -99,9 +107,42 @@ describe("relay statements, against Go's vectors", () => {
   });
 });
 
+describe("an Upload and a Delete", () => {
+  // LB-07: an Upload names its owner ("" for the signer's own account) and
+  // its label, a Delete its label, each hashed as keccak256 of its bytes.
+  it("hash their owner and label under the final types", () => {
+    const h = new Uint8Array(32).fill(0x9f);
+    const owner = "0193a8f0-6c1e-7a00-8000-00000000000a";
+    const label = toUtf8Bytes("zg-kv");
+    const upload = keccak256(concat([
+      id("Upload(string owner,bytes label,bytes32 dataHash,uint64 fileSize,uint64 signedAt)"),
+      keccak256(toUtf8Bytes(owner)), keccak256(label), h, toBeHex(7n, 32), toBeHex(1_800_000_000n, 32),
+    ]));
+    expect("0x" + hex(structHash({ kind: "Upload", owner, label, dataHash: h, fileSize: 7n, signedAt: 1_800_000_000n }))).toBe(upload);
+    const del = keccak256(concat([id("Delete(bytes label,bytes32 dataHash,uint64 signedAt)"), keccak256(label), h, toBeHex(1_800_000_000n, 32)]));
+    expect("0x" + hex(structHash({ kind: "Delete", label, dataHash: h, signedAt: 1_800_000_000n }))).toBe(del);
+  });
+
+  // TS-07: typedData is what a wallet signs for a statement: an Upload with
+  // owner and label hashes to relay.json's digest.
+  it("give a wallet the typed data of their digest", () => {
+    const c = relay.cases.find((x) => x.name === "upload-owner-labelled")!;
+    expect(TypedDataEncoder.hash(...typedData(domainOf(c), statementOf(c)))).toBe(c.digest);
+  });
+
+  // An absent owner is the signer's own account and an absent label none.
+  it("read an absent owner and label as empty", () => {
+    const c = relay.cases.find((x) => x.name === "upload-own")!;
+    const own: Statement = { kind: "Upload", dataHash: unhex0x(c.data_hash), fileSize: 7n, signedAt: BigInt(c.signed_at) };
+    expect("0x" + hex(digest(domainOf(c), own))).toBe(c.digest);
+    const d = relay.cases.find((x) => x.name === "delete-unlabelled")!;
+    expect("0x" + hex(digest(domainOf(d), { kind: "Delete", dataHash: unhex0x(d.data_hash), signedAt: BigInt(d.signed_at) }))).toBe(d.digest);
+  });
+});
+
 describe("a HotDownload", () => {
-  // It has a Delete's fields, so only its type hash tells it apart: a
-  // Delete's signature never recovers its signer as a HotDownload.
+  // A Delete's signature never recovers its signer as a HotDownload of the
+  // same content and time.
   it("is hashed under its own type, never as a Delete", () => {
     const c = relay.cases.find((x) => x.name === "delete")!;
     const del = statementOf(c);
@@ -195,5 +236,64 @@ describe("the grant statements", () => {
     expect(recoverSigner(digest(d, read), sig)).toBe(relay.signer);
     expect(recoverSigner(digest(d, { kind: "ReadObject", objectId: h, signedAt: 9n, expiresAt: 10n }), sig)).not.toBe(relay.signer);
     expect(recoverSigner(digest(d, { kind: "Delete", dataHash: h, signedAt: 9n }), sig)).not.toBe(relay.signer);
+  });
+});
+
+describe("the upload grant statements", () => {
+  // GR-23: a GrantUpload names its grantee, label and daily cap, a
+  // RevokeUpload its grantee and label, a ListUploadGrants its time alone;
+  // the grantee and the label are hashed as keccak256 of their bytes.
+  const grantee = "0193a8f0-6c1e-7a00-8000-00000000000b";
+  const label = toUtf8Bytes("zg-kv");
+
+  it("hash under the overview's types", () => {
+    const at = toBeHex(1_800_000_000n, 32);
+    const grant = keccak256(concat([
+      id("GrantUpload(string grantee,bytes label,uint64 dailyByteCap,uint64 signedAt)"),
+      keccak256(toUtf8Bytes(grantee)), keccak256(label), toBeHex(2_097_152n, 32), at,
+    ]));
+    expect("0x" + hex(structHash({ kind: "GrantUpload", grantee, label, dailyByteCap: 2_097_152n, signedAt: 1_800_000_000n }))).toBe(grant);
+    const revoke = keccak256(concat([
+      id("RevokeUpload(string grantee,bytes label,uint64 signedAt)"), keccak256(toUtf8Bytes(grantee)), keccak256(label), at,
+    ]));
+    expect("0x" + hex(structHash({ kind: "RevokeUpload", grantee, label, signedAt: 1_800_000_000n }))).toBe(revoke);
+    const list = keccak256(concat([id("ListUploadGrants(uint64 signedAt)"), at]));
+    expect("0x" + hex(structHash({ kind: "ListUploadGrants", signedAt: 1_800_000_000n }))).toBe(list);
+  });
+
+  // An absent label is none and an absent cap uncapped.
+  it("read an absent label and cap as empty and 0", () => {
+    const g = relay.cases.find((x) => x.name === "grant-upload")!;
+    const d = domainOf(g);
+    expect(hex(digest(d, { kind: "GrantUpload", grantee, signedAt: 9n })))
+      .toBe(hex(digest(d, { kind: "GrantUpload", grantee, label: new Uint8Array(), dailyByteCap: 0n, signedAt: 9n })));
+    expect(hex(digest(d, { kind: "RevokeUpload", grantee, signedAt: 9n })))
+      .toBe(hex(digest(d, { kind: "RevokeUpload", grantee, label: new Uint8Array(), signedAt: 9n })));
+  });
+
+  it("a ListUploadGrants is never a List", () => {
+    const d = domainOf(relay.cases.find((x) => x.name === "upload")!);
+    const sig = sign(d, { kind: "ListUploadGrants", signedAt: 9n }, unhex0x(relay.key));
+    expect(recoverSigner(digest(d, { kind: "List", signedAt: 9n }), sig)).not.toBe(relay.signer);
+  });
+});
+
+describe("the ListUploads statement", () => {
+  // LU-16: a ListUploads names its label and time alone; the label is
+  // hashed as keccak256 of its bytes, and the case Go signed verifies here.
+  it("signs ListUploads", () => {
+    const label = toUtf8Bytes("zg-kv");
+    const want = keccak256(concat([
+      id("ListUploads(bytes label,uint64 signedAt)"), keccak256(label), toBeHex(1_800_000_000n, 32),
+    ]));
+    expect("0x" + hex(structHash({ kind: "ListUploads", label, signedAt: 1_800_000_000n }))).toBe(want);
+    const c = relay.cases.find((x) => x.name === "list-uploads")!;
+    const d = domainOf(c);
+    const st: Statement = { kind: "ListUploads", label, signedAt: 1_800_000_000n };
+    expect("0x" + hex(digest(d, st))).toBe(c.digest);
+    const sig = sign(d, st, unhex0x(relay.key));
+    expect(recoverSigner(digest(d, st), sig)).toBe(relay.signer);
+    expect(recoverSigner(digest(d, { kind: "ListUploads", label: toUtf8Bytes("zg-kw"), signedAt: 1_800_000_000n }), sig))
+      .not.toBe(relay.signer);
   });
 });

@@ -2,18 +2,18 @@
 
 The SDKs and the command-line client of 0G Storage v2: Go and TypeScript
 libraries that register a storage key, upload, download, list, share,
-publish and delete files, a Go SDK and a TypeScript client of the
-transactional key-value store, and the `client`, `kvload` and `zg_kv`
-binaries on the
+publish and delete files, Go and TypeScript clients of the KV store's
+nodes, and the `client` and `kvload` binaries on the
 [Releases page](https://github.com/0gfoundation/0g-storage-v2-sdk/releases).
 
 | Directory | Holds |
 |---|---|
 | [`0g-storage-client`](0g-storage-client/README.md) | the `client` CLI and the Go client library: `transfer`, `relayclient` and `register` |
-| [`0g-storage-kv`](0g-storage-kv/README.md) | the Go SDK of the transactional KV store, `sdk`, and `kvload` |
-| [`0g-storage-kv/instance`](0g-storage-kv/instance/README.md) | the reference of `zg_kv`, the KV instance: its configuration, with every key in `kv.example.toml`, sizing and metrics (docs only: the instance ships as a binary) |
-| `0g-storage-common` | the Go packages both share: the wire types and gRPC stubs, the layout and placement, signing |
-| [`0g-storage-v2-ts-sdk`](0g-storage-v2-ts-sdk/README.md) | the TypeScript SDK for Node.js, with a client of a KV instance, on npm as `@0glabs/0g-storage-v2-ts-sdk` |
+| [`0g-storage-kv`](0g-storage-kv/README.md) | the Go SDK of the KV store, `sdk`, a client of a KV node, and `kvload`, which drives a node from the shell |
+| `0g-storage-common` | the Go packages both take: the wire types and gRPC stubs, the layout and placement, signing, the KV record format |
+| [`0g-storage-v2-ts-sdk`](0g-storage-v2-ts-sdk/README.md) | the TypeScript SDK for Node.js, with a client of a KV node, on npm as `@0glabs/0g-storage-v2-ts-sdk` |
+
+KV nodes are run by 0G: these are their clients, and no node is here.
 
 `go.work` ties the three Go modules together for a build in a clone of
 this repository; `go get` and `go install` ignore it and take the modules
@@ -56,7 +56,7 @@ has one archive per platform, `0g-storage-vX.Y.Z-OS-ARCH.tar.gz`, and
 
 | Archive | Holds |
 |---|---|
-| `linux-amd64` | `client`, `kvload`, `zg_kv` (the KV instance), `LICENSE` |
+| `linux-amd64` | `client`, `kvload`, `LICENSE` |
 | `linux-arm64` | `client`, `kvload`, `LICENSE` |
 | `darwin-amd64` (Intel Mac) | `client`, `kvload`, `LICENSE` |
 | `darwin-arm64` (Apple silicon) | `client`, `kvload`, `LICENSE` |
@@ -69,12 +69,11 @@ one and checks it, or builds `client` from source.
 - [The client](0g-storage-client/README.md): register a key, fund the
   account, upload, download, share, publish and delete with the CLI, and
   the Go library.
-- [The KV store](0g-storage-kv/README.md): run your own `zg_kv` instance on
-  the testnet and use it from Go; [`zg_kv`'s reference](0g-storage-kv/instance/README.md)
-  has every configuration key, sizing and metrics.
+- [The KV store](0g-storage-kv/README.md): streams, rights, reads,
+  transactions and outcomes against a KV node from Go, and `kvload`.
 - [The TS SDK](0g-storage-v2-ts-sdk/README.md): the same from Node.js,
-  [a client of a KV instance](0g-storage-v2-ts-sdk/README.md#kv-a-client-of-a-kv-instance),
-  and the relayer's HTTP API for a browser or any other language.
+  [a client of a KV node](0g-storage-v2-ts-sdk/README.md#kv), and the
+  relayer's HTTP API for a browser or any other language.
 
 ## License
 

@@ -1,5 +1,5 @@
 export { DEFAULT_SHARE_EXPIRES_IN_SECS, StorageClient, TESTNET } from "./client.js";
-export type { Balance, ConnectOptions, Deletion, FileInfo, ListOptions, Link, LinksEnded, ListedFile, Listing, Published, UploadObjectOptions } from "./client.js";
+export type { Balance, ConnectOptions, Deletion, FileInfo, ListOptions, ListUploadsOptions, Link, LinksEnded, ListedFile, ListedUpload, Listing, Published, UploadGrant, UploadListing, UploadObjectOptions } from "./client.js";
 export { AccountServiceError, registerKey } from "./register.js";
 export type { RegisterOptions, RegisteredKey, SignIn } from "./register.js";
 export type { ObjectDeletion, ObjectResult } from "./objects.js";
@@ -14,19 +14,17 @@ export {
   OwnerCannotPayError, RefusedError, StorageError, UsageError,
 } from "./errors.js";
 export type { ProbeFailure } from "./errors.js";
-export type { NodeRef } from "./layout.js";
+export { MAX_LABEL_SIZE } from "./layout.js";
+export type { Label, NodeRef } from "./layout.js";
 export type { ChunkRead, NodeTransport, ReadRequest, WriteRequest } from "./transport.js";
 export { KvClient } from "./kv/client.js";
-export type { KvCallOptions, KvMeta, KvOptions, KvReadOptions, KvRunTxnOptions, KvSink, KvStatus, KvValue } from "./kv/client.js";
-// A transaction comes from KvClient.begin alone: KvTxn is a type.
-export type { KvTxn } from "./kv/txn.js";
-export { KvIterator } from "./kv/scan.js";
-export type { KvEntry, KvScanOptions } from "./kv/scan.js";
-export { KV_MAX_PART_SIZE, KV_MAX_SCAN_LIMIT, streamId } from "./kv/keys.js";
+export type { KvConnectOptions, KvDeletable, KvOutcome, KvStatus, KvStorage, KvStream, KvStreamInfo, KvValue } from "./kv/client.js";
+export { KV_TESTNET_DOMAIN, kvKeySigner } from "./kv/auth.js";
+export type { KvDomain, KvSigner } from "./kv/auth.js";
+export { KvPendingError, KvRefused } from "./kv/errors.js";
+export { KV_LABEL, streamId } from "./kv/keys.js";
 export type { Bytes } from "./kv/keys.js";
-export {
-  KvAbortError, KvBulkLoadError, KvDomainMismatchError, KvInstanceMismatchError, KvLevelError, KvTxnDoneError, KvUnknownOutcomeError,
-} from "./kv/errors.js";
-export type { KvOutcome, KvRefusal } from "./kv/errors.js";
-export { StreamState } from "./gen/kv/v1/kv_pb.js";
-export type { StreamInfo, WriterCap } from "./gen/kv/v1/kv_pb.js";
+export { KV_MAX_RECORD, KV_RIGHTS } from "./kv/limits.js";
+export type { KvEntry, KvIterator } from "./kv/scan.js";
+export type { KvTxn } from "./kv/txn.js";
+export type { KvResult } from "./kv/write.js";

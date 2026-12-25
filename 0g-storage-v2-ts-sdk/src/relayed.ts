@@ -1,5 +1,6 @@
 import { dataHashOf, equal, leaf, numChunks, pack, root, toHex } from "./datahash.js";
 import { IntegrityError, NotAvailableError, RelayerError, StorageError, UsageError, isRelayerTransient, type ChunkRange, type ProbeFailure } from "./errors.js";
+import { labelOf } from "./layout.js";
 import { within, type Begun, type Content, type RelayerClient, type Written } from "./relayer.js";
 import { sleep } from "./retry.js";
 import type { Source } from "./source.js";
@@ -10,10 +11,12 @@ import { checkHashed, type UploadOptions, type UploadResult } from "./upload.js"
 // learns the chunk size, hashes the file, begins, sends the chunks not yet
 // stored in parts, several at once, and completes. Each byte leaves the
 // client once: the relayer writes it to every replica. Running a failed
-// upload again resumes it, as a direct upload does. With want, src must
-// hash to it, as uploadFile's must.
+// upload again resumes it, as a direct upload does. The file is for
+// opts.owner under opts.label, named in the begin and signed with every
+// call. With want, src must hash to it, as uploadFile's must.
 export async function uploadRelayed(r: RelayerClient, src: Source, t: Tuning, opts: UploadOptions = {}, want?: Uint8Array): Promise<UploadResult> {
   const { signal } = opts;
+  const label = labelOf(opts.label);
   const info = await r.info(signal);
   await r.checkDomain(signal); // before the file is hashed, from the domain info named
   if (src.size > info.maxFileSize) {
@@ -25,7 +28,7 @@ export async function uploadRelayed(r: RelayerClient, src: Source, t: Tuning, op
     signal?.throwIfAborted();
     leaves.push(leaf(await src.read(BigInt(i) * info.chunkSize, chunkLength(src.size, info.chunkSize, i))));
   }
-  const content = { dataHash: dataHashOf(info.chunkSize, src.size, root(leaves)), fileSize: src.size };
+  const content: Content = { dataHash: dataHashOf(info.chunkSize, src.size, root(leaves)), fileSize: src.size, ...(opts.owner && { owner: opts.owner }), label };
   checkHashed(content.dataHash, want);
   // A part is whole chunks, at most the relayer's largest part.
   const partChunks = Math.max(1, Math.floor(Math.min(t.relayerPartBytes, info.maxPartBytes) / Number(info.chunkSize)));

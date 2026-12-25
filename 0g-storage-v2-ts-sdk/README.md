@@ -1,11 +1,10 @@
 # @0glabs/0g-storage-v2-ts-sdk
 
 The 0G Storage v2 client for Node.js: upload, download, file status, delete,
-listing, sharing and publishing, objects bigger than one file and balance,
-and a client of a KV
-instance ([KV](#kv-a-client-of-a-kv-instance)). It speaks the same
-protocol as the Go client in `0g-storage-client`, and reaches the testnet by
-default, directly or through a relayer.
+listing, sharing and publishing, objects bigger than one file and balance;
+and a client of a KV node ([KV](#kv)). It speaks the same protocol as the
+Go client in `0g-storage-client`, and reaches the testnet by default,
+directly or through a relayer.
 
 Node.js 22.12 or later. Browsers are not supported: they cannot present the
 TLS client certificate the storage nodes expect. A web page, or a program in
@@ -15,7 +14,7 @@ any language, uses the relayer's HTTP API instead: see
 ## Install
 
 ```sh
-npm install @0glabs/0g-storage-v2-ts-sdk@0.4.0
+npm install @0glabs/0g-storage-v2-ts-sdk@0.5.0
 ```
 
 ## Quick start
@@ -342,13 +341,55 @@ balance must cover the caps of 2 hours of outside tickets, twice the file's
 size each, or readers are refused `OWNER_CANNOT_PAY` early: a 1 GiB file
 opened by 1,000 viewers an hour holds about 4 TiB of caps.
 
+## Labels and upload grants
+
+```ts
+// A label (text or bytes, at most 32 bytes) makes a file of its own beside
+// the same content unlabelled; lookups and deletes by hash name it.
+const { fileId, dataHash } = await client.upload("report.pdf", { label: "inbox" });
+await client.fileStatus(dataHash, { label: "inbox" });
+await client.delete(dataHash, { label: "inbox", expectedFileId: fileId });
+
+// An owner's or admin's key lets another account upload, under a label,
+// files this account owns and pays for: here at most 1 GiB a UTC day.
+await client.grantUpload(writerAccountId, { label: "inbox", dailyByteCap: 1n << 30n }); // { grantee, label, dailyByteCap, createdAt, usedToday }
+console.log(await client.listUploadGrants()); // every grant the account made, with usedToday
+
+// The writer's client uploads for the owner, under that label.
+await writer.upload("report.pdf", { owner: ownerAccountId, label: "inbox" });
+
+// A page of the account's uploads under the label, in position order, unfinished ones included.
+const { uploads, completeThrough, state, registryId } = await client.listUploads({ label: "inbox" });
+await client.revokeUpload(writerAccountId, { label: "inbox" }); // true if there was one
+```
+
+- **Labels.** `upload` takes `label`; `fileStatus` and `delete` take the
+  `label` of the file they name by hash, and `delete` an `expectedFileId`
+  that deletes that file alone. Downloads, sharing, publishing and objects
+  address unlabelled files only, and `listFiles` lists unlabelled files
+  only: `listUploads` lists a label's files.
+- **Grants.** Only a key of an owner or admin of the account manages its
+  grants; a repeat `grantUpload` replaces the cap, and `revokeUpload` stops
+  new uploads only. An upload with `owner` is the owner's file, on its bill
+  and gates, and only the owner's keys list and delete it. Without a grant
+  for its label it is a `RefusedError` with `reason` `NO_UPLOAD_GRANT`;
+  past the day's cap, `UPLOAD_GRANT_CAP` until its `resetsAt`, the next
+  00:00 UTC, which is not retried. A refusal of the owner's account is
+  worded for the owner, with no `consoleUrl`.
+- **`listUploads({ label, from, limit })`** answers `uploads` (each with
+  its `fileId`, `startPos`, `available`, `uploaderAccount`, `uploaderKey`,
+  `size`, `dataHash`, `chunkHashes`, `submittedAt` and, once available,
+  `positions`), `completeThrough`, where the
+  next page's `from` starts, the account's `state`, `erasedThrough` and
+  `registryId`. Through a relayer it lists the key's own account.
+
 ## Options
 
 `StorageClient.connect` takes:
 
 | Option | Default | |
 |---|---|---|
-| `userKey` | none | Hex private key, or a path to a file holding it. Needed by `upload`, `delete`, `listFiles`, `balance()`, `share` and the visibility calls; without it a download is anonymous, reading public files and grants alone. |
+| `userKey` | none | Hex private key, or a path to a file holding it. Needed by `upload`, `delete`, `listFiles`, `listUploads`, `balance()`, `share`, the visibility and the grant calls; without it a download is anonymous, reading public files and grants alone. |
 | `layout` | the testnet's | The layout service: `host`, `host:port`, `https://host` or `https://host:port`. |
 | `serviceAddress` | the testnet's | The layout service's on-chain identity, which its certificate must be bound to. |
 | `chainId` | `16602` | The chain's id, which a relayed request is signed under. |
@@ -388,102 +429,113 @@ minute for the layout), as the Go client does. A relayer's refusals are
 thrown as the same classes, and a busy or restarting relayer is waited out
 the same way.
 
-## KV: a client of a KV instance
+## KV
 
-A KV instance serves transactional key-value streams on 0G Storage. The TS
-SDK's `KvClient` is a Node client of an instance's API, as the Go KV SDK
-is: reads at any applied commit, serializable
-transactions, `runTxn`, bulk loads and the stream calls. Every call acts as
-the instance's operator: commits are billed to the account that owns each
-stream.
-
-An instance is open, on loopback beside the one app that uses it, or
-guarded: reachable from other hosts over TLS, admitting each call signed by
-a live storage key of the instance's own account. Give the client that key
-and the instance's operator address, which the instance logs at start and
-its `Status` answers as `operator`:
+`KvClient` is a client of a KV node. A KV stream lives in storage as
+records, files of its owner under the label `KV_LABEL` (`"zg-kv"`), and KV
+nodes replay them in position order. Storage alone decides each record's
+fate; the node reports it, and the client waits for that report.
 
 ```ts
-import { KvClient, streamId } from "@0glabs/0g-storage-v2-ts-sdk";
+import { KvClient, KvPendingError, KvRefused, KV_LABEL, KV_RIGHTS, kvKeySigner } from "@0glabs/0g-storage-v2-ts-sdk";
 
-// One client per process (a function platform's too), reused by every call.
-// dial checks its options and connects nothing: a TLS failure or a refused
-// key surfaces on the first call.
-const kv = await KvClient.dial({
-  address: "kv.example.com:7600",
-  userKey: "user.key",                // the caller's storage key, hex or a file holding it
-  instanceAddress: "0x<the instance's operator address>",
-  // ca: "ca.pem",                     // a private CA's roots, PEM text or a file; Node's default roots when absent
+// node is host:port; every read, owner call and upload is signed by signer
+// (kvKeySigner's, or an ethers Signer, so a wallet can sign).
+const kv = await KvClient.connect({ node: "kv.example:7600", signer: kvKeySigner(privateKeyHex) });
+const s = kv.stream(ownerAccountId, "profiles"); // asks the node nothing
+
+await kv.create(s); // the owner's keys alone create a stream
+const { position, outcome } = await kv.put(s, "user/1", "Ada"); // outcome.kind "committed"
+const v = await kv.get(s, "user/1"); // { found, value, version, applied }
+for await (const e of kv.scan(s, { prefix: "user/" })) console.log(e.key, e.value);
+
+// A transaction: one record. Its first read fixes its snapshot; on a
+// conflict fn runs again from new reads.
+await kv.run(s, async (tx) => {
+  const n = await tx.get("count");
+  const count = n.found ? Number(new TextDecoder().decode(n.value)) : 0;
+  tx.put("count", String(count + 1));
 });
 
-const stream = streamId("0x<the instance's operator address>", "counters");
-const info = await kv.createStream("counters"); // a stream the operator's account owns: manage
-await kv.grantWriter(stream, info.creatorPrincipal); // its creator is an admin, not yet a writer
-const commit = await kv.runTxn(async (t) => {
-  const v = await t.get(stream, "hits");
-  t.put(stream, "hits", String(v.found ? Number(new TextDecoder().decode(v.value)) + 1 : 1));
-});
-const { value } = await kv.get(stream, "hits", { at: commit });
-for await (const e of kv.scan(stream, { prefix: "h" })) console.log(e.key, e.size);
+// A wait ends by the node's answer or the signal alone.
+try {
+  await kv.put(s, "user/2", "Grace", { signal: AbortSignal.timeout(60_000) });
+} catch (e) {
+  if (e instanceof KvPendingError) console.log("ask later:", e.position); // kv.outcome(s, e.position)
+  else if (e instanceof KvRefused) console.log(e.kind, e.reason, e.position);
+  else throw e;
+}
+
+// Another account writes with the owner's upload grant for the KV label and
+// the stream's write right; the owner keeps admin, public reads and drop.
+await ownerStorage.grantUpload(writerAccountId, { label: KV_LABEL, dailyByteCap: 1n << 30n });
+await kv.grant(s, writerAccountId, KV_RIGHTS.read | KV_RIGHTS.write);
+
 kv.close();
 ```
 
-`examples/kv.ts` is the same as a script, run against the built package
-(`npm run build` first) as its header says.
-
-- **Reads:** `get` and `getTo` (a value streamed to a function or a
-  `Writable`) read at the applied commit, at `at`, or `fresh` at the
-  layout's last; `scan` pages a stream's keys, all at one commit.
-- **Transactions:** `begin` starts one at a snapshot; its `get` and `scan`
-  read there and see its own `put`, `putStream` (a value read from a source
-  at commit) and `delete`; `commit` sends them in one call. `runTxn` runs a
-  function again on `CONFLICT`, at a snapshot holding the commit it
-  conflicted with, and on `SNAPSHOT_TOO_OLD` and `NEW_SEQUENCER`, fresh, up
-  to `maxAttempts` (8); a refusal, an unknown outcome and the function's own
-  error come back at once. `bulkLoad` writes pairs as blind batches.
-- **Streams:** a stream's creator is its admin, not a writer: a stream is
-  written once `grantWriter` names a writer. `createStream`, `getStream`, `grantAdmin`, `renounceAdmin`,
-  `revokeAdmin`, `grantWriter`, `revokeWriter`, `setWriterCap`,
-  `clearWriterCap`, `offerOwnership`, `withdrawOffer`, `acceptOwnership` and
-  `dropStream`, as the operator.
-
-`KvClient.dial` takes:
+`KvClient.connect` takes `node`, `signer` and:
 
 | Option | Default | |
 |---|---|---|
-| `address` | required | The instance's API, `host:port`. |
-| `userKey` | none | The caller's storage key, hex or a file holding it; every call is then signed with it. None for an open instance. |
-| `instanceAddress` | none | The instance's operator address; required with `userKey`. Never taken from an answer. |
-| `chainId`, `storagePayouts` | the testnet's | The domain calls are signed under. |
-| `ca` | Node's default roots | The roots the instance's certificate is verified against: PEM text, or the path of a PEM file. One holding no certificate is refused by `dial`. No option skips the check, and `NODE_TLS_REJECT_UNAUTHORIZED=0` does not either. |
-| `insecureTransport` | `false` | Plaintext, to a loopback host alone (`localhost`, `127.0.0.0/8`, `[::1]`): an open instance, or a guarded one behind a proxy on the same host. `localhost` is dialled at `127.0.0.1`, then `[::1]`, never through a resolver. |
+| `domain` | `KV_TESTNET_DOMAIN` | The domain every statement is signed in. |
+| `ca` | Node's roots | The node's CA: PEM text, or the path of a PEM file. |
+| `insecureTransport` | `false` | Plaintext, to a loopback host (`127.0.0.1:7600`) alone. |
+| `storage` | none | A `StorageClient` (`storage: client`): writes become your own uploads, and `cleanup` deletes through it. |
+| `maxResends` | `3` | Records a write may send again past its first: conflict re-runs and hole re-sends share it. |
+| `outcomePollMs` | `1000` | How often a write asks its record's outcome while it waits. |
 
-A key's level comes from its account, as the console sets it: `read` and
-`write` need `storage.read` and `storage.kv` on, `manage` an admin's or
-owner's key, `own` an owner's. Guarding an instance admits every live key of
-its account at its level, so a key that must not use it has `storage.kv` or
-`storage.read` turned off, or belongs to another account. A key revoked, or a
-flag turned off, is refused within about 30 seconds while the layout's
-account feed works, and up to about 10 minutes when the feed is down or the
-layout cannot reach the account service.
-
-The KV errors are `StorageError`s:
-
-| Error | When |
-|---|---|
-| `KvAbortError` | The transaction did not commit: `outcome` `CONFLICT` (with the `commit`, `stream` and `key` hash it conflicted with), `SNAPSHOT_TOO_OLD`, `NEW_SEQUENCER` or `REFUSED` (with the layout's `refusal`). |
-| `KvUnknownOutcomeError` | The call ended after the record was uploaded: it may have committed. `resolve()` asks again with its `record`. Never re-run. |
-| `KvLevelError` | The key's `level` (`none` with a flag off) does not allow the call, which `needs` another. |
-| `KvInstanceMismatchError` | The call was signed for `instance`, but the instance is `answered`: fix `instanceAddress`. |
-| `KvDomainMismatchError` | The instance verifies under another domain (`answered`) than the client signs under (`domain`). |
-| `KvTxnDoneError` | A call on a transaction whose `commit` returned. |
-| `KvBulkLoadError` | A bulk load stopped; `committed` is the last batch's commit before it, `cause` what stopped it. |
-
-A call refused as signed too long ago corrects the client's clock from the
-instance's `date` and is signed and sent once more; a `commit` whose source
-was already read is not, and returns the refusal, nothing committed. Other
-refusals come back as `RefusedError` (a layout refusal, with its `reason`) or
-a `StorageError` with the call's `code`.
+- **Writes.** `put`, `delete`, `create`, `grant`, `revoke`, `setPublic`
+  and `drop` are blind records, reading nothing; `run` sends one record of
+  its reads and writes, and nothing when it writes nothing (`undefined`).
+  Through the node, the client signs the relayer's Upload statement and
+  the node uploads the record. With `storage:`, the record is your own
+  upload under `KV_LABEL`, with no check before it is stored, and its
+  position is its file id − 1.
+- **Outcomes.** A write answers `{ position, outcome }` once the node
+  reports the record committed. A conflict runs `run`'s function again; a
+  record whose upload storage released (a hole the node's stream shows
+  above it) is sent again with a new nonce. Past `maxResends`, or for any
+  other outcome, it throws `KvRefused` with its `kind` (`conflict`,
+  `denied`, `invalid`, `none`, or `refused` by the node's check before
+  anything is stored), `reason`, `entryIndex` and `position` (0 when
+  nothing was stored). A committed DROP is never sent again.
+- **Waiting.** Only the node's answer or your `signal` ends a wait: every
+  call takes `{ signal }` last, so `{ signal: AbortSignal.timeout(60_000) }`
+  bounds one. A halted or unserved owner, or a busy node, keeps the wait.
+  A wait ended without an outcome, by your `signal` or a node error,
+  throws `KvPendingError` with the record's `position`: its fate is
+  unknown, the record may still commit, and the client sends and deletes
+  nothing. Ask `kv.outcome(s, position)` later. A node that answers
+  unfollowed does not follow the owner and knows no fate: the wait ends
+  in a `KvPendingError` with `unfollowed` true, and the record must never
+  be sent again. Any other error from a write (the node
+  lost mid-write, your `signal` firing during the upload, a failed upload)
+  comes with no position, and the record may still commit too: read the
+  state before you run the write again, or it may apply twice.
+- **An upload-only key** (its account's `storage.read` off) holds none of
+  its account's rights at a node. It writes blind records only (`put`,
+  `delete`, or a `run` that reads nothing; a record that reads is
+  refused), and learns no outcome: its writes end in a `KvRefused` of kind
+  `none` at the record's position, never sent again, whatever storage
+  decided. It reads public streams alone and makes no owner call.
+- **Reads** are signed for the stream; `at` reads at a position, else the
+  stream's applied one. `info(s)` is the stream as the node shows it to
+  you, `outcome(s, position)` one record's outcome, and `status(owner)` the
+  owner's replay: `halted` streams and `ownerHalt`.
+- **`cleanup(ownerAccountId)`** needs `storage:` and deletes only the
+  records the node lists as deletable (`deletable(owner)`), each under
+  `KV_LABEL` with its file id expected, so no other file of the same
+  content goes, then tells the node; it answers how many went. A stream's
+  DROP record is kept.
+- **Halts.** An owner halt (`ownerHalt`) is the node's, cleared by
+  storage's repair or the node's operator: the client only waits. A stream
+  halted by a record of an unknown format version (`halted`) is ended by
+  upgrading the nodes. Only if no node release reads that version does the
+  owner delete the record itself: `listUploads({ label: KV_LABEL, from:
+  position, limit: 1 })` gives the data hash of file id `position + 1n`,
+  then `delete(dataHash, { label: KV_LABEL, expectedFileId: position + 1n
+  })`. The client never deletes it.
 
 ## From a browser: the relayer's HTTP API
 
@@ -535,7 +587,7 @@ status says what to do:
 | Status | `accountReason` | |
 |---|---|---|
 | `402` | `no_funds`, `runway`, `account_budget`, `principal_budget`, `key_budget`, `sponsor_ending`, `sponsor_cap`, `pay_conflict`, `closed` | The account's verdict stops new usage and deletes, or it does not cover the runway of what it would hold. `no_funds`, `runway`: the account is funded (on the testnet, through 0G). `account_budget`, `principal_budget`: an owner or billing manager raises it; `key_budget`: the key's own principal, an owner or admin raises it; or wait for `resetsAt`. `sponsor_cap`: wait for `resetsAt`, or the sponsor raises its cap. `sponsor_ending`: funding lifts nothing while the sponsorship hands back; the account's owner or billing manager leaves it at the account service (`POST /v1/sponsorships/{id}/leave`, with the sponsorship's id: the received one, the account as its `beneficiary_id`, that `GET /v1/accounts/{account id}/sponsorships` lists), and the account's own balance then serves. `pay_conflict`: ask 0G. `closed`: use another account. |
-| `403` | `email_required`, `key_not_storage`, `account_inactive`, `limit_<name>` | `email_required`: an owner or billing manager binds an email login, from their own session: `POST /v1/me/logins/email/start` with `{"address"}` mails a code, then `POST /v1/me/logins` with `{"kind": "email", "address", "code"}`. A user `registerKey({ walletKey })` made gets that session by a wallet sign-in, since an email sign-in with a new address is a new user: `POST /v1/auth/wallet/nonce`, then `POST /v1/auth/wallet/verify` with `{"message", "signature"}`, the EIP-4361 message naming `console`'s host, as `registerKey` signs it. `key_not_storage`: register a storage key. `account_inactive`: the account or principal is not active; an owner or admin acts, or use another account. `limit_<name>`: the flag `<name>` (`upload`, `delete`, `hot`, `kv`, `read` or `publish`) is off for the account, the principal or the key; an owner or admin turns it on at the account service. |
+| `403` | `email_required`, `key_not_storage`, `account_inactive`, `limit_<name>` | `email_required`: an owner or billing manager binds an email login, from their own session: `POST /v1/me/logins/email/start` with `{"address"}` mails a code, then `POST /v1/me/logins` with `{"kind": "email", "address", "code"}`. A user `registerKey({ walletKey })` made gets that session by a wallet sign-in, since an email sign-in with a new address is a new user: `POST /v1/auth/wallet/nonce`, then `POST /v1/auth/wallet/verify` with `{"message", "signature"}`, the EIP-4361 message naming `console`'s host, as `registerKey` signs it. `key_not_storage`: register a storage key. `account_inactive`: the account or principal is not active; an owner or admin acts, or use another account. `limit_<name>`: the flag `<name>` (`upload`, `delete`, `hot`, `read` or `publish`) is off for the account, the principal or the key; an owner or admin turns it on at the account service. |
 | `401` | `key_unknown`, `key_revoked` | The account service does not know the key, or it is revoked or expired: register another. |
 | `429` | `limit_hot_tickets_per_minute` | The hot tickets' rate: try again shortly. |
 | `503` | `account_unavailable`, `lookup_rate`, `no_price`, `contention`, `erasing` | Clears by itself: try again shortly. |
@@ -555,8 +607,11 @@ const STORAGE_PAYOUTS = "0x…";
 // know.
 const DOMAIN = { name: "0G Storage", version: "1", chainId: 16602, verifyingContract: STORAGE_PAYOUTS };
 const TYPES = {
-  Upload: [{ name: "dataHash", type: "bytes32" }, { name: "fileSize", type: "uint64" }, { name: "signedAt", type: "uint64" }],
-  Delete: [{ name: "dataHash", type: "bytes32" }, { name: "signedAt", type: "uint64" }],
+  Upload: [
+    { name: "owner", type: "string" }, { name: "label", type: "bytes" },
+    { name: "dataHash", type: "bytes32" }, { name: "fileSize", type: "uint64" }, { name: "signedAt", type: "uint64" },
+  ],
+  Delete: [{ name: "label", type: "bytes" }, { name: "dataHash", type: "bytes32" }, { name: "signedAt", type: "uint64" }],
   HotDownload: [{ name: "dataHash", type: "bytes32" }, { name: "signedAt", type: "uint64" }],
   Standing: [{ name: "signedAt", type: "uint64" }],
   List: [{ name: "signedAt", type: "uint64" }],
@@ -591,10 +646,10 @@ async function signed(signer, kind, value) {
   test key
   `0x4c0883a69102937d6231471b5dbb6204fe5129617082792ae468d01a3f362318`
   (address `0x2c7536E3605D9C16a7a3D7b1898e529396a65c23`) signs `Upload`
-  `{dataHash: 0x9f2c5e1a7b3d4c6e8f0a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60, fileSize: 10737418240, signedAt: 1762000000}`
-  as digest `0xb71a3b531d68e64158b30100ab5b6f37d38fafef6602619365461fbeae055fd3`
+  `{owner: "", label: "0x", dataHash: 0x9f2c5e1a7b3d4c6e8f0a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60, fileSize: 10737418240, signedAt: 1762000000}`
+  as digest `0x7ce70dbd71df1c8fbecae37ba873d4bebdefb70eff606725ec17a44a5a9707f5`
   and signature
-  `0x273f074fbe5d3e1b866ed886261aec85bbe7fbb7f4a83a5de346f08c964c5632074a5ee03452828256d58e7ab85f6e33e91514f96185c1f47553d808ff9a319200`.
+  `0x2642e0d6039369ee0fc81790368fff16ce68b1c5fa18ac1a8b8e72740cd1fb0e10e29d88d8ca2fd44ad8b9450bf5dd3355a9e25a080a5111dac59d3427f0206e00`.
 
 ### The data hash
 
@@ -654,7 +709,8 @@ const base64 = (b) => {
 async function upload(signer, file) {
   const info = await call("GET", "/v1/info"); // {chunkSize, maxFileSize, maxPartBytes, domain, ...}
   const { dataHash, leaves } = await hashFile(file, info.chunkSize);
-  const auth = await signed(signer, "Upload", { dataHash: "0x" + dataHash, fileSize: file.size });
+  // owner "" is the signer's own account, label "0x" none.
+  const auth = await signed(signer, "Upload", { owner: "", label: "0x", dataHash: "0x" + dataHash, fileSize: file.size });
   const json = { ...auth, "Content-Type": "application/json" };
   const chunkHashes = base64(new Uint8Array(await new Blob(leaves).arrayBuffer()));
 
@@ -818,7 +874,7 @@ const { files, next } = await call("GET", "/v1/files?limit=100", { headers: awai
 // files: [{ fileId, dataHash, fileSize, availableAt, public, object }], availableAt in unix seconds
 
 // Delete a file of the signer's account: it stops being billed and is erased.
-const deleted = await call("DELETE", `/v1/files/${dataHash}`, { headers: await signed(signer, "Delete", { dataHash: "0x" + dataHash }) });
+const deleted = await call("DELETE", `/v1/files/${dataHash}`, { headers: await signed(signer, "Delete", { label: "0x", dataHash: "0x" + dataHash }) });
 // { fileId, deletedAt, deletedNow, erasing }
 
 // Publish a file of the signer's account: anyone downloads it by its link.

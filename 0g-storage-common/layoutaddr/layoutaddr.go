@@ -1,7 +1,6 @@
 // Package layoutaddr reads the address a client dials the layout service at:
-// the client's and layoutctl's -layout, and the KV instance's
-// kv.layout_address, whose Rust reader keeps the same rule against the same
-// table (testdata/addresses.json).
+// the client's and layoutctl's -layout, held to the table in
+// testdata/addresses.json.
 package layoutaddr
 
 import (

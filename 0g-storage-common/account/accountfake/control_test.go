@@ -159,7 +159,7 @@ func TestControlHandlerChangesIdentities(t *testing.T) {
 		{"/control/role", obj("principal", w.p, "role", "member")},
 		{"/control/remove-principal", obj("principal", w.svc)},
 		{"/control/revoke-key", obj("key", w.k)},
-		{"/control/limit", obj("level", "account", "id", w.a, "name", "kv", "value", 0)},
+		{"/control/limit", obj("level", "account", "id", w.a, "name", "hot", "value", 0)},
 		{"/control/limit", obj("level", "key", "id", w.k, "name", "hot_tickets_per_minute", "value", 60)},
 	} {
 		postJSON(t, url+c.path, c.body, http.StatusNoContent, nil)
@@ -167,9 +167,9 @@ func TestControlHandlerChangesIdentities(t *testing.T) {
 	if e := w.lookUp(t, w.sponsor); e.Account.Status != "closing" || !e.Account.EmailBound {
 		t.Errorf("the sponsor's account: %s; want closing, its email bound", js(e.Account))
 	}
-	if b := w.keyBundle(t); b.Principal.Role != "member" || !b.Key.Revoked || b.Flags["kv"] || b.Limits["hot_tickets_per_minute"].Key != 60 {
-		t.Errorf("k's bundle: role %q, revoked %t, kv %t, hot_tickets_per_minute %+v; want member, revoked, kv off, 60 at the key",
-			b.Principal.Role, b.Key.Revoked, b.Flags["kv"], b.Limits["hot_tickets_per_minute"])
+	if b := w.keyBundle(t); b.Principal.Role != "member" || !b.Key.Revoked || b.Flags["hot"] || b.Limits["hot_tickets_per_minute"].Key != 60 {
+		t.Errorf("k's bundle: role %q, revoked %t, hot %t, hot_tickets_per_minute %+v; want member, revoked, hot off, 60 at the key",
+			b.Principal.Role, b.Key.Revoked, b.Flags["hot"], b.Limits["hot_tickets_per_minute"])
 	}
 	var got principalsAnswer
 	if status := call(t, w.f, w.layout, http.MethodPost, "/v1/principals:lookup", idsBody(w.svc), &got); status != http.StatusOK ||
@@ -392,12 +392,12 @@ func TestControlHandlerAnswersMistakes(t *testing.T) {
 		{"/control/role", obj("principal", w.svc, "role", "admin"), http.StatusBadRequest, "bad_request"},
 		{"/control/remove-principal", obj("principal", w.k), http.StatusNotFound, "not_found"},
 		{"/control/revoke-key", obj("key", w.p), http.StatusNotFound, "not_found"},
-		{"/control/limit", obj("level", "account", "id", w.p, "name", "kv", "value", 0), http.StatusNotFound, "not_found"},
-		{"/control/limit", obj("level", "principal", "id", w.k, "name", "kv", "value", 0), http.StatusNotFound, "not_found"},
-		{"/control/limit", obj("level", "key", "id", w.a, "name", "kv", "value", 0), http.StatusNotFound, "not_found"},
-		{"/control/limit", obj("level", "org", "id", w.a, "name", "kv", "value", 0), http.StatusBadRequest, "bad_request"},
+		{"/control/limit", obj("level", "account", "id", w.p, "name", "hot", "value", 0), http.StatusNotFound, "not_found"},
+		{"/control/limit", obj("level", "principal", "id", w.k, "name", "hot", "value", 0), http.StatusNotFound, "not_found"},
+		{"/control/limit", obj("level", "key", "id", w.a, "name", "hot", "value", 0), http.StatusNotFound, "not_found"},
+		{"/control/limit", obj("level", "org", "id", w.a, "name", "hot", "value", 0), http.StatusBadRequest, "bad_request"},
 		{"/control/limit", obj("level", "key", "id", w.k, "name", "egress", "value", 0), http.StatusBadRequest, "bad_request"},
-		{"/control/limit", obj("level", "key", "id", w.k, "name", "kv", "value", 2), http.StatusBadRequest, "bad_request"},
+		{"/control/limit", obj("level", "key", "id", w.k, "name", "hot", "value", 2), http.StatusBadRequest, "bad_request"},
 		{"/control/balance", obj("payer", unknownAccount, "micros", 1), http.StatusNotFound, "not_found"},
 		{"/control/balance", obj("payer", w.p, "micros", 1), http.StatusNotFound, "not_found"},
 		{"/control/recurring", obj("payer", unknownAccount, "micros", 1), http.StatusNotFound, "not_found"},

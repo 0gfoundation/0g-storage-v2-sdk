@@ -154,7 +154,7 @@ describe("the fake layout", () => {
   function available(c: FakeCluster, seed: number) {
     const fileId = BigInt(c.files.length + 1);
     const dataHash = new Uint8Array(32).fill(seed);
-    c.files.push({ fileId, user, size: 4n, dataHash, leaves: [], startPos: 0n, positions: [], status: FileStatus.AVAILABLE, submittedAt: 1n, availableAt: 2n });
+    c.files.push({ fileId, user, owner: "", label: new Uint8Array(), size: 4n, dataHash, leaves: [], startPos: 0n, positions: [], status: FileStatus.AVAILABLE, submittedAt: 1n, availableAt: 2n });
     return { fileId, dataHash };
   }
 

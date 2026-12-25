@@ -37,8 +37,8 @@ type ListedFile struct {
 // before (0: from the newest). Passing a page's Next back as before reads
 // the next page, until Next is 0. A file's id grows with its submission, so
 // the first file listed is the latest the account stored. Pending uploads
-// and KV records are not listed, and a deleted file is gone at once. It
-// rides out a layout restart as UploadFile's control-plane calls do. The
+// are not listed, and a deleted file is gone at once. It rides out a layout
+// restart as UploadFile's control-plane calls do. The
 // listing shows an account, so conn must be bound to user's key (DialLayout
 // with Options.UserKey): an unbound connection, or one bound to another
 // key, is PermissionDenied. option is as in UploadFile.

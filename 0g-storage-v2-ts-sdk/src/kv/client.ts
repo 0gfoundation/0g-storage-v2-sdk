@@ -1,488 +1,429 @@
-import { X509Certificate } from "node:crypto";
-import type { LookupAddress, LookupOptions } from "node:dns";
-import { readFile } from "node:fs/promises";
-import type { LookupFunction } from "node:net";
-import type { Writable } from "node:stream";
-import { create, toBinary, type DescMessage, type DescMethodUnary, type MessageInitShape, type MessageShape } from "@bufbuild/protobuf";
-import { ConnectError, type Transport } from "@connectrpc/connect";
-import { createGrpcTransport } from "@connectrpc/connect-node";
-import { ZeroAddress, getAddress, isAddress } from "ethers";
-import { loopbackHost, parseDialAddress } from "../address.js";
-import { TESTNET, readUserKey } from "../client.js";
-import { streamSink } from "../sink.js";
-import { StorageError, UsageError, layoutRefusal } from "../errors.js";
-import { GuardedSessionManager } from "../h2sessions.js";
-import type { StreamInfo } from "../gen/kv/v1/kv_pb.js";
-import { GetRequestSchema, Instance } from "../gen/kvinstance/v1/instance_pb.js";
-import { RefusalReason } from "../gen/layout/v1/layout_pb.js";
+import type { StorageClient } from "../client.js";
+import { NoSuchFileError, StorageError, UsageError } from "../errors.js";
+import { toHex } from "../datahash.js";
 import { KV_TUNING } from "../tuning.js";
-import { KvAbortError, KvBulkLoadError, kvError } from "./errors.js";
-import { KV_MAX_MESSAGE_SIZE, bytesOf, streamBytes, type Bytes } from "./keys.js";
-import { KvIterator, scanPages, type KvScanOptions } from "./scan.js";
-import { KvSigner, type Signed } from "./sign.js";
-import { KvTxn } from "./txn.js";
+import { argsHash, KV_TESTNET_DOMAIN, signOwner, signRead, type KvDomain, type KvSigner } from "./auth.js";
+import { KINDS, REASONS, type KvKind, type KvReason } from "./errors.js";
+import { accountBytes, accountText, bytesOf, KV_LABEL, streamId, type Bytes } from "./keys.js";
+import { KV_DELETABLE_PAGE, KV_MAX_RECORD, KV_RIGHTS } from "./limits.js";
+import { dialNode, type NodeConn } from "./node.js";
+import type { KvOp, KvWrite } from "./record.js";
+import { KvIterator, type KvScanOptions } from "./scan.js";
+import { blind, newTxn, type KvTxn } from "./txn.js";
+import { commit, type CommitOptions, type KvResult, type Writer } from "./write.js";
 
-// KvOptions are how a KvClient reaches its instance
-// (kv-remote-access-design.md §10.3).
-export interface KvOptions {
-  // The instance's API, host:port.
-  address: string;
-  // The caller's storage key: hex, or the path of a file holding it. Every
-  // call is then signed with it, for a guarded instance; none for an open
-  // instance on loopback.
-  userKey?: string;
-  // The instance's operator address, which its Status answers as operator
-  // and it logs at start: required with userKey. A client never takes it
-  // from an answer.
-  instanceAddress?: string;
-  // The chain's id and StoragePayouts, the domain calls are signed under;
-  // the testnet's when absent.
-  chainId?: number;
-  storagePayouts?: string;
-  // The roots the instance's certificate is verified against: PEM text, or
-  // the path of a PEM file; Node's default roots when absent. No option
-  // skips the check.
+// KvStorage is what a client needs of a storage client: a direct write's
+// upload, and cleanup's delete. A StorageClient fits.
+export type KvStorage = Pick<StorageClient, "upload" | "delete">;
+
+// KvConnectOptions are how a KvClient reaches its node and signs: node is
+// host:port; signer signs every read, owner call and Upload statement in
+// domain (KV_TESTNET_DOMAIN unless told); storage, when given, makes writes
+// direct uploads and cleanup's deletes. maxResends and outcomePollMs are
+// KV_TUNING's when 0 or absent. The node's certificate is verified against
+// ca (PEM text or the path of a PEM file), or Node's roots when absent;
+// insecureTransport is plaintext, to a loopback host alone.
+export interface KvConnectOptions {
+  node: string;
+  signer: KvSigner;
+  domain?: KvDomain;
+  storage?: KvStorage;
+  maxResends?: number;
+  outcomePollMs?: number;
   ca?: string;
-  // Plaintext HTTP/2, to a loopback host alone: an open instance, or a
-  // guarded one in proxy mode reached on its own host. localhost is dialled
-  // at 127.0.0.1, then [::1], never through a resolver.
   insecureTransport?: boolean;
 }
 
-// KvRunTxnOptions bound runTxn: at most maxAttempts runs.
-export interface KvRunTxnOptions extends KvCallOptions {
-  maxAttempts?: number;
+// KvStream is one stream of an owner: the owner's UUID text (lowercase),
+// the stream's name and its id (K1).
+export interface KvStream {
+  owner: string;
+  name: Uint8Array;
+  id: Uint8Array;
 }
 
-// Status is the instance's applied commit, whether its replay halted and
-// why, and its operator's address.
-export interface KvStatus {
-  applied: bigint;
-  halted: boolean;
-  haltReason: string;
-  operator: string;
-}
-
-// KvCallOptions end a call when signal aborts.
+// KvCallOptions end a call when signal aborts: the RPC in flight is
+// cancelled.
 export interface KvCallOptions {
   signal?: AbortSignal;
 }
 
-// KvReadOptions choose the commit a read reflects: at, a commit (0, the
-// default: the instance's applied number), or fresh, the layout's last.
+// KvReadOptions pick the position a read is answered at: at, or the
+// stream's applied position when 0 or absent.
 export interface KvReadOptions extends KvCallOptions {
   at?: bigint;
-  fresh?: boolean;
 }
 
-// KvMeta is a key as of at: whether it is live, the commit that last wrote
-// it and its value's size.
-export interface KvMeta {
-  found: boolean;
-  version: bigint;
-  at: bigint;
-  size: bigint;
-}
-
-// KvValue is a key as of at, with its value when found.
+// KvValue is a key's value at a position: version is the position of the
+// record that wrote it, applied the position the node answered at; value is
+// undefined when the key is not found.
 export interface KvValue {
   found: boolean;
   version: bigint;
-  at: bigint;
+  applied: bigint;
   value: Uint8Array | undefined;
 }
 
-// KvSink takes a value's bytes as they arrive: a function, awaited, or a
-// Writable, whose write callback is awaited.
-export type KvSink = ((chunk: Uint8Array) => void | Promise<void>) | Writable;
-
-// writerOf writes to sink; a Writable as a download writes one, listening
-// for its 'error' while a write is pending (one emitted with no listener
-// would be an uncaught exception) and failing one closed by another.
-function writerOf(sink: KvSink, signal: AbortSignal | undefined): (chunk: Uint8Array) => Promise<void> {
-  if (typeof sink === "function") return async (c) => { await sink(c); };
-  const s = streamSink(sink, signal);
-  return (c) => s.write(c);
+// KvOutcome is the node's answer for one record at applied: a denied or
+// invalid one names its reason, and a conflicting, denied or invalid one
+// the index of the entry that decided it.
+export interface KvOutcome {
+  kind: KvKind;
+  reason?: KvReason;
+  entryIndex?: number;
+  applied: bigint;
 }
 
-// LOOPBACK is what localhost is for plaintext: 127.0.0.1, then [::1].
-const LOOPBACK = [{ address: "127.0.0.1", family: 4 }, { address: "::1", family: 6 }];
-
-// loopbackLookup answers a lookup of localhost from LOOPBACK, never asking a
-// resolver, which could name another host.
-const loopbackLookup = ((_host: string, options: LookupOptions, cb: (err: Error | null, address: string | LookupAddress[], family?: number) => void) => {
-  const all = LOOPBACK.filter((a) => !options.family || a.family === options.family);
-  if (options.all) cb(null, all);
-  else cb(null, all[0]!.address, all[0]!.family);
-}) as unknown as LookupFunction;
-
-// readCa reads ca, PEM text or the path of a PEM file, as the certificates
-// it holds, each checked with X509Certificate. One holding none is a
-// UsageError naming ca, which never quotes it: a path, DER or base64 would
-// otherwise fail every call as an unverifiable certificate.
-async function readCa(ca: string): Promise<string[]> {
-  let pem = ca;
-  if (!ca.includes("-----BEGIN")) {
-    try {
-      pem = await readFile(ca, "utf8");
-    } catch (e) {
-      const code = (e as NodeJS.ErrnoException).code ?? "unreadable";
-      throw new UsageError(`ca is neither PEM text nor a PEM file that could be read (${code})`);
-    }
-  }
-  const certs: string[] = [];
-  for (const block of pem.match(/-----BEGIN CERTIFICATE-----[^-]+-----END CERTIFICATE-----/g) ?? []) {
-    try {
-      certs.push(new X509Certificate(block).toString());
-    } catch {
-      // A block that does not parse is no root; none at all is refused below.
-    }
-  }
-  if (certs.length === 0) throw new UsageError("ca holds no PEM certificate: give PEM text or the path of a PEM file");
-  return certs;
+// KvRight is one account's (UUID text) rights on a stream: KV_RIGHTS bits.
+export interface KvRight {
+  account: string;
+  rights: number;
 }
 
-export function concat(parts: Uint8Array[]): Uint8Array {
-  const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
-  let o = 0;
-  for (const p of parts) {
-    out.set(p, o);
-    o += p.length;
-  }
-  return out;
+// KvStreamInfo is a stream as the node shows it to the caller at applied:
+// exists false when it is missing or hidden from the caller; createdAt is
+// the position of its CREATE.
+export interface KvStreamInfo {
+  exists: boolean;
+  createdAt: bigint;
+  public: boolean;
+  rights: KvRight[];
+  applied: bigint;
+  halted: boolean;
 }
 
-async function* once<T>(m: T): AsyncIterable<T> {
-  yield m;
+// KvStatus is the node's replay of one owner, shown to the owner alone:
+// waitingOn is the first position of the unfinished row replay waits on,
+// undefined when none; halted the streams halted (K4) and the record each
+// halted at; ownerHalt why the owner is halted, "" when not.
+export interface KvStatus {
+  applied: bigint;
+  completeThrough: bigint;
+  waitingOn: bigint | undefined;
+  halted: { stream: Uint8Array; position: bigint }[];
+  ownerHalt: string;
 }
 
-const pathOf = (m: { name: string }): string => `/${Instance.typeName}/${m.name}`;
+// KvDeletable is a record the node lists as deletable (K10): its file is id
+// position + 1.
+export interface KvDeletable {
+  position: bigint;
+  dataHash: Uint8Array;
+}
 
-// KvClient is a Node client of one KV instance (transactional-kv-design.md
-// §3.1), as the Go KV SDK is: reads at any applied commit, serializable
-// transactions, runTxn, bulk loads and the stream calls, which act as the
-// instance's operator. With a key it signs every call
-// (kv-remote-access-design.md §4). Making one connects nothing; make one per
-// process and close it at the end.
+const ALL_RIGHTS = KV_RIGHTS.read | KV_RIGHTS.write | KV_RIGHTS.admin;
+
+// Auth is a node call's signature and the unix second it was made at.
+interface Auth {
+  issuedAt: bigint;
+  signature: Uint8Array;
+}
+
+// KvClient is a client of one KV node (K7, K8, K10). Make one with
+// connect, and close it at the end.
 export class KvClient {
-  private closed = false;
-  // The signer, which holds the key, is #private: no log, inspect or JSON of
-  // the client reaches it.
-  readonly #signer: KvSigner | undefined;
+  // What a write goes through.
+  private readonly writer: Writer;
 
   private constructor(
-    readonly transport: Transport,
-    private readonly sessions: GuardedSessionManager,
-    signer: KvSigner | undefined,
+    private readonly node: NodeConn,
+    private readonly signer: KvSigner,
+    private readonly domain: KvDomain,
+    storage: KvStorage | undefined,
+    private readonly maxResends: number,
+    private readonly outcomePollMs: number,
+    // The layout's chunk size, which a write's data hash is taken at.
+    chunkSize: bigint,
   ) {
-    this.#signer = signer;
+    this.writer = { node, signer, domain, storage, chunkSize };
   }
 
-  get signer(): KvSigner | undefined {
-    return this.#signer;
-  }
-
-  // dial validates options and makes a client; it connects nothing, so a
-  // TLS failure, an unreachable host or a refused key surfaces on the first
-  // call. A malformed option is a UsageError, which never quotes a key.
-  static dial(options: KvOptions): Promise<KvClient> {
-    return KvClient.open(options, Date.now);
-  }
-
-  // open is dial with the signing clock now, for tests.
-  static async open(options: KvOptions, now: () => number): Promise<KvClient> {
-    const { host, port } = parseDialAddress("address", options.address);
-    const insecure = options.insecureTransport === true;
-    if (insecure && !loopbackHost(host)) throw new UsageError(`insecureTransport: ${host} is not a loopback host; plaintext goes to localhost, 127.0.0.0/8 or [::1] alone`);
-    if (insecure && options.ca !== undefined) throw new UsageError("ca and insecureTransport together: plaintext verifies no certificate");
-    let signer: KvSigner | undefined;
-    if (options.userKey !== undefined) {
-      const key = await readUserKey(options.userKey);
-      const instance = options.instanceAddress;
-      if (instance === undefined) throw new UsageError("userKey needs instanceAddress, the instance's operator address");
-      if (!isAddress(instance)) throw new UsageError(`instanceAddress ${JSON.stringify(instance)} is not an address`);
-      if (getAddress(instance) === ZeroAddress) throw new UsageError("instanceAddress is the zero address: give the instance's operator address");
-      const chainId = options.chainId ?? TESTNET.chainId;
-      if (!(Number.isSafeInteger(chainId) && chainId > 0)) throw new UsageError(`chainId must be a positive whole number, got ${chainId}`);
-      const storagePayouts = options.storagePayouts ?? TESTNET.storagePayouts;
-      if (!isAddress(storagePayouts)) throw new UsageError(`storagePayouts ${JSON.stringify(storagePayouts)} is not an address`);
-      if (getAddress(storagePayouts) === ZeroAddress) throw new UsageError("no StoragePayouts address: pass storagePayouts");
-      signer = new KvSigner(key, { chainId: BigInt(chainId), verifyingContract: getAddress(storagePayouts) }, getAddress(instance), now);
-    }
-    const ca = options.ca === undefined ? undefined : await readCa(options.ca);
-    const url = `${insecure ? "http" : "https"}://${host}:${port}`;
-    // rejectUnauthorized set here, so NODE_TLS_REJECT_UNAUTHORIZED=0 cannot
-    // skip the certificate's check.
-    const tls = insecure ? {} : { rejectUnauthorized: true, ...(ca && { ca }) };
-    // Plaintext never leaves the host, whatever a resolver says (D14):
-    // localhost is dialled at 127.0.0.1, then [::1], asking none.
-    const dialOptions = insecure && host === "localhost" ? { lookup: loopbackLookup, autoSelectFamily: true } : tls;
-    const sessions = new GuardedSessionManager(url, { pingIntervalMs: KV_TUNING.pingIntervalMs, pingTimeoutMs: KV_TUNING.pingTimeoutMs }, dialOptions);
-    const transport = createGrpcTransport({ baseUrl: url, sessionManager: sessions, readMaxBytes: KV_MAX_MESSAGE_SIZE, writeMaxBytes: KV_MAX_MESSAGE_SIZE });
-    return new KvClient(transport, sessions, signer);
-  }
-
-  // close closes the client's connection; calls after it fail.
-  close(): void {
-    this.closed = true;
-    this.sessions.abort();
-  }
-
-  // sign makes a call's entries for its first message body, none without a
-  // key. A closed client signs nothing more.
-  sign(method: string, body: Uint8Array): Signed | undefined {
-    if (this.closed) throw new StorageError("the KV client is closed");
-    return this.signer?.sign(method, body);
-  }
-
-  // resignable is whether err refused signed as stale and the date it
-  // carries moves the signing clock: then the call is signed and sent once
-  // more.
-  resignable(err: unknown, signed: Signed | undefined): boolean {
-    if (!signed || !(err instanceof ConnectError) || layoutRefusal(err)?.reason !== RefusalReason.AUTHORIZATION_EXPIRED) return false;
-    return this.signer!.correct(err.metadata.get("date"), signed.signedAt);
-  }
-
-  // signed runs the call send makes with a body's entries, once more after
-  // a stale statement's refusal that moved the clock.
-  async signed<T>(method: string, body: Uint8Array, send: (header: Record<string, string> | undefined) => Promise<T>): Promise<T> {
-    for (let again = false; ; again = true) {
-      const s = this.sign(method, body);
-      try {
-        return await send(s?.headers);
-      } catch (e) {
-        if (!again && this.resignable(e, s)) continue;
-        throw e;
-      }
-    }
-  }
-
-  // unary makes the unary call m with input, signed over its bytes.
-  async unary<I extends DescMessage, O extends DescMessage>(m: DescMethodUnary<I, O>, input: MessageInitShape<I>, options?: KvCallOptions): Promise<MessageShape<O>> {
-    const msg = create(m.input, input);
+  // connect checks o, dials the node and asks its params once, for the
+  // chunk size every write through it uses. A bad option is a UsageError;
+  // a params error is thrown as the node's ConnectError (a TLS failure or
+  // an unreachable node among them); a chunk size of 0, a node that has
+  // not read the layout yet, is a StorageError. signal ends the params ask.
+  static async connect(o: KvConnectOptions, opts: { signal?: AbortSignal } = {}): Promise<KvClient> {
+    if (typeof o.signer?.signTypedData !== "function") throw new UsageError("signer signs no typed data: give an ethers Signer or kvKeySigner's");
+    const maxResends = orDefault("maxResends", o.maxResends, KV_TUNING.maxResends);
+    const outcomePollMs = orDefault("outcomePollMs", o.outcomePollMs, KV_TUNING.outcomePollMs);
+    const node = await dialNode(o.node, o);
     try {
-      const res = await this.signed(pathOf(m), toBinary(m.input, msg), (h) => this.transport.unary(m, options?.signal, undefined, h, msg));
-      return res.message;
+      const { chunkSize } = await node.client.params({}, opts.signal ? { signal: opts.signal } : {});
+      if (chunkSize === 0n) throw new StorageError(`node ${o.node} answers chunk size 0: it has not read the layout yet`);
+      return new KvClient(node, o.signer, o.domain ?? KV_TESTNET_DOMAIN, o.storage, maxResends, outcomePollMs, chunkSize);
     } catch (e) {
-      throw kvError(e, `kv ${m.name}`, this.signer);
+      node.close();
+      throw e;
     }
   }
 
-  // status is the instance's applied commit, halt state and operator.
-  async status(options?: KvCallOptions): Promise<KvStatus> {
-    const r = await this.unary(Instance.method.status, {}, options);
-    return { applied: r.applied, halted: r.halted, haltReason: r.haltReason, operator: r.operator };
+  // stream is the owner's (UUID text) stream of that name; a malformed
+  // owner is a UsageError. It asks the node nothing.
+  stream(owner: string, name: Bytes): KvStream {
+    const id = streamId(owner, name);
+    return { owner: accountText(accountBytes(owner)), name: bytesOf(name), id };
   }
 
-  // get is key's value and version, at the instance's applied commit unless
-  // at names a commit (the instance syncs first if it is ahead) or fresh
-  // syncs it to the layout's last commit first. value is present, empty for
-  // an empty value, when found.
-  async get(stream: Uint8Array, key: Bytes, options: KvReadOptions = {}): Promise<KvValue> {
-    const parts: Uint8Array[] = [];
-    const m = await this.getTo(stream, key, (c) => { parts.push(c); }, options);
-    return { found: m.found, version: m.version, at: m.at, value: m.found ? concat(parts) : undefined };
+  // get reads key from s at o.at, signed as a ZgKvRead. The node streams the
+  // value in parts; the first names the metadata and the size the parts
+  // must add up to exactly, else a StorageError.
+  async get(s: KvStream, key: Bytes, o: KvReadOptions = {}): Promise<KvValue> {
+    const k = bytesOf(key);
+    const at = o.at ?? 0n;
+    const auth = await this.readAuth("Get", s.id, argsHash.get(k), at);
+    let meta: { found: boolean; version: bigint; applied: bigint; size: bigint } | undefined;
+    const data: Uint8Array[] = [];
+    let n = 0n;
+    for await (const p of this.node.client.get({ stream: s.id, key: k, at, auth }, callOf(o))) {
+      // No value outgrows the record holding it.
+      if (!meta && p.size > BigInt(KV_MAX_RECORD)) throw shortValue(`size ${p.size} exceeds a record`);
+      meta ??= p;
+      n += BigInt(p.data.length);
+      if (n > meta.size) throw shortValue("more than its size");
+      data.push(p.data);
+    }
+    if (!meta) throw new StorageError("kv: the node answered a get with no part");
+    if (n !== meta.size) throw shortValue(`${n} of ${meta.size} bytes`);
+    return { found: meta.found, version: meta.version, applied: meta.applied, value: meta.found ? join(data, Number(n)) : undefined };
   }
 
-  // getTo writes key's value to sink as it arrives, for a value too large to
-  // hold, and returns its metadata. Every part's data is written; a value
-  // whose bytes differ from its size is an error naming both, after sink got
-  // what came. sink's own error is thrown as it is. The call ends on every
-  // return, so one ended early never holds the instance's read slot.
-  async getTo(stream: Uint8Array, key: Bytes, sink: KvSink, options: KvReadOptions = {}): Promise<KvMeta> {
-    const msg = create(GetRequestSchema, { stream: streamBytes(stream), key: bytesOf(key), at: options.at ?? 0n, fresh: options.fresh ?? false });
-    const write = writerOf(sink, options.signal);
-    const ending = new AbortController();
-    const signal = options.signal ? AbortSignal.any([options.signal, ending.signal]) : ending.signal;
-    let sinkFailed: { err: unknown } | undefined;
-    try {
-      const m = Instance.method.get;
-      const res = await this.signed(pathOf(m), toBinary(GetRequestSchema, msg), (h) => this.transport.stream(m, signal, undefined, h, once(msg)));
-      let meta: KvMeta | undefined;
-      let got = 0n;
-      for await (const p of res.message) {
-        meta ??= { found: p.found, version: p.version, at: p.at, size: p.size };
-        if (p.data.length > 0) {
+  // scan reads s's keys in o's range, each page signed as a ZgKvRead over
+  // its own cursor (KvIterator). A malformed limit is a UsageError; nothing
+  // is asked until the first entry is.
+  scan(s: KvStream, o: KvScanOptions = {}): KvIterator {
+    const call = callOf(o);
+    return new KvIterator(
+      o,
+      async (p) => {
+        const auth = await this.readAuth("Scan", s.id, argsHash.scan(p.from, p.to, p.prefix, p.limit, p.reverse, p.cursor), p.at);
+        return this.node.client.scan({ stream: s.id, ...p, auth }, call);
+      },
+      (key, at) => this.get(s, key, { ...call, at }),
+    );
+  }
+
+  // outcome asks the node once for the outcome of the record at position
+  // naming s, signed as a ZgKvRead at 0. A halted owner is the node's
+  // FailedPrecondition, an unserved one its Unavailable.
+  async outcome(s: KvStream, position: bigint, o: KvCallOptions = {}): Promise<KvOutcome> {
+    const owner = accountBytes(s.owner);
+    const auth = await this.readAuth("Outcome", s.id, argsHash.outcome(owner, position), 0n);
+    const r = await this.node.client.outcome({ owner, stream: s.id, position, auth }, callOf(o));
+    const kind = KINDS[r.kind - 1];
+    if (kind === undefined) throw new StorageError(`kv: the node answered outcome kind ${r.kind}`);
+    const reason = r.reason === 0 ? undefined : REASONS[r.reason - 1];
+    if (r.reason !== 0 && reason === undefined) throw new StorageError(`kv: the node answered an unknown reason ${r.reason}`);
+    if ((kind === "denied" || kind === "invalid") && reason === undefined) throw new StorageError(`kv: the node answered a ${kind} outcome with no reason`);
+    const decided = kind === "conflict" || kind === "denied" || kind === "invalid";
+    return { kind, ...(reason && { reason }), ...(decided && { entryIndex: r.entryIndex }), applied: r.applied };
+  }
+
+  // info is s as the node shows it to the caller, signed as a ZgKvRead at 0.
+  async info(s: KvStream, o: KvCallOptions = {}): Promise<KvStreamInfo> {
+    const owner = accountBytes(s.owner);
+    const auth = await this.readAuth("Stream", s.id, argsHash.stream(owner), 0n);
+    const r = await this.node.client.stream({ owner, stream: s.id, auth }, callOf(o));
+    const rights = r.rights.map((g) => {
+      if (g.account.length !== 16 || g.bits > ALL_RIGHTS) throw new StorageError(`kv: the node answered a malformed right of ${g.account.length} bytes, bits ${g.bits}`);
+      return { account: accountText(g.account), rights: g.bits };
+    });
+    return { exists: r.exists, createdAt: r.createdAt, public: r.public, rights, applied: r.applied, halted: r.halted };
+  }
+
+  // status is owner's (UUID text) replay at the node, signed as a
+  // ZgKvOwner: the owner's keys alone may ask.
+  async status(owner: string, o: KvCallOptions = {}): Promise<KvStatus> {
+    const id = accountBytes(owner);
+    const r = await this.node.client.status({ owner: id, auth: await this.ownerAuth("Status", id, argsHash.status()) }, callOf(o));
+    const halted = r.halted.map((h) => {
+      if (h.stream.length !== 32) throw new StorageError(`kv: the node answered a halted stream id of ${h.stream.length} bytes`);
+      return { stream: h.stream, position: h.position };
+    });
+    return { applied: r.applied, completeThrough: r.completeThrough, waitingOn: r.waitingOn, halted, ownerHalt: r.ownerHalt };
+  }
+
+  // deletable is every record the node lists as deletable for owner (UUID
+  // text), in position order (pages).
+  async deletable(owner: string, o: KvCallOptions = {}): Promise<KvDeletable[]> {
+    const all: KvDeletable[] = [];
+    for await (const page of this.pages(accountBytes(owner), callOf(o))) all.push(...page);
+    return all;
+  }
+
+  // cleanup deletes owner's (UUID text) records the node lists as deletable
+  // (K10) and answers how many went. It deletes nothing else: not a DROP
+  // record, not a record that halted its stream. Page by page, in position
+  // order, each record's file is deleted through storage under KV_LABEL,
+  // naming its id, position + 1, so no other file of that content goes; a
+  // NoSuchFileError, the file already gone, counts as deleted. Then the
+  // node forgets the page's deleted records, signed as a ZgKvOwner. Any
+  // other error stops the run once the records deleted before it are
+  // forgotten: the rest stay listed for the next run. The caller's abort
+  // stops it too, its forget included; a record deleted and still listed
+  // is found gone by the next run and forgotten. Without storage it is a
+  // UsageError, before any call.
+  async cleanup(owner: string, o: KvCallOptions = {}): Promise<number> {
+    const storage = this.writer.storage;
+    if (!storage) throw new UsageError("cleanup deletes through storage, which the client was not given");
+    const id = accountBytes(owner);
+    const call = callOf(o);
+    let deleted = 0;
+    for await (const page of this.pages(id, call)) {
+      const went: bigint[] = [];
+      try {
+        for (const e of page) {
+          call.signal?.throwIfAborted();
           try {
-            await write(p.data);
-          } catch (e) {
-            sinkFailed = { err: e };
-            throw e;
+            await storage.delete(toHex(e.dataHash), { label: KV_LABEL, expectedFileId: e.position + 1n });
+          } catch (err) {
+            if (!(err instanceof NoSuchFileError)) throw err;
           }
+          went.push(e.position);
         }
-        got += BigInt(p.data.length);
+      } finally {
+        if (went.length > 0) await this.forget(id, went, call);
+        deleted += went.length;
       }
-      if (!meta) throw new StorageError("kv Get: the instance answered no part");
-      if (got !== meta.size) throw new StorageError(`kv Get: the value came as ${got} bytes, its size is ${meta.size}`);
-      return meta;
-    } catch (e) {
-      throw sinkFailed ? sinkFailed.err : kvError(e, "kv Get", this.signer);
-    } finally {
-      ending.abort();
+    }
+    return deleted;
+  }
+
+  // forget tells the node owner's records at positions are deleted, signed
+  // as a ZgKvOwner.
+  private async forget(owner: Uint8Array, positions: bigint[], call: { signal?: AbortSignal }): Promise<void> {
+    const auth = await this.ownerAuth("Forget", owner, argsHash.forget(positions));
+    await this.node.client.forget({ owner, positions, auth }, call);
+  }
+
+  // pages are the node's deletable records of owner (16 bytes), asked
+  // KV_DELETABLE_PAGE at a time from the last entry's position + 1, each
+  // page signed as a ZgKvOwner and asked when the last one is done with.
+  private async *pages(owner: Uint8Array, call: { signal?: AbortSignal }): AsyncGenerator<KvDeletable[]> {
+    for (let from = 0n; ; ) {
+      const auth = await this.ownerAuth("Deletable", owner, argsHash.deletable(from, KV_DELETABLE_PAGE));
+      const r = await this.node.client.deletable({ owner, fromPosition: from, limit: KV_DELETABLE_PAGE, auth }, call);
+      const page: KvDeletable[] = [];
+      for (const e of r.entries) {
+        if (e.dataHash.length !== 32 || e.position < from) throw new StorageError(`kv: the node listed a malformed deletable entry at ${e.position}`);
+        page.push({ position: e.position, dataHash: e.dataHash });
+        from = e.position + 1n;
+      }
+      if (r.more && page.length === 0) throw new StorageError("kv: the node answered an empty deletable page with more to come");
+      yield page;
+      if (!r.more) return;
     }
   }
 
-  // scan iterates stream's live keys in order, a page at a time, all at one
-  // commit.
-  scan(stream: Uint8Array, options: KvScanOptions = {}): KvIterator {
-    return new KvIterator(this, stream, options.at ?? 0n, (it) => scanPages(this, stream, options, it), options.signal ? { signal: options.signal } : {});
+  // put writes value at key in s: a blind record (K5), through the node
+  // or, with storage, as the caller's own upload (K7).
+  async put(s: KvStream, key: Bytes, value: Bytes, o: KvCallOptions = {}): Promise<KvResult> {
+    const k = bytesOf(key).slice();
+    const v = bytesOf(value).slice();
+    return this.commitBlind(s, [{ kind: "put", key: k, value: v }], [], o);
   }
 
-  // begin starts a transaction at the instance's applied commit.
-  begin(options: KvCallOptions = {}): Promise<KvTxn> {
-    return this.beginAt(0n, false, options);
+  // run commits fn's transaction on s as one record (K5, K8). fn reads and
+  // writes through tx; the first read fixes the snapshot. On a conflict fn
+  // runs again on a new transaction, from new reads, within maxResends. A
+  // run whose fn throws sends nothing and rethrows; one whose transaction
+  // writes nothing, the first time or on a re-run, sends nothing and
+  // answers undefined.
+  async run(s: KvStream, fn: (tx: KvTxn) => Promise<void>, o: KvCallOptions = {}): Promise<KvResult | undefined> {
+    return commit(this, this.writer, s, async () => {
+      const tx = newTxn(this, s, o.signal);
+      await fn(tx);
+      return tx.record();
+    }, this.policy(o));
   }
 
-  // beginAt starts a transaction at a snapshot of at least minCommit, or at
-  // the layout's last when fresh.
-  async beginAt(minCommit: bigint, fresh: boolean, options: KvCallOptions = {}): Promise<KvTxn> {
-    const r = await this.unary(Instance.method.begin, { minCommit, fresh }, options);
-    return new KvTxn(this, r.snapshot);
+  // drop drops s: its DROP record, blind (K5). A DROP reading none is
+  // committed unless the node's Stream shows its upload released, the
+  // stream still there, created below it; then it is re-sent. A committed
+  // DROP is never sent again.
+  async drop(s: KvStream, o: KvCallOptions = {}): Promise<KvResult> {
+    return commit(this, this.writer, s, () => blind(s, [], [{ op: "drop" }]), { ...this.policy(o), drop: true });
   }
 
-  // runTxn runs fn in a fresh transaction and commits it, running it again
-  // on CONFLICT, SNAPSHOT_TOO_OLD and NEW_SEQUENCER up to maxAttempts
-  // (KV_TUNING.runTxnAttempts unless told). After a conflict naming commit c
-  // the next transaction begins at a snapshot holding c, so the re-run reads
-  // it; after the other two, which name no commit, it begins fresh, at the
-  // layout's last. REFUSED, an unknown outcome, a refusal of the call and
-  // fn's own error are thrown, never re-run. It answers the commit number.
-  async runTxn(fn: (t: KvTxn) => void | Promise<void>, options: KvRunTxnOptions = {}): Promise<bigint> {
-    const max = options.maxAttempts ?? KV_TUNING.runTxnAttempts;
-    if (!(Number.isSafeInteger(max) && max >= 1)) throw new UsageError(`maxAttempts must be a positive whole number, got ${max}`);
-    const call = options.signal ? { signal: options.signal } : {};
-    let minCommit = 0n;
-    let fresh = false;
-    for (let attempt = 1; ; attempt++) {
-      const t = await this.beginAt(minCommit, fresh, call);
-      await fn(t);
-      try {
-        return await t.commit(call);
-      } catch (e) {
-        if (!(e instanceof KvAbortError) || attempt >= max) throw e;
-        switch (e.outcome) {
-          case "CONFLICT":
-            [minCommit, fresh] = [e.commit, false];
-            break;
-          case "SNAPSHOT_TOO_OLD":
-          case "NEW_SEQUENCER":
-            [minCommit, fresh] = [0n, true];
-            break;
-          default:
-            throw e;
-        }
-      }
-    }
+  // create creates s: its CREATE record, naming s's name, blind (K5).
+  async create(s: KvStream, o: KvCallOptions = {}): Promise<KvResult> {
+    return this.commitBlind(s, [], [{ op: "create", name: s.name.slice() }], o);
   }
 
-  // bulkLoad writes the pairs to stream as blind transactions of at most
-  // batch writes each, and answers the last one's commit (0 for none). A
-  // blind write reads nothing, so no other transaction can make it abort; a
-  // REFUSED or unknown outcome, or any other failure, stops the load as a
-  // KvBulkLoadError naming the last commit before it, the batches before it
-  // committed. As the Go SDK's BulkLoad, it pulls a pair only for the batch
-  // it fills, and closes pairs when it stops early.
-  async bulkLoad(stream: Uint8Array, pairs: Iterable<[Bytes, Bytes]> | AsyncIterable<[Bytes, Bytes]>, batch: number, options: KvCallOptions = {}): Promise<bigint> {
-    if (!(Number.isSafeInteger(batch) && batch >= 1)) throw new UsageError("a bulk load needs a batch of at least one write");
-    const s = streamBytes(stream);
-    const it = (Symbol.asyncIterator in pairs ? pairs[Symbol.asyncIterator]() : pairs[Symbol.iterator]()) as AsyncIterator<[Bytes, Bytes]> | Iterator<[Bytes, Bytes]>;
-    let last = 0n;
-    try {
-      for (let ended = false; !ended; ) {
-        let next = await it.next();
-        if (next.done) break;
-        const t = await this.begin(options);
-        for (let n = 1; ; n++) {
-          t.put(s, next.value[0], next.value[1]);
-          if (n === batch) break;
-          next = await it.next();
-          if ((ended = next.done === true)) break;
-        }
-        last = await t.commit(options);
-      }
-      return last;
-    } catch (e) {
-      try {
-        await it.return?.();
-      } catch {
-        // The load's own error is the one reported.
-      }
-      throw new KvBulkLoadError(last, e);
-    }
+  // grant ors rights (KV_RIGHTS bits) into account's (UUID text) grant on s.
+  async grant(s: KvStream, account: string, rights: number, o: KvCallOptions = {}): Promise<KvResult> {
+    return this.commitBlind(s, [], [{ op: "grant", account, rights }], o);
   }
 
-  // The stream calls act as the instance's operator
-  // (transactional-kv-design.md §7, §8) and answer the stream's record.
-
-  // createStream creates the operator's stream name, its account the
-  // owner; its id is streamId(operator, name).
-  async createStream(name: string, options?: KvCallOptions): Promise<StreamInfo> {
-    return this.unary(Instance.method.createStream, { name }, options);
+  // revoke clears rights (KV_RIGHTS bits) from account's grant on s.
+  async revoke(s: KvStream, account: string, rights: number, o: KvCallOptions = {}): Promise<KvResult> {
+    return this.commitBlind(s, [], [{ op: "revoke", account, rights }], o);
   }
 
-  // getStream is a stream's state, owner, members and tail.
-  async getStream(stream: Uint8Array, options?: KvCallOptions): Promise<StreamInfo> {
-    return this.unary(Instance.method.getStream, { stream: streamBytes(stream) }, options);
+  // setPublic makes s readable by anyone, or by its grantees alone.
+  async setPublic(s: KvStream, isPublic: boolean, o: KvCallOptions = {}): Promise<KvResult> {
+    return this.commitBlind(s, [], [{ op: "setPublic", public: isPublic }], o);
   }
 
-  // grantAdmin makes principalId an admin of stream.
-  async grantAdmin(stream: Uint8Array, principalId: string, options?: KvCallOptions): Promise<StreamInfo> {
-    return this.unary(Instance.method.grantAdmin, { stream: streamBytes(stream), principalId }, options);
+  // delete deletes key in s: a blind record (K5), like put.
+  async delete(s: KvStream, key: Bytes, o: KvCallOptions = {}): Promise<KvResult> {
+    const k = bytesOf(key).slice();
+    return this.commitBlind(s, [{ kind: "delete", key: k }], [], o);
   }
 
-  // renounceAdmin drops the operator's own admin role.
-  async renounceAdmin(stream: Uint8Array, options?: KvCallOptions): Promise<StreamInfo> {
-    return this.unary(Instance.method.renounceAdmin, { stream: streamBytes(stream) }, options);
+  // commitBlind commits a blind record of writes and ops on s (K5).
+  private commitBlind(s: KvStream, writes: KvWrite[], ops: KvOp[], o: KvCallOptions): Promise<KvResult> {
+    return commit(this, this.writer, s, () => blind(s, writes, ops), this.policy(o));
   }
 
-  // revokeAdmin removes principalId as an admin of stream: the owner's call.
-  async revokeAdmin(stream: Uint8Array, principalId: string, options?: KvCallOptions): Promise<StreamInfo> {
-    return this.unary(Instance.method.revokeAdmin, { stream: streamBytes(stream), principalId }, options);
+  // policy is a commit's: the client's re-send budget and poll interval,
+  // and o's signal.
+  private policy(o: KvCallOptions): CommitOptions {
+    return { maxResends: this.maxResends, outcomePollMs: this.outcomePollMs, ...callOf(o) };
   }
 
-  // grantWriter makes principalId a writer of stream.
-  async grantWriter(stream: Uint8Array, principalId: string, options?: KvCallOptions): Promise<StreamInfo> {
-    return this.unary(Instance.method.grantWriter, { stream: streamBytes(stream), principalId }, options);
+  // ownerAuth signs a ZgKvOwner of method on owner (16 bytes) over args, now.
+  private async ownerAuth(method: string, owner: Uint8Array, args: Uint8Array): Promise<Auth> {
+    const issuedAt = nowSecs();
+    return { issuedAt, signature: await signOwner(this.signer, this.domain, { method, owner, argsHash: args, issuedAt }) };
   }
 
-  // revokeWriter removes principalId as a writer of stream, at once.
-  async revokeWriter(stream: Uint8Array, principalId: string, options?: KvCallOptions): Promise<StreamInfo> {
-    return this.unary(Instance.method.revokeWriter, { stream: streamBytes(stream), principalId }, options);
+  // readAuth signs a ZgKvRead of method on stream over args at `at`, now.
+  private async readAuth(method: string, stream: Uint8Array, args: Uint8Array, at: bigint): Promise<Auth> {
+    const issuedAt = nowSecs();
+    return { issuedAt, signature: await signRead(this.signer, this.domain, { method, stream, argsHash: args, at, issuedAt }) };
   }
 
-  // setWriterCap caps the record bytes principalId may have admitted to
-  // stream in a UTC day; 0 admits none, unlike clearWriterCap. A record
-  // counts on the UTC day it was submitted, from its upload's admission
-  // until it is released, and one past the cap is refused at its upload.
-  async setWriterCap(stream: Uint8Array, principalId: string, maxRecordBytesPerDay: bigint, options?: KvCallOptions): Promise<StreamInfo> {
-    return this.unary(Instance.method.setWriterCap, { stream: streamBytes(stream), principalId, capped: true, maxRecordBytesPerDay }, options);
+  // close closes the node's connection; calls after it fail.
+  close(): void {
+    this.node.close();
   }
+}
 
-  // clearWriterCap clears principalId's cap in stream.
-  async clearWriterCap(stream: Uint8Array, principalId: string, options?: KvCallOptions): Promise<StreamInfo> {
-    return this.unary(Instance.method.setWriterCap, { stream: streamBytes(stream), principalId }, options);
-  }
+// orDefault is a count option: def when 0 or absent; a negative or
+// fractional one is a UsageError.
+function orDefault(name: string, v: number | undefined, def: number): number {
+  if (v === undefined || v === 0) return def;
+  if (!(Number.isSafeInteger(v) && v > 0)) throw new UsageError(`${name} must be a whole number, 0 or more (0: ${def}), got ${v}`);
+  return v;
+}
 
-  // offerOwnership offers stream to the account toAccount, its owner once
-  // it accepts: the owner's call.
-  async offerOwnership(stream: Uint8Array, toAccount: string, options?: KvCallOptions): Promise<StreamInfo> {
-    return this.unary(Instance.method.offerOwnership, { stream: streamBytes(stream), toAccount }, options);
-  }
+// nowSecs is the unix second a signature is issued at.
+const nowSecs = (): bigint => BigInt(Math.floor(Date.now() / 1000));
 
-  // withdrawOffer withdraws the owner's pending offer.
-  async withdrawOffer(stream: Uint8Array, options?: KvCallOptions): Promise<StreamInfo> {
-    return this.unary(Instance.method.withdrawOffer, { stream: streamBytes(stream) }, options);
-  }
+// callOf is an RPC's call options: o's signal, if any.
+const callOf = (o: KvCallOptions): { signal?: AbortSignal } => (o.signal ? { signal: o.signal } : {});
 
-  // acceptOwnership takes stream on for the operator's account, as offered
-  // to it; the account starts paying for it.
-  async acceptOwnership(stream: Uint8Array, options?: KvCallOptions): Promise<StreamInfo> {
-    return this.unary(Instance.method.acceptOwnership, { stream: streamBytes(stream) }, options);
-  }
+// shortValue is a get whose parts do not add up to the size it named.
+const shortValue = (why: string) => new StorageError(`kv: the node's value parts do not add up to its size: ${why}`);
 
-  // dropStream drops stream for good: the owner's call. Once applied, it
-  // reads absent at every commit.
-  async dropStream(stream: Uint8Array, options?: KvCallOptions): Promise<StreamInfo> {
-    return this.unary(Instance.method.dropStream, { stream: streamBytes(stream) }, options);
+// join is parts, n bytes in all, as one array.
+function join(parts: Uint8Array[], n: number): Uint8Array {
+  const out = new Uint8Array(n);
+  let at = 0;
+  for (const p of parts) {
+    out.set(p, at);
+    at += p.length;
   }
+  return out;
 }

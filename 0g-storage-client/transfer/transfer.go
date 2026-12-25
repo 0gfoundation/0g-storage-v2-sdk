@@ -506,16 +506,20 @@ func (e ErrNotAvailable) Unreachable() bool {
 // longer names are closed. SubmitUpload/CompleteUpload themselves are single
 // RPCs issued directly against ctx, with no extra timeout layered on top.
 func (c *Client) UploadFile(ctx context.Context, user string, r io.ReadSeeker, size int64) (fileID uint64, m Manifest, err error) {
-	fileID, m, _, err = c.upload(ctx, user, r, size, nil, nil)
+	return c.UploadFileAs(ctx, user, r, size, As{})
+}
+
+// UploadFileAs is UploadFile for as: the file is as.Owner's, under as.Label,
+// and a dedup answers a file of that owner's under that label only.
+func (c *Client) UploadFileAs(ctx context.Context, user string, r io.ReadSeeker, size int64, as As) (fileID uint64, m Manifest, err error) {
+	fileID, m, _, err = c.upload(ctx, user, as, r, size, nil)
 	return fileID, m, err
 }
 
-// upload is UploadFile, and with kv set UploadRecord: kv rides on the
-// SubmitUploadRequest, marking the upload as a KV record. With want set, r
-// must hash to it: bytes that hash otherwise are ErrChanged, before
-// SubmitUpload. It answers the positions the upload completed with too, which
-// the tests read; UploadFile drops them.
-func (c *Client) upload(ctx context.Context, user string, r io.ReadSeeker, size int64, kv *layoutv1.KVRecordSpec, want []byte) (fileID uint64, m Manifest, positions []uint64, err error) {
+// upload is UploadFileAs. With want set, r must hash to it: bytes that hash
+// otherwise are ErrChanged, before SubmitUpload. It answers the positions the
+// upload completed with too, which the tests read; UploadFileAs drops them.
+func (c *Client) upload(ctx context.Context, user string, as As, r io.ReadSeeker, size int64, want []byte) (fileID uint64, m Manifest, positions []uint64, err error) {
 	if err := c.checkUploader("upload file"); err != nil {
 		return 0, Manifest{}, nil, err
 	}
@@ -548,7 +552,7 @@ func (c *Client) upload(ctx context.Context, user string, r io.ReadSeeker, size 
 	}
 	chunkHashes := datahash.Pack(sum.Leaves)
 
-	b, err := c.begin(ctx, nil, user, size, sum.DataHash[:], sum.Leaves, false, nil, kv)
+	b, err := c.begin(ctx, nil, user, as, size, sum.DataHash[:], sum.Leaves, false, nil)
 	if err != nil {
 		return 0, Manifest{}, nil, fmt.Errorf("transfer: upload file: %w", err)
 	}
@@ -557,9 +561,6 @@ func (c *Client) upload(ctx context.Context, user string, r io.ReadSeeker, size 
 		return fileID, Manifest{}, nil, fmt.Errorf("transfer: upload file: the layout cut at %d bytes after GetLayout reported %d", b.ChunkSize, chunkSize)
 	}
 	if b.Dedup && !b.Completed {
-		if kv != nil {
-			return 0, Manifest{}, nil, fmt.Errorf("transfer: upload record: the layout deduped a KV record onto file %d; a record is never deduped", fileID)
-		}
 		return fileID, Manifest{ChunkSize: chunkSize, FileSize: size, DataHash: hex.EncodeToString(sum.DataHash[:]),
 			ChunkHashes: chunkHashes, Dedup: true}, nil, nil
 	}

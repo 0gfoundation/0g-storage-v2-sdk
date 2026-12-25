@@ -33,6 +33,7 @@ function fromTrailer(v: RefusalVector): ConnectError {
   return err;
 }
 
+// RM-34: every refusal vector reads back as Go writes it.
 describe("the layout's refusals, as refusals.json carries them", () => {
   it.each(refusals.map((v) => [v.name, v] as const))("%s", (_name, v) => {
     const err = fromTrailer(v);
@@ -50,6 +51,13 @@ describe("the layout's refusals, as refusals.json carries them", () => {
     expect(pub.resetsAt).toEqual(v.resets_at ? new Date(v.resets_at * 1000) : undefined);
     expect(pub.consoleUrl).toBe(v.console_url || undefined);
   });
+});
+
+// LB-05: an upload for another owner without a grant is refused, not retried.
+it("refusals.json carries NO_UPLOAD_GRANT, PermissionDenied, not retried", () => {
+  const v = refusals.find((r) => r.reason === "REFUSAL_REASON_NO_UPLOAD_GRANT");
+  expect(v && [v.code, v.retry]).toEqual([Code.PermissionDenied, false]);
+  expect(LayoutReason.NO_UPLOAD_GRANT).toBe(30);
 });
 
 const nodeErr = (reason: NodeReason, retry = false, code = Code.FailedPrecondition, currentEpoch = 0n) =>
@@ -148,7 +156,8 @@ describe("an account refusal", () => {
     expect(isRelayerTransient(relayer)).toBe(true);
   });
   it("leaves the account fields unset on any other refusal", () => {
-    const e = publicError(layoutRefusalErr(Code.PermissionDenied, LayoutReason.NOT_A_WRITER), "upload") as RefusedError;
+    // RM-48: a reason the layout keeps and never retries.
+    const e = publicError(layoutRefusalErr(Code.ResourceExhausted, LayoutReason.PENDING_CAP), "upload") as RefusedError;
     expect(e.constructor).toBe(RefusedError);
     expect([e.accountReason, e.resetsAt, e.consoleUrl]).toEqual([undefined, undefined, undefined]);
   });
@@ -190,6 +199,7 @@ describe("the relayer's refusals", () => {
     ["a hot node's expired ticket", relayed(401, "PermissionDenied", "TICKET_EXPIRED"), RefusedError, Code.PermissionDenied, "TICKET_EXPIRED"],
     ["a chunk unlike its hash", relayed(409, "InvalidArgument", "CHUNK_MISMATCH"), IntegrityError, Code.InvalidArgument, undefined],
     ["no such file", relayed(404, "NotFound", ""), NoSuchFileError, Code.NotFound, undefined],
+    ["a 404 not the relayer's, a plain-text one", relayed(404, "Unknown", ""), StorageError, Code.Unknown, undefined],
     ["a layout unavailable", relayed(503, "Unavailable", "", true), StorageError, Code.Unavailable, undefined],
     ["a relayer out of reach", RelayerError.unreachable(new Error("connect ECONNREFUSED")), StorageError, Code.Unavailable, undefined],
   ])("%s is the class the direct path throws", (_name, err, cls, code, reason) => {
@@ -228,6 +238,9 @@ describe("the relayer's refusals", () => {
     expect(isRelayerTransient(RelayerError.unreachable(new Error("reset")))).toBe(true);
     expect(isRelayerTransient(relayed(409, "FailedPrecondition", "CAPABILITY_STALE"))).toBe(false);
     expect(isRelayerTransient(relayed(500, "Internal", ""))).toBe(false);
+    // A grant's daily cap, not retried, lifts at its resetsAt, past any wait.
+    const capped = new RelayerError(429, { code: "ResourceExhausted", reason: "UPLOAD_GRANT_CAP", message: "past the cap", retry: false, resetsAt: 1_766_102_400 });
+    expect(isRelayerTransient(capped)).toBe(false);
     expect(isRelayerTransient(new Error("boom"))).toBe(false);
   });
 });

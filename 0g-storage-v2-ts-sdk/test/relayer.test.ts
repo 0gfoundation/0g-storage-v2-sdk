@@ -101,6 +101,16 @@ describe("RelayerClient", () => {
     expect(Number(signedAt)).toBeCloseTo(Date.now() / 1000, -1);
   });
 
+  // LB-32: the label rides in the query, as lower-case hex, and is signed;
+  // the expected file id rides beside it, unsigned.
+  it("deletes with label and expectedFileId", async () => {
+    const { r, seen } = await relayer(() => ({ status: 200, body: deletion }));
+    const label = new TextEncoder().encode("zg-kv");
+    await r.delete(unhex(hash), { label, expectedFileId: 42n });
+    expect(seen[0]).toMatchObject({ method: "DELETE", url: `/v1/files/${hash}?label=7a672d6b76&expectedFileId=42` });
+    expect(signerOf(seen[0]!, (signedAt) => ({ kind: "Delete", label, dataHash: unhex(hash), signedAt })).signer).toBe(addressOf(key));
+  });
+
   it("throws a refusal with its status, answer, Retry-After and Date", async () => {
     const { r } = await relayer(() => ({
       status: 409,
@@ -187,7 +197,7 @@ describe("RelayerClient", () => {
     const ac = new AbortController();
     const reason = new Error("stopped");
     setTimeout(() => ac.abort(reason), 20);
-    await expect(r.delete(unhex(hash), ac.signal)).rejects.toBe(reason);
+    await expect(r.delete(unhex(hash), {}, ac.signal)).rejects.toBe(reason);
   });
 
   it("corrects its clock from a stale statement's Date, and signs again once", async () => {
@@ -266,6 +276,27 @@ describe("RelayerClient's upload calls", () => {
     const { r, seen } = await relayer(() => ({ status: 200, body: { fileId: "5", startPos: "0", chunkSize: 4, chunks: 3, dedup: true, missing: [] } }));
     expect(await r.begin(content, new Uint8Array(96), false, new Map())).toMatchObject({ fileId: 5n, dedup: true, capability: new Uint8Array(), missing: [] });
     expect(Object.keys(JSON.parse(seen[0]!.body.toString()))).toEqual(["fileSize", "dataHash", "chunkHashes"]);
+  });
+
+  // LB-32: the owner and the label are in the begin's body, the label as
+  // lower-case hex, and in the Upload statement of the begin, every part and
+  // the completion.
+  it("uploads with owner and label: named in the begin, signed on every call", async () => {
+    const owner = "0193a8f0-6c1e-7a00-8000-00000000000a";
+    const label = new TextEncoder().encode("zg-kv");
+    const named = { ...content, owner, label };
+    const { r, seen } = await relayer((req) => ({
+      status: 200,
+      body: req.url === "/v1/uploads"
+        ? { fileId: "12", startPos: "0", chunkSize: 4, chunks: 3, dedup: false, completed: false, capability: "Y2Fw", missing: [[0, 3]] }
+        : req.method === "PUT" ? { stored: [[0, 3]], moved: [] } : { fileId: "12", dataHash: hash },
+    }));
+    await r.begin(named, new Uint8Array(96), false, new Map());
+    await r.part(named, 12n, 0, new TextEncoder().encode("cap"), new Uint8Array(10));
+    await r.complete(named, 12n, new Map());
+    expect(JSON.parse(seen[0]!.body.toString())).toMatchObject({ owner, label: "7a672d6b76" });
+    const signed = (signedAt: bigint): Statement => ({ kind: "Upload", owner, label, dataHash: unhex(hash), fileSize: 10n, signedAt });
+    for (const s of seen) expect(signerOf(s, signed).signer, `${s.method} ${s.url}`).toBe(addressOf(key));
   });
 
   it("sends a part's bytes with the permission, signed over the upload's content", async () => {

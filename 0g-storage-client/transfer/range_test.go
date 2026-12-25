@@ -7,10 +7,13 @@ import (
 	"errors"
 	"io"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-common/datahash"
+	layoutv1 "github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-common/proto/gen/layoutv1"
 )
 
 // FileByHash answers a stored file's size, chunk size and every copy the
@@ -27,7 +30,7 @@ func TestFileByHash_AnswersTheFileAndItsCopies(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	f, err := c.FileByHash(context.Background(), hash)
+	f, err := c.FileByHash(context.Background(), hash, nil)
 	if err != nil {
 		t.Fatalf("FileByHash: %v", err)
 	}
@@ -43,7 +46,7 @@ func TestFileByHash_AnswersItsLeavesAsACopy(t *testing.T) {
 	conn, srv := startClusterConn(t, 64, s0, s1)
 	c := newTestClient(t, conn, insecureOpts)
 	data, _, hash := rangeFile(t, c, srv)
-	f, err := c.FileByHash(context.Background(), hash)
+	f, err := c.FileByHash(context.Background(), hash, nil)
 	if err != nil {
 		t.Fatalf("FileByHash: %v", err)
 	}
@@ -90,7 +93,7 @@ func reads(m stored, units []*fakeUnit) []int {
 // readRange writes bytes [offset, offset+length) of the stored file with
 // dataHash to w as a hot node reads them: FileByHash, then ReadRange.
 func readRange(ctx context.Context, c *Client, dataHash []byte, offset, length int64, w io.Writer) error {
-	f, err := c.FileByHash(ctx, dataHash)
+	f, err := c.FileByHash(ctx, dataHash, nil)
 	if err != nil {
 		return err
 	}
@@ -223,7 +226,7 @@ func TestReadRange_RefusesAFileWhoseLeavesDoNotCoverItsChunks(t *testing.T) {
 	conn, srv := startClusterConn(t, 64, s0, s1)
 	c := newTestClient(t, conn, insecureOpts)
 	_, m, hash := rangeFile(t, c, srv)
-	f, err := c.FileByHash(context.Background(), hash)
+	f, err := c.FileByHash(context.Background(), hash, nil)
 	if err != nil {
 		t.Fatalf("FileByHash: %v", err)
 	}
@@ -258,7 +261,7 @@ func TestReadRange_RefusesAChunkOfAnotherLength(t *testing.T) {
 	conn, srv := startClusterConn(t, 64, s0, s1)
 	c := newTestClient(t, conn, insecureOpts)
 	_, _, hash := rangeFile(t, c, srv)
-	f, err := c.FileByHash(context.Background(), hash)
+	f, err := c.FileByHash(context.Background(), hash, nil)
 	if err != nil {
 		t.Fatalf("FileByHash: %v", err)
 	}
@@ -271,5 +274,106 @@ func TestReadRange_RefusesAChunkOfAnotherLength(t *testing.T) {
 	}
 	if out.Len() != 0 {
 		t.Errorf("ReadRange wrote %d bytes of a chunk of the wrong length", out.Len())
+	}
+}
+
+// A lookup by hash names the label of the files it finds (LB-26).
+func TestFileByHashSendsTheLabel(t *testing.T) {
+	_, s0, s1 := newStripes()
+	conn, srv := startClusterConn(t, 64, s0, s1)
+	c := newTestClient(t, conn, insecureOpts)
+	_, _, hash := rangeFile(t, c, srv)
+
+	if _, err := c.FileByHash(context.Background(), hash, []byte("zg-kv")); err != nil {
+		t.Fatalf("FileByHash: %v", err)
+	}
+	if reqs := srv.byHashRequests(); len(reqs) != 1 || string(reqs[0].GetLabel()) != "zg-kv" {
+		t.Errorf("GetFileByHash requests = %v, want one naming label %q", reqs, "zg-kv")
+	}
+}
+
+// listedFile stores a file of four 64-byte chunks in its reservation from
+// position 100 and a 10-byte one moved to 205 on every unit, and answers it
+// as an Available row a listing names, with the Client reading it and the
+// fake layout. GetReadTickets answers both ranges' tickets for any position.
+func listedFile(t *testing.T) (*Client, *fakeLayout, []*fakeUnit, ListedUpload, []byte) {
+	t.Helper()
+	_, s0, s1 := newStripes()
+	conn, srv := startClusterConn(t, 64, s0, s1)
+	c := newTestClient(t, conn, insecureOpts)
+	data := mkData(4*64 + 10)
+	positions := []uint64{100, 101, 102, 103, 205}
+	units := allUnits(s0, s1)
+	for i, pos := range positions {
+		for _, u := range units {
+			u.mu.Lock()
+			u.store[pos] = slices.Clone(data[i*64 : min((i+1)*64, len(data))])
+			u.mu.Unlock()
+		}
+	}
+	sum, err := datahash.Compute(bytes.NewReader(data), int64(len(data)), 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expires := uint64(time.Now().Add(time.Hour).Unix())
+	srv.setOnReadTickets(func(*layoutv1.GetReadTicketsRequest) (*layoutv1.GetReadTicketsResponse, error) {
+		return &layoutv1.GetReadTicketsResponse{Tickets: []*layoutv1.ReadTicket{tk(100, 4, "t100", expires), tk(205, 1, "t205", expires)}}, nil
+	})
+	u := ListedUpload{FileID: 101, StartPos: 100, Available: true, FileSize: int64(len(data)), DataHash: sum.DataHash,
+		ChunkHashes: sum.Leaves, Positions: positions}
+	return c, srv, units, u, data
+}
+
+// A listed Available upload reads through ReadRange from its one copy, each
+// chunk with the ticket GetReadTickets answered for its range: the bytes
+// uploaded, every Read carrying its range's ticket.
+func TestListedFileReadsThroughTickets(t *testing.T) {
+	c, srv, units, u, data := listedFile(t)
+	f, err := c.ListedFile(context.Background(), u)
+	if err != nil {
+		t.Fatalf("ListedFile: %v", err)
+	}
+	if f.FileSize != int64(len(data)) || f.ChunkSize != 64 || !reflect.DeepEqual(f.FileIDs, []uint64{101}) {
+		t.Fatalf("ListedFile = size %d, chunk size %d, copies %v; want %d, 64, [101]", f.FileSize, f.ChunkSize, f.FileIDs, len(data))
+	}
+	var got bytes.Buffer
+	if err := c.ReadRange(context.Background(), f, 0, f.FileSize, &got); err != nil || !bytes.Equal(got.Bytes(), data) {
+		t.Fatalf("ReadRange = %d bytes, %v; want the upload's %d", got.Len(), err, len(data))
+	}
+	calls := srv.readTicketCalls()
+	if len(calls) == 0 || calls[0].FileId != 101 || !bytes.Equal(calls[0].DataHash, u.DataHash[:]) {
+		t.Fatalf("GetReadTickets calls = %v, want file 101 and its data hash", calls)
+	}
+	for _, pos := range u.Positions {
+		want := "t100"
+		if pos == 205 {
+			want = "t205"
+		}
+		if sent := sentAt(units, pos); string(sent) != want {
+			t.Errorf("position %d was read with %q, want %q", pos, sent, want)
+		}
+	}
+}
+
+// A row ListedFile cannot read as stored is refused before any read: a
+// pending one, leaves that do not produce its data hash, a position list not
+// one per chunk.
+func TestListedFileRefusesARowItCannotRead(t *testing.T) {
+	c, srv, _, u, _ := listedFile(t)
+	for name, mut := range map[string]func(u *ListedUpload){
+		"pending":   func(u *ListedUpload) { u.Available = false },
+		"leaves":    func(u *ListedUpload) { u.ChunkHashes = u.ChunkHashes[1:] },
+		"data hash": func(u *ListedUpload) { u.DataHash[0] ^= 1 },
+		"positions": func(u *ListedUpload) { u.Positions = u.Positions[:4] },
+	} {
+		row := u
+		row.ChunkHashes, row.Positions = slices.Clone(u.ChunkHashes), slices.Clone(u.Positions)
+		mut(&row)
+		if f, err := c.ListedFile(context.Background(), row); err == nil {
+			t.Errorf("%s: ListedFile = %+v, want an error", name, f)
+		}
+	}
+	if n := len(srv.readTicketCalls()); n != 0 {
+		t.Errorf("%d GetReadTickets calls, want none", n)
 	}
 }

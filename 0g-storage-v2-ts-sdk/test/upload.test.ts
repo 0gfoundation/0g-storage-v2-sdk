@@ -53,6 +53,18 @@ describe("uploadFile", () => {
     expect(c.node(1).writes[0]!.capability).toEqual(new TextEncoder().encode("cap-1"));
   });
 
+  // LB-32: the submit names the owner and the label, a text label as its
+  // UTF-8 bytes; a label over MAX_LABEL_SIZE is refused before any call.
+  it("submits the owner and the label it uploads for", async () => {
+    const c = twoStripes();
+    const owner = "0193a8f0-6c1e-7a00-8000-00000000000a";
+    await uploadFile(c.env(), USER, await openSource(bytes(10)), { owner, label: "zg-kv" });
+    expect(c.submits.map((r) => [r.owner, Buffer.from(r.label).toString()])).toEqual([[owner, "zg-kv"]]);
+    c.calls = [];
+    await expect(uploadFile(c.env(), USER, await openSource(bytes(10)), { label: new Uint8Array(33) })).rejects.toThrow(UsageError);
+    expect(c.calls).toEqual([]);
+  });
+
   it("refuses a source that no longer hashes to the data hash asked for, before submitting it", async () => {
     const c = twoStripes();
     const data = bytes(10);

@@ -1,13 +1,16 @@
 package relaywire
 
 import (
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/ethereum/go-ethereum/common"
 
 	"github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-common/object"
+	layoutv1 "github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-common/proto/gen/layoutv1"
 	"github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-common/relayauth"
 )
 
@@ -60,14 +63,19 @@ func (d Domain) String() string {
 }
 
 // BeginRequest is POST /v1/uploads's body (§5.1): the file's size, data hash
-// and leaves, packed; and for a resume, resume and the moved map. FileSize
-// is a pointer so that a body without it is told from an empty file's.
+// and leaves, packed; for a resume, resume and the moved map; and the
+// account the file is for and its label, each left out when empty (the
+// signer's own account, no label), both covered by the Upload statement.
+// FileSize is a pointer so that a body without it is told from an empty
+// file's.
 type BeginRequest struct {
 	FileSize    *int64 `json:"fileSize"`
 	DataHash    Hash   `json:"dataHash"`
 	ChunkHashes []byte `json:"chunkHashes"`
 	Resume      bool   `json:"resume,omitempty"`
 	Moved       Moved  `json:"moved,omitempty"`
+	Owner       string `json:"owner,omitempty"`
+	Label       Label  `json:"label,omitempty"`
 }
 
 // Begun is POST /v1/uploads's answer: the upload's file, its reservation's
@@ -154,6 +162,137 @@ type Visibility struct {
 type GrantsEnded struct {
 	FileID       Decimal `json:"fileId"`
 	GrantsCutoff int64   `json:"grantsCutoff"`
+}
+
+// GrantRequest is PUT /v1/grants/{grantee}?label='s body: the bytes the
+// grantee's uploads may take a UTC day, 0 for uncapped; a body without it
+// is uncapped.
+type GrantRequest struct {
+	DailyByteCap Decimal `json:"dailyByteCap"`
+}
+
+// UploadGrant is an upload grant the signing key's account made, as PUT
+// /v1/grants/{grantee} answers it and GET /v1/grants lists it: its grantee,
+// an account id; its label, "" for unlabelled uploads; its daily cap, 0 for
+// uncapped; when it was first made, unix seconds; and the bytes admitted
+// under it on today's UTC day, which only a listing reports.
+type UploadGrant struct {
+	Grantee      string  `json:"grantee"`
+	Label        Label   `json:"label"`
+	DailyByteCap Decimal `json:"dailyByteCap"`
+	CreatedAt    int64   `json:"createdAt"`
+	UsedToday    Decimal `json:"usedToday"`
+}
+
+// UploadGrants is GET /v1/grants's answer: a page of the signing key's
+// account's grants in (grantee, label) order, and More while a later page
+// holds others, read from the last grant's grantee and label.
+type UploadGrants struct {
+	Grants []UploadGrant `json:"grants"`
+	More   bool          `json:"more,omitzero"`
+}
+
+// GrantRevoked is DELETE /v1/grants/{grantee}?label='s answer: whether
+// there was a grant to revoke.
+type GrantRevoked struct {
+	Revoked bool `json:"revoked"`
+}
+
+// UploadListing is GET /v1/uploads?label=&from=&limit='s answer
+// (kv-replay-design.md §4 S4): a page of the signing key's account's
+// uploads under the label, in first-position order, unfinished ones
+// included. Every upload of the account below CompleteThrough has
+// committed: a reader advances only to it. State is the account's, read
+// after the rows (OwnerStateName): a closing or erasing account lists none.
+// ErasedThrough is the sequencer's next position when the account's latest
+// erasure finished, 0 for none; RegistryID names the database the page came
+// from, 32 lowercase hex digits (ParseRegistryID).
+type UploadListing struct {
+	Uploads         []ListedUpload `json:"uploads"`
+	CompleteThrough Decimal        `json:"completeThrough"`
+	State           string         `json:"state"`
+	ErasedThrough   Decimal        `json:"erasedThrough"`
+	RegistryID      string         `json:"registryId"`
+}
+
+// ListedUpload is an upload a listing names: its file id and first reserved
+// position; its status, pending or available (UploadStatusName); the
+// account and key, a 0x-address, that uploaded it; its size, data hash and
+// leaves, packed in chunk order; when the layout admitted it, unix seconds;
+// and, available, each chunk's position, [] while pending.
+type ListedUpload struct {
+	FileID          Decimal   `json:"fileId"`
+	StartPos        Decimal   `json:"startPos"`
+	Status          string    `json:"status"`
+	UploaderAccount string    `json:"uploaderAccount"`
+	UploaderKey     string    `json:"uploaderKey"`
+	FileSize        int64     `json:"fileSize"`
+	DataHash        Hash      `json:"dataHash"`
+	ChunkHashes     []byte    `json:"chunkHashes"`
+	SubmittedAt     int64     `json:"submittedAt"`
+	Positions       []Decimal `json:"positions"`
+}
+
+// The owner states a listing names, and its uploads' statuses.
+const (
+	OwnerActive     = "active"
+	OwnerClosing    = "closing"
+	OwnerErasing    = "erasing"
+	UploadPending   = "pending"
+	UploadAvailable = "available"
+)
+
+var (
+	ownerStates = map[layoutv1.OwnerState]string{layoutv1.OwnerState_OWNER_STATE_ACTIVE: OwnerActive,
+		layoutv1.OwnerState_OWNER_STATE_CLOSING: OwnerClosing, layoutv1.OwnerState_OWNER_STATE_ERASING: OwnerErasing}
+	uploadStatuses = map[layoutv1.FileStatus]string{layoutv1.FileStatus_FILE_STATUS_PENDING: UploadPending,
+		layoutv1.FileStatus_FILE_STATUS_AVAILABLE: UploadAvailable}
+)
+
+// OwnerStateName is s as a listing spells it; false for a state a listing
+// never names.
+func OwnerStateName(s layoutv1.OwnerState) (string, bool) {
+	name, ok := ownerStates[s]
+	return name, ok
+}
+
+// ParseOwnerState reads a listing's state.
+func ParseOwnerState(name string) (layoutv1.OwnerState, error) {
+	return parseName(ownerStates, "an owner state", name)
+}
+
+// UploadStatusName is s as a listing spells it; false for a status a
+// listing never names.
+func UploadStatusName(s layoutv1.FileStatus) (string, bool) {
+	name, ok := uploadStatuses[s]
+	return name, ok
+}
+
+// ParseUploadStatus reads a listed upload's status.
+func ParseUploadStatus(name string) (layoutv1.FileStatus, error) {
+	return parseName(uploadStatuses, "an upload status", name)
+}
+
+// parseName is the key names maps to name.
+func parseName[K comparable](names map[K]string, what, name string) (K, error) {
+	for k, n := range names {
+		if n == name {
+			return k, nil
+		}
+	}
+	var zero K
+	return zero, fmt.Errorf("%q is not %s", name, what)
+}
+
+// ParseRegistryID reads a listing's registry id: 32 lowercase hex digits.
+func ParseRegistryID(s string) ([16]byte, error) {
+	var id [16]byte
+	b, err := hex.DecodeString(s)
+	if err != nil || len(b) != len(id) || strings.ToLower(s) != s {
+		return id, fmt.Errorf("%q is not a registry id: want 32 lowercase hex digits", s)
+	}
+	copy(id[:], b)
+	return id, nil
 }
 
 // HotRequest is POST /v1/hot/{dataHash}'s body (private-reads-design.md
@@ -249,7 +388,8 @@ type Prices struct {
 // ResetsAt, when it lifts by itself in Unix seconds (0 on a retried one,
 // which clears unaided, and on one only someone acting lifts), and
 // ConsoleURL, where the owner acts (storage-accounts-design.md §6, §10);
-// any other leaves them out. A visibility change refused
+// an UPLOAD_GRANT_CAP carries ResetsAt alone, the next 00:00 UTC; any other
+// leaves them out. A visibility change refused
 // AUTHORIZATION_MISMATCH carries ChangedAt, unix seconds, after which a
 // re-signed change orders (private-reads-design.md §5.3); 0, and no key in
 // the body, on any other.

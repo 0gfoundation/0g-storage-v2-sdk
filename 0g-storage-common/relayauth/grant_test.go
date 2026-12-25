@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"math/big"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -119,8 +120,8 @@ func TestNoGrantVerifiesAsAnotherStatement(t *testing.T) {
 }
 
 func TestReadKindsNameTheirTypes(t *testing.T) {
-	if Read != 10 || ReadObject != 11 {
-		t.Errorf("Read = %d, ReadObject = %d, want 10 and 11", Read, ReadObject)
+	if Read != 9 || ReadObject != 10 {
+		t.Errorf("Read = %d, ReadObject = %d, want 9 and 10", Read, ReadObject)
 	}
 	if Read.String() != "Read" || ReadObject.String() != "ReadObject" {
 		t.Errorf("names %q %q", Read.String(), ReadObject.String())
@@ -166,10 +167,10 @@ func TestAGrantRoundTrips(t *testing.T) {
 		}
 		if want := (Statement{Kind: Read, DataHash: g.Hash, SignedAt: g.SignedAt, ExpiresAt: g.ExpiresAt}); object {
 			want.Kind = ReadObject
-			if g.Statement() != want {
+			if !reflect.DeepEqual(g.Statement(), want) {
 				t.Errorf("statement %+v, want %+v", g.Statement(), want)
 			}
-		} else if g.Statement() != want {
+		} else if !reflect.DeepEqual(g.Statement(), want) {
 			t.Errorf("statement %+v, want %+v", g.Statement(), want)
 		}
 	}

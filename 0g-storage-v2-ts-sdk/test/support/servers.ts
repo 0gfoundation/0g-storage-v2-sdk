@@ -16,12 +16,14 @@ export interface Served {
   close(): Promise<void>;
 }
 
+type AdapterOptions = Parameters<typeof connectNodeAdapter>[0];
+
 // serve runs a gRPC server on host (127.0.0.1 unless told) for one
 // service: TLS presenting identity when given (asking for, not requiring, a
 // client certificate, as the Go and Rust servers do), plaintext h2c
-// otherwise.
-export async function serve(routes: Parameters<typeof connectNodeAdapter>[0]["routes"], identity?: Identity, host = "127.0.0.1"): Promise<Served> {
-  const handler = connectNodeAdapter({ routes });
+// otherwise. contextValues hands handlers what they need of each request.
+export async function serve(routes: AdapterOptions["routes"], identity?: Identity, host = "127.0.0.1", contextValues?: AdapterOptions["contextValues"]): Promise<Served> {
+  const handler = connectNodeAdapter({ routes, ...(contextValues && { contextValues }) });
   const clientCerts: Uint8Array[] = [];
   let connections = 0;
   const server = identity

@@ -4,134 +4,113 @@ package kvinstance.v1;
 
 option go_package = "github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-common/proto/gen/kvinstancev1;kvinstancev1";
 
-import "kv/v1/kv.proto";
-import "layout/v1/layout.proto";
-
-// Instance is a KV instance's API (transactional-kv-design.md §3.1), what an
-// app's SDK calls. It is stateless: Begin returns a snapshot, reads take the
-// commit they read at, the SDK keeps a transaction's read set and buffered
-// writes, and Commit carries them all in one client-streamed call. No
-// transaction lives on the instance, so none can leak.
+// The KV node's API. A node replays each followed owner's "zg-kv" uploads and
+// serves what it applied. Accounts are 16 bytes (UUID), streams 32 bytes.
 //
-// An open instance (tls = "none", the default) listens on loopback alone and
-// acts as its operator for whoever reaches it, as a local daemon does. A
-// guarded one (tls = "files" or "proxy") admits only calls signed by a live
-// storage key of its own account, each call bounded by the key's level
-// (kv-remote-access-design.md): the signature and the statement it signs
-// travel in the x-0g-signature, x-0g-signed-at, x-0g-body-sha256 and
-// x-0g-instance metadata entries. Every caller still acts as the operator at
-// the layout.
-service Instance {
-  // Status is the instance's applied commit number and whether its replay
-  // halted (a log entry of a format version it does not know, or a store
-  // from another log). A halted instance still serves reads.
-  rpc Status(StatusRequest) returns (StatusResponse);
-
-  // Begin returns the snapshot a transaction reads at: the applied number,
-  // after syncing to min_commit when it is ahead, or to the layout's last
-  // commit when fresh. A min_commit past the layout's last is OUT_OF_RANGE.
-  rpc Begin(BeginRequest) returns (BeginResponse);
-
-  // Get streams a key's value as of commit at (0: the applied number). The
-  // first part carries the metadata, later parts the value in pieces of at
-  // most 1 MiB. fresh, or an at past the applied number, syncs first; an at
-  // past the layout's last commit is OUT_OF_RANGE.
+// Get, Scan, Outcome and Stream carry a ZgKvRead signature in auth; Status,
+// Deletable and Forget a ZgKvOwner signature. Write carries the client's own
+// relayer Upload statement, which the node forwards and never signs.
+service KvNode {
+  rpc Write(stream WritePart) returns (WriteReply);
   rpc Get(GetRequest) returns (stream GetPart);
-
-  // Scan returns live keys in order at one snapshot, a page at a time. A
-  // value up to the instance's [kv] scan_value_limit comes inline; a larger
-  // one comes as its size, for a Get at the same at.
-  rpc Scan(ScanRequest) returns (ScanResponse);
-
-  // Commit runs a transaction: a header (the snapshot and the reads), then
-  // each write, a put followed by data parts summing to its size. The
-  // instance checks the reads against what it has applied (the pre-check)
-  // and uploads the record. The reply is a stream: an uploaded event once the
-  // record is uploaded — none for a transaction that wrote nothing, one the
-  // pre-check aborted, or a resolve — which the caller answers with an ack
-  // naming the record before the instance makes any Commit attempt; then the
-  // reply, which ends the call. The caller sends end after the writes and
-  // keeps its side open. A stream that ends or breaks before the ack commits
-  // nothing: the instance releases the record. Once acknowledged, the Commit
-  // runs to its decision whatever the caller does, retrying an unknown
-  // outcome with the same record. A transaction that wrote nothing commits at
-  // its snapshot without an upload. A halted instance refuses with
-  // FAILED_PRECONDITION.
-  //
-  // A header naming a record and its declaration resolves an earlier attempt
-  // whose outcome was unknown: its writes carry their sizes and no data, in
-  // their original order, and the instance commits that record again rather
-  // than uploading another, so the answer is the original one. A resolve
-  // whose reads and writes declare anything else is INVALID_ARGUMENT.
-  rpc Commit(stream CommitPart) returns (stream CommitEvent);
-
-  // The stream calls forward to the layout's KVService with the instance's
-  // operator as the caller (transactional-kv-design.md §7, §8).
-  rpc CreateStream(CreateStreamRequest) returns (kv.v1.StreamInfo);
-  rpc GetStream(StreamRequest) returns (kv.v1.StreamInfo);
-  rpc GrantAdmin(MemberRequest) returns (kv.v1.StreamInfo);
-  // RenounceAdmin drops the operator's own admin role.
-  rpc RenounceAdmin(StreamRequest) returns (kv.v1.StreamInfo);
-  rpc GrantWriter(MemberRequest) returns (kv.v1.StreamInfo);
-  rpc RevokeWriter(MemberRequest) returns (kv.v1.StreamInfo);
-  // SetWriterCap sets (capped true, 0 included) or clears (capped false) the
-  // writer principal_id's record bytes a day, on the operator's authority.
-  rpc SetWriterCap(WriterCapRequest) returns (kv.v1.StreamInfo);
-  // RevokeAdmin removes principal_id's admin role; only the owner may.
-  rpc RevokeAdmin(MemberRequest) returns (kv.v1.StreamInfo);
-  // OfferOwnership offers the stream to the account to_account; only the
-  // owner may.
-  rpc OfferOwnership(OfferRequest) returns (kv.v1.StreamInfo);
-  // WithdrawOffer withdraws the owner's pending offer.
-  rpc WithdrawOffer(StreamRequest) returns (kv.v1.StreamInfo);
-  // AcceptOwnership makes the operator's account the owner of a stream
-  // offered to it.
-  rpc AcceptOwnership(StreamRequest) returns (kv.v1.StreamInfo);
-  // DropStream drops the stream at once; only the owner may.
-  rpc DropStream(StreamRequest) returns (kv.v1.StreamInfo);
+  rpc Scan(ScanRequest) returns (ScanReply);
+  rpc Outcome(OutcomeRequest) returns (OutcomeReply);
+  rpc Stream(StreamRequest) returns (StreamReply);
+  rpc Status(StatusRequest) returns (StatusReply);
+  rpc Deletable(DeletableRequest) returns (DeletableReply);
+  rpc Forget(ForgetRequest) returns (ForgetReply);
+  // Unauthenticated, and takes no admission slot.
+  rpc Params(ParamsRequest) returns (ParamsReply);
 }
 
-message StatusRequest {}
-
-message StatusResponse {
-  uint64 applied = 1;
-  bool halted = 2;
-  string halt_reason = 3;
-  // operator is the address the instance commits as.
-  string operator = 4;
+// Served only on the node's admin address (loopback).
+service KvAdmin {
+  rpc Follow(FollowRequest) returns (FollowReply);
+  rpc Unfollow(UnfollowRequest) returns (UnfollowReply);
 }
 
-message BeginRequest {
-  uint64 min_commit = 1;
-  bool fresh = 2;
+// signature is 65 bytes r‖s‖v: ZgKvRead or ZgKvOwner, by method.
+message Auth {
+  uint64 issued_at = 1;
+  bytes signature = 2;
 }
 
-message BeginResponse {
-  uint64 snapshot = 1;
+enum OutcomeKind {
+  OUTCOME_KIND_UNSPECIFIED = 0;
+  OUTCOME_KIND_UNFOLLOWED = 1;
+  OUTCOME_KIND_PENDING = 2;
+  OUTCOME_KIND_NONE = 3;
+  OUTCOME_KIND_COMMITTED = 4;
+  OUTCOME_KIND_CONFLICT = 5;
+  OUTCOME_KIND_DENIED = 6;
+  OUTCOME_KIND_INVALID = 7;
 }
 
+// The replay rule's codes.
+enum Reason {
+  REASON_UNSPECIFIED = 0;
+  REASON_FORMAT = 1;
+  REASON_STREAM_ID = 2;
+  REASON_STREAM_EXISTS = 3;
+  REASON_OWNER_TARGET = 4;
+  REASON_NOT_OWNER = 5;
+  REASON_NO_WRITE = 6;
+  REASON_NO_READ = 7;
+  REASON_NO_ADMIN = 8;
+}
+
+// The client's relayer Upload statement; its label is always "zg-kv".
+message WriteHeader {
+  bytes owner = 1;
+  bytes data_hash = 2;
+  uint64 size = 3;
+  uint64 signed_at = 4;
+  bytes signature = 5;
+}
+
+// The header first; data parts at most MaxPartSize each.
+message WritePart {
+  oneof part {
+    WriteHeader header = 1;
+    bytes data = 2;
+  }
+}
+
+enum WriteVerdict {
+  WRITE_VERDICT_UNSPECIFIED = 0;
+  WRITE_VERDICT_UPLOADED = 1;
+  WRITE_VERDICT_CONFLICT = 2;
+  WRITE_VERDICT_INVALID = 3;
+  // Denied or a missing stream: one answer.
+  WRITE_VERDICT_REFUSED = 4;
+}
+
+message WriteReply {
+  WriteVerdict verdict = 1;
+  // UPLOADED: the record's version (file id − 1).
+  uint64 position = 2;
+  // INVALID (and CONFLICT's index): set only as visibility allows.
+  Reason reason = 3;
+  uint32 entry_index = 4;
+}
+
+// at 0 reads at the stream's applied position.
 message GetRequest {
   bytes stream = 1;
   bytes key = 2;
   uint64 at = 3;
-  bool fresh = 4;
+  Auth auth = 4;
 }
 
-// GetPart is one message of a Get's reply. The first carries found, version
-// (the commit that last wrote the key), at (the commit the read reflects)
-// and size; later ones carry data only.
+// The first part carries the metadata; later parts data only.
 message GetPart {
   bool found = 1;
   uint64 version = 2;
-  uint64 at = 3;
+  uint64 applied = 3;
   uint64 size = 4;
   bytes data = 5;
 }
 
-// ScanRequest reads [from, to) (an empty to: to the end), or the keys with
-// prefix instead, at most limit of them, last first when reverse. at is the
-// snapshot (0: the applied number), and cursor the previous page's, which
-// carries on at the same at.
 message ScanRequest {
   bytes stream = 1;
   bytes from = 2;
@@ -141,149 +120,120 @@ message ScanRequest {
   bool reverse = 6;
   uint64 at = 7;
   bytes cursor = 8;
+  Auth auth = 9;
 }
 
-// ScanEntry is one live key. value is set when inline; otherwise size is
-// the value's length, for a Get.
 message ScanEntry {
   bytes key = 1;
   uint64 version = 2;
   uint64 size = 3;
   bytes value = 4;
-  bool inline = 5;
+  bool value_omitted = 5;
 }
 
-// ScanResponse is one page: at is its snapshot, cursor empty at the end.
-message ScanResponse {
+message ScanReply {
   repeated ScanEntry entries = 1;
-  uint64 at = 2;
+  uint64 applied = 2;
+  // Empty: done.
   bytes cursor = 3;
 }
 
-// ReadSet is what a transaction read in one stream: its raw keys (the
-// instance hashes them), or the whole stream for a scan.
-message ReadSet {
-  bytes stream = 1;
-  repeated bytes keys = 2;
-  bool whole_stream = 3;
+message OutcomeRequest {
+  bytes owner = 1;
+  bytes stream = 2;
+  uint64 position = 3;
+  Auth auth = 4;
 }
 
-// CommitHeader opens a Commit: the snapshot read at and the reads. record,
-// when set, is an earlier attempt's record to resolve, and declaration the
-// hash its uploaded event carried. salt is 16 random bytes a client draws for
-// each Commit attempt. A guarded instance refuses a header whose salt is not
-// exactly 16 bytes INVALID_ARGUMENT, before the Commit takes a slot; an open
-// instance ignores it. A signed call binds the header's SHA-256, and the salt
-// keeps a logged statement from being matched by a header rebuilt from guesses
-// (kv-remote-access-design.md §4.2).
-message CommitHeader {
-  uint64 snapshot = 1;
-  repeated ReadSet reads = 2;
-  uint64 record = 3;
-  bytes declaration = 4;
-  bytes salt = 5;
+message OutcomeReply {
+  OutcomeKind kind = 1;
+  Reason reason = 2;
+  uint32 entry_index = 3;
+  uint64 applied = 4;
 }
 
-// CommitWrite is one write: a delete, or a put of size bytes that the
-// following data parts carry.
-message CommitWrite {
-  bytes stream = 1;
-  bytes key = 2;
-  bool delete = 3;
-  uint64 size = 4;
+message Right {
+  bytes account = 1;
+  uint32 bits = 2;
 }
 
-// CommitPart is one message of a Commit: the header first, then each write
-// followed by its data, in pieces of at most 1 MiB, then end; after the
-// uploaded event, the ack.
-message CommitPart {
-  oneof part {
-    CommitHeader header = 1;
-    CommitWrite write = 2;
-    bytes data = 3;
-    // end: the writes are complete.
-    CommitEnd end = 4;
-    // ack: the caller holds the record uploaded named.
-    CommitAck ack = 5;
-  }
-}
-
-// CommitEnd ends a Commit's writes.
-message CommitEnd {}
-
-// CommitAck acknowledges the uploaded event's record.
-message CommitAck {
-  uint64 record = 1;
-}
-
-// CommitEvent is one message of a Commit's reply: the uploaded event, then
-// the reply.
-message CommitEvent {
-  oneof event {
-    CommitUploaded uploaded = 1;
-    CommitReply reply = 2;
-  }
-}
-
-// CommitUploaded names the transaction's record: a caller whose call breaks
-// after it resolves with this record and declaration, the hash of the Commit
-// the instance declares, opaque to the caller.
-message CommitUploaded {
-  uint64 record = 1;
-  bytes declaration = 2;
-}
-
-// CommitReply is the decision. commit is the commit number when committed
-// (the snapshot for a transaction that wrote nothing). On an abort,
-// conflict_commit, conflict_stream and conflict_key (a 16-byte key hash,
-// empty for a scanned or dropped stream) name the conflict, and detail the
-// reason. unknown: no answer came within the retry window; record is the
-// record to resolve with, and a commit shows up through replay either way.
-message CommitReply {
-  kv.v1.Outcome outcome = 1;
-  uint64 commit = 2;
-  uint64 conflict_commit = 3;
-  bytes conflict_stream = 4;
-  bytes conflict_key = 5;
-  string detail = 6;
-  bool unknown = 7;
-  uint64 record = 8;
-  // refusal is a REFUSED reply's whole Refusal, the layout's
-  // (transactional-kv-design.md §13), retry false: its own REFUSED, or a
-  // definite refusal of the first Commit attempt that the instance settled by
-  // releasing the record; for an account refusal its account_reason,
-  // resets_at and console_url (storage-accounts-design.md §10.3, D9).
-  layout.v1.Refusal refusal = 9;
-}
-
-// CreateStreamRequest names a new stream of the operator's.
-message CreateStreamRequest {
-  string name = 1;
-}
-
-// StreamRequest names a stream by its 16-byte id.
 message StreamRequest {
-  bytes stream = 1;
+  bytes owner = 1;
+  bytes stream = 2;
+  Auth auth = 3;
 }
 
-// MemberRequest changes the role of the principal principal_id in a stream,
-// on the operator's authority.
-message MemberRequest {
-  bytes stream = 1;
-  string principal_id = 2;
+message StreamReply {
+  bool exists = 1;
+  uint64 created_at = 2;
+  bool public = 3;
+  repeated Right rights = 4;
+  uint64 applied = 5;
+  bool halted = 6;
 }
 
-// WriterCapRequest sets or clears the cap of the writer principal_id in a
-// stream: max_record_bytes_per_day when capped, no cap otherwise.
-message WriterCapRequest {
-  bytes stream = 1;
-  string principal_id = 2;
-  bool capped = 3;
-  uint64 max_record_bytes_per_day = 4;
+message StatusRequest {
+  bytes owner = 1;
+  Auth auth = 2;
 }
 
-// OfferRequest offers a stream to the account to_account.
-message OfferRequest {
+message HaltedStream {
   bytes stream = 1;
-  string to_account = 2;
+  uint64 position = 2;
 }
+
+message StatusReply {
+  uint64 applied = 1;
+  uint64 complete_through = 2;
+  // The first position of the unfinished row the walker waits on; unset: none.
+  optional uint64 waiting_on = 3;
+  repeated HaltedStream halted = 4;
+  // "": not halted.
+  string owner_halt = 5;
+}
+
+message DeletableRequest {
+  bytes owner = 1;
+  uint64 from_position = 2;
+  uint32 limit = 3;
+  Auth auth = 4;
+}
+
+message DeletableEntry {
+  uint64 position = 1;
+  bytes data_hash = 2;
+}
+
+message DeletableReply {
+  repeated DeletableEntry entries = 1;
+  bool more = 2;
+}
+
+message ForgetRequest {
+  bytes owner = 1;
+  repeated uint64 positions = 2;
+  Auth auth = 3;
+}
+
+message ForgetReply {}
+
+message ParamsRequest {}
+
+message ParamsReply {
+  // The layout's chunk size; 0: the node has not read the layout yet.
+  uint64 chunk_size = 1;
+}
+
+message FollowRequest {
+  bytes owner = 1;
+  // Stream names; empty: all.
+  repeated string streams = 2;
+}
+
+message FollowReply {}
+
+message UnfollowRequest {
+  bytes owner = 1;
+}
+
+message UnfollowReply {}

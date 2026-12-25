@@ -1,96 +1,104 @@
-package kvexample
+package kvexample_test
 
 import (
+	"bytes"
 	"context"
-	"os"
-	"os/exec"
-	"path/filepath"
-	"strings"
-	"syscall"
+	"slices"
 	"testing"
 
+	"github.com/ethereum/go-ethereum/common"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 
+	"github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-common/datahash"
+	"github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-common/kvauth"
+	"github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-common/kvkeys"
+	"github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-common/kvrecord"
 	kvinstancev1 "github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-common/proto/gen/kvinstancev1"
+	"github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-kv/internal/kvexample"
 )
 
-// Q-20: Start runs the binary ZG_KV_INSTANCE_BIN names, reads the address
-// it prints and dials it: the instance answers Status, naming its
-// operator; the process is stopped with SIGTERM, never SIGKILL, so it can
-// remove its temporary directory, and reaped when its test ends.
-func TestStartServesTheExampleUntilItsTestEnds(t *testing.T) {
-	var i *Instance
-	t.Run("started", func(t *testing.T) {
-		i = Start(t)
-		st, err := kvinstancev1.NewInstanceClient(i.Conn()).Status(context.Background(), &kvinstancev1.StatusRequest{})
-		if err != nil {
-			t.Fatalf("Status: %v", err)
-		}
-		if st.GetHalted() || st.GetOperator() == "" {
-			t.Fatalf("Status = %v, want a running instance naming its operator", st)
-		}
-	})
-	if i == nil || i.cmd.ProcessState == nil {
-		t.Fatal("the example outlived its test")
+// The example's lines as the SDK suite drives them: its domain, an
+// account's key registered and followed, an upload listed as a file, and a
+// delete that names the wrong file id deleting nothing; and an uploader
+// whose first upload is released.
+func TestExampleLines(t *testing.T) {
+	i := kvexample.Start(t)
+	want := kvauth.Domain{ChainID: 16602, VerifyingContract: common.BytesToAddress(bytes.Repeat([]byte{0xcc}, 20))}
+	if got := i.Domain(); got != want {
+		t.Fatalf("Domain() = %+v, want %+v", got, want)
 	}
-	ws := i.cmd.ProcessState.Sys().(syscall.WaitStatus)
-	if !ws.Exited() && !(ws.Signaled() && ws.Signal() == syscall.SIGTERM) {
-		t.Fatalf("the example ended %v; want an exit, or SIGTERM's default action", i.cmd.ProcessState)
+	owner := kvexample.Account(10)
+	if got := owner.String(); got != "01938a8e-0000-7000-8000-00000000000a" {
+		t.Fatalf("Account(10) = %s", got)
 	}
-}
+	i.Register(10)
+	i.Follow(owner)
+	i.Register(11)
+	i.GrantUpload(owner, kvexample.Account(11))
+	i.SettleAge(0)
+	if got := i.Files(owner); len(got) != 0 {
+		t.Fatalf("Files before any upload = %v, want none", got)
+	}
 
-// Addr is the address Conn dials: a connection of a tool's own to it
-// reaches the same instance.
-func TestAddrIsTheInstancesAddress(t *testing.T) {
-	i := Start(t)
-	conn, err := grpc.NewClient(i.Addr(), grpc.WithTransportCredentials(insecure.NewCredentials()))
+	row := bytes.Repeat([]byte{0xff}, 76)
+	if _, err := kvrecord.Parse(row); err == nil {
+		t.Fatal("the row parses as a record")
+	}
+	ctx := context.Background()
+	up := i.Uploader(10, kvexample.Available)
+	label := []byte(kvkeys.Label)
+	f, err := up.UploadLabelled(ctx, owner.String(), label, bytes.NewReader(row), int64(len(row)))
 	if err != nil {
-		t.Fatalf("dialing %s: %v", i.Addr(), err)
+		t.Fatalf("UploadLabelled: %v", err)
 	}
-	defer conn.Close()
-	st, err := kvinstancev1.NewInstanceClient(conn).Status(context.Background(), &kvinstancev1.StatusRequest{})
-	if err != nil || st.GetOperator() == "" {
-		t.Fatalf("Status through %s = %v, %v; want the instance naming its operator", i.Addr(), st, err)
+	if got := i.Files(owner); !slices.Equal(got, []uint64{f}) {
+		t.Fatalf("Files = %v, want [%d]", got, f)
 	}
-}
 
-// Q-20: a relative ZG_KV_INSTANCE_BIN is from the module's root, whichever
-// package's directory a test runs in.
-func TestARelativeBinaryIsFromTheModuleRoot(t *testing.T) {
-	bin := os.Getenv("ZG_KV_INSTANCE_BIN")
-	root := moduleRoot(t)
-	if !filepath.IsAbs(bin) {
-		bin = filepath.Join(root, bin)
-	}
-	rel, err := filepath.Rel(root, bin)
+	h, err := datahash.Compute(bytes.NewReader(row), int64(len(row)), int64(chunkSize(t, i.Addr())))
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("ZG_KV_INSTANCE_BIN", rel)
-	Start(t)
+	if err := up.DeleteLabelled(ctx, label, h.DataHash[:], f+1); err != nil {
+		t.Fatalf("DeleteLabelled of the wrong file id: %v", err)
+	}
+	if got := i.Files(owner); !slices.Equal(got, []uint64{f}) {
+		t.Fatalf("Files after deleting the wrong file id = %v, want [%d]", got, f)
+	}
+	if err := up.DeleteLabelled(ctx, label, h.DataHash[:], f); err != nil {
+		t.Fatalf("DeleteLabelled: %v", err)
+	}
+	if got := i.Files(owner); len(got) != 0 {
+		t.Fatalf("Files after the delete = %v, want none", got)
+	}
+
+	// ReleaseFirst: the first upload is never available, the next is.
+	rel := i.Uploader(10, kvexample.ReleaseFirst)
+	var ids []uint64
+	for range 2 {
+		id, err := rel.UploadLabelled(ctx, owner.String(), label, bytes.NewReader(row), int64(len(row)))
+		if err != nil {
+			t.Fatalf("UploadLabelled: %v", err)
+		}
+		ids = append(ids, id)
+	}
+	if got := i.Files(owner); !slices.Equal(got, ids[1:]) {
+		t.Fatalf("Files after a released and an available upload = %v, want %v", got, ids[1:])
+	}
 }
 
-// Q-20: with ZG_KV_INSTANCE_BIN unset, Start fails its test naming the
-// command that builds the example, never skips: there is no other
-// instance. The test re-runs itself in a subprocess without the variable.
-func TestStartWithoutTheBinaryFailsNamingItsBuild(t *testing.T) {
-	if os.Getenv("KVEXAMPLE_UNSET_CHILD") == "1" {
-		Start(t)
-		return
+// chunkSize is the layout's chunk size, as the node at addr answers it.
+func chunkSize(t *testing.T, addr string) uint64 {
+	t.Helper()
+	conn, err := grpc.NewClient(addr, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	if err != nil {
+		t.Fatal(err)
 	}
-	cmd := exec.Command(os.Args[0], "-test.run=^TestStartWithoutTheBinaryFailsNamingItsBuild$", "-test.v")
-	for _, kv := range os.Environ() {
-		if !strings.HasPrefix(kv, "ZG_KV_INSTANCE_BIN=") {
-			cmd.Env = append(cmd.Env, kv)
-		}
+	defer conn.Close()
+	r, err := kvinstancev1.NewKvNodeClient(conn).Params(context.Background(), &kvinstancev1.ParamsRequest{})
+	if err != nil {
+		t.Fatalf("Params: %v", err)
 	}
-	cmd.Env = append(cmd.Env, "KVEXAMPLE_UNSET_CHILD=1")
-	out, err := cmd.CombinedOutput()
-	if err == nil || strings.Contains(string(out), "--- SKIP") {
-		t.Fatalf("Start passed or skipped without ZG_KV_INSTANCE_BIN:\n%s", out)
-	}
-	if !strings.Contains(string(out), "cargo build -p kvtest --example instance") {
-		t.Fatalf("the failure does not name the example's build:\n%s", out)
-	}
+	return r.GetChunkSize()
 }

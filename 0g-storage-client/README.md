@@ -25,11 +25,11 @@ and its
 Download your platform's archive and `SHA256SUMS` from the
 [Releases page](https://github.com/0gfoundation/0g-storage-v2-sdk/releases):
 `linux-amd64`, `linux-arm64`, `darwin-amd64` (Intel Mac) or `darwin-arm64`
-(Apple silicon). Each holds `client` and `kvload`; `linux-amd64` also holds
-`zg_kv`, the [KV instance](../0g-storage-kv/README.md).
+(Apple silicon). Each holds `client` and `kvload`, the KV store's shell
+tool ([its README](../0g-storage-kv/README.md#kvload)).
 
 ```bash
-v=v0.4.0 p=linux-amd64
+v=v0.5.0 p=linux-amd64
 curl -fLO https://github.com/0gfoundation/0g-storage-v2-sdk/releases/download/$v/0g-storage-$v-$p.tar.gz
 curl -fLO https://github.com/0gfoundation/0g-storage-v2-sdk/releases/download/$v/SHA256SUMS
 grep "$p.tar.gz" SHA256SUMS | sha256sum -c      # macOS: | shasum -a 256 -c
@@ -37,12 +37,12 @@ tar -xzf 0g-storage-$v-$p.tar.gz && cd 0g-storage-$v-$p
 ```
 
 On macOS, a binary downloaded with a browser rather than `curl` is
-quarantined: `xattr -d com.apple.quarantine client kvload` lets it run.
+quarantined: `xattr -d com.apple.quarantine client` lets it run.
 
 Or build it from source, with Go 1.25 or newer:
 
 ```bash
-git clone --branch v0.4.0 https://github.com/0gfoundation/0g-storage-v2-sdk
+git clone --branch v0.5.0 https://github.com/0gfoundation/0g-storage-v2-sdk
 cd 0g-storage-v2-sdk/0g-storage-client
 go build -o client ./cmd/client
 ```
@@ -55,9 +55,9 @@ downloads, `relayclient` goes through the relayer, and `register` registers
 your storage key and writes its key file:
 
 ```bash
-go get github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-client/transfer@v0.4.0
-go get github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-client/relayclient@v0.4.0
-go get github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-client/register@v0.4.0
+go get github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-client/transfer@v0.5.0
+go get github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-client/relayclient@v0.5.0
+go get github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-client/register@v0.5.0
 ```
 
 ## Testnet
@@ -416,10 +416,50 @@ balance must cover the caps of 2 hours of outside tickets, twice the file's
 size each, or readers are refused `OWNER_CANNOT_PAY` early: a 1 GiB file
 opened by 1,000 viewers an hour holds about 4 TiB of caps.
 
+## Labels and upload grants
+
+```bash
+./client upload -user-key user.key -file report.pdf -label inbox
+./client file-status -user-key user.key -hash <hash> -label inbox
+./client delete -user-key user.key -hash <hash> -label inbox -expect-file-id 12
+
+./client grant -user-key user.key -grantee <account id> -label inbox -daily-cap 1073741824
+# client: grant: <account id> may upload label="inbox" for this key's account, at most 1073741824 bytes a UTC day (granted at 2026-12-24T09:00:00Z)
+./client grants -user-key user.key
+./client upload -user-key writer.key -file report.pdf -owner <account id> -label inbox
+./client revoke -user-key user.key -grantee <account id> -label inbox
+./client uploads -user-key user.key -label inbox
+```
+
+- **`-label`** gives a file a label, text of at most 32 bytes. The same
+  content under another label, or none, is a file of its own. `file-status`
+  and `delete` take the label of the file they name by hash;
+  `-expect-file-id` deletes that file alone. Every other verb that names a
+  file by hash (`download`, `share`, `publish`, `unpublish`, `end-links`,
+  objects) and `list` see unlabelled files only: `uploads` lists a label's
+  files.
+- **`grant`** lets the `-grantee` account's keys upload, under `-label`
+  (unlabelled uploads without it), files your account owns and pays for, at
+  most `-daily-cap` bytes a UTC day (0, the default: uncapped). Granted
+  again, the cap is replaced. Only a key of an owner or admin of the
+  account manages its grants: `grant`, `revoke` and `grants`. `revoke`
+  stops new uploads; what the grantee uploaded stays yours. `grants`
+  prints each grant, its cap and the bytes admitted under it today.
+- **`upload -owner <account id>`** uploads for that account under its grant:
+  the file is the owner's, on its bill, and only its keys list and delete
+  it. Without a grant for the label it is refused `NO_UPLOAD_GRANT`; past
+  the day's cap, `UPLOAD_GRANT_CAP` until 00:00 UTC. A refusal of the
+  owner's account reaches you worded for the owner: tell them.
+- **`uploads -label`** prints a page of your account's uploads under the
+  label in position order, unfinished ones included, each with its file
+  id, status, size, data hash and uploader; its last line says where the
+  next page starts (`-from`), the account's state and the registry id.
+
 ## Through a relayer
 
 On the testnet, `upload`, `download`, `delete`, `list`, `balance`,
-`share`, `publish`, `unpublish` and `end-links` go through the testnet's
+`share`, `publish`, `unpublish`, `end-links`, `grant`, `revoke`, `grants`
+and `uploads` go through the testnet's
 relayer by default, over HTTPS: `https://galileo-storage-v2-relayer.0g.ai`.
 `-relayer <url>` names another; `-relayer ""` takes the direct path, which
 `download` and `delete -object` have not, as they read through a relayer,
@@ -494,7 +534,7 @@ standing.
 | `account_budget`, `principal_budget`, `key_budget` | That budget is spent, until the time the line names if it resets. At the account service, an owner or billing manager raises `account_budget` or `principal_budget`; the key's own principal, an owner or admin raises `key_budget`. |
 | `sponsor_ending` | The sponsorship paying for the account is handing back, and funding the account lifts nothing until it ends: an owner or billing manager leaves it at the account service (`POST /v1/sponsorships/{id}/leave`). |
 | `sponsor_cap` | The sponsor's cap for the account is spent, until the time the line names. |
-| `limit_<name>` | The flag `<name>` (`upload`, `delete`, `hot`, `kv` or `read`) is off for the account, the principal or the key: an owner or admin turns it on at the account service. |
+| `limit_<name>` | The flag `<name>` (`upload`, `delete`, `hot` or `read`) is off for the account, the principal or the key: an owner or admin turns it on at the account service. |
 | `closed` | The account is closed: it stores and serves nothing new. |
 | `pay_conflict` | Pay has not linked the paying account: its data is kept, and nothing new is admitted until Pay settles it. |
 | `key_unknown`, `key_not_storage` | The account service does not know this key as a storage key: register one with `client register`. |
@@ -535,12 +575,17 @@ Other messages:
 | `-insecure-transport` | upload, hash, file-status, delete, list, balance | plaintext, no identity check: local development only |
 | `-object` | upload | store the file as an object, whatever its size ([above](#objects-bigger-than-one-file)) |
 | `-public` | upload | publish what it stored ([above](#share-and-publish)) |
+| `-owner <account id>`, `-label <text>` | upload | upload for another account under its grant, and under a label ([above](#labels-and-upload-grants)) |
+| `-label <text>` | file-status, delete, grant, revoke, uploads | the label of the file named by hash, of the grant, or of the uploads listed |
+| `-expect-file-id <id>` | delete | delete that file alone |
+| `-grantee <account id>`, `-daily-cap <bytes>` | grant, revoke | the account granted, and the most bytes a UTC day (grant only; 0 is uncapped) |
+| `-from <position>`, `-limit <n>` | uploads | where the page starts, and the most uploads it lists |
 | `-grant <grant>`, `-owner <account id>` | download | read with a share link's grant, or a public file named by its account ([above](#5-download)) |
 | `-object` | share, publish | share or publish the object with id `-hash`, its pieces too |
 | `-expires <duration>` | share | how long the grant lasts: 24h by default, at most 168h |
 | `-object <id>` | download, delete | the object to download or delete, in place of `-hash` |
-| `-relayer <url>` | upload, download, delete, list, balance, share, publish, unpublish, end-links | go through a relayer ([above](#through-a-relayer)): the testnet's by default; empty is the direct path, which `download`, `delete -object` and `share` have not |
-| `-chain-id <id>`, `-payouts <0x…>` | upload, download, delete, list, balance, share, publish, unpublish, end-links | the chain id and StoragePayouts relayed requests are signed under, for a deployment other than the testnet |
+| `-relayer <url>` | upload, download, delete, list, balance, share, publish, unpublish, end-links, grant, revoke, grants, uploads | go through a relayer ([above](#through-a-relayer)): the testnet's by default; empty is the direct path, which `download`, `delete -object` and `share` have not |
+| `-chain-id <id>`, `-payouts <0x…>` | upload, download, delete, list, balance, share, publish, unpublish, end-links, grant, revoke, grants, uploads | the chain id and StoragePayouts relayed requests are signed under, for a deployment other than the testnet |
 | `-console <url>` | balance | the console a stop for `no_funds` names to top up at: the testnet's by default while `-layout` is unset |
 | `-email <address>`, `-wallet-key <path>`, `-mgmt-key <path>` | register | how to sign in, one of the three ([above](#1-register-a-key)); `CLIENT_MGMT_KEY` stands in for `-mgmt-key` |
 | `-account <id>`, `-principal <id>` | register | the account and principal the key is registered in: your personal account and own principal by default; both required with `-mgmt-key` |
@@ -734,6 +779,12 @@ open calls alone: `Info` and `Prices`.
 | `ListFiles(ctx, limit, before)` | yes | The account's available files, newest first; pass `Next` back until it is 0. |
 | `Standing(ctx)` | yes | `serve` or `stop` with a `Reason` and `ResetsAt`, and `AllowanceMicros`, what the budgets and a sponsor's cap leave (nil when none is set), never the balance; `Payer`, the paying account's live balance, daily cost and runway, for an owner of an account that pays for itself alone (nil for anyone else). |
 | `Delete(ctx, dataHash)` | yes | Deletes the account's file; a missing one wraps `transfer.ErrNoSuchFile`. |
+| `UploadFileAs(ctx, r, size, transfer.As{Owner, Label})` | yes | `UploadFile` for another account under its grant (`Owner`, empty for the key's own) and under a label. |
+| `DeleteFile(ctx, label, dataHash, expectedFileID)` | yes | `Delete` of the file under a label, and with `expectedFileID` that file alone. |
+| `GrantUpload(ctx, grantee, label, dailyByteCap)` | yes | Grants the grantee uploads under the label for the account; an owner's or admin's key. |
+| `RevokeUpload(ctx, grantee, label)` | yes | Revokes it; answers whether there was one. |
+| `ListUploadGrants(ctx)` | yes | Every grant the account made, with the bytes admitted today. |
+| `ListUploads(ctx, label, from, limit)` | yes | A page of the account's uploads under the label in position order, unfinished ones included. |
 | `SetPublic(ctx, dataHash, public)` | yes | Publishes the account's file, or makes it private; answers a `Published`, its visibility and, while public, its `Link`, `?owner=` the account. |
 | `PublishObject(ctx, objectID)` | yes | Publishes an object, its pieces too; answers as `SetPublic`. |
 | `EndLinks(ctx, dataHash)` | yes | Ends every link of the file signed so far; answers the cutoff. A clock behind the deployment's is warned of through `Options.Warn`. |

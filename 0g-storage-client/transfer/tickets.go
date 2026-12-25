@@ -60,7 +60,16 @@ func newCopyTickets(c *Client, fileID uint64, dataHash []byte, tickets []*layout
 		return nil
 	}
 	slices.SortFunc(held, func(a, b *layoutv1.ReadTicket) int { return cmp.Compare(a.StartPos, b.StartPos) })
-	return &copyTickets{fileID: fileID, dataHash: dataHash, clock: c.now, held: held,
+	t := askingCopyTickets(c, fileID, dataHash)
+	t.held = held
+	return t
+}
+
+// askingCopyTickets is one copy's ticket set holding none: its first read of
+// each range asks GetReadTickets, as a copy read without a lookup's tickets
+// (ListedFile) does.
+func askingCopyTickets(c *Client, fileID uint64, dataHash []byte) *copyTickets {
+	return &copyTickets{fileID: fileID, dataHash: dataHash, clock: c.now,
 		ask: func(ctx context.Context, pos uint64, early bool) ([]*layoutv1.ReadTicket, error) {
 			return c.askReadTickets(ctx, fileID, dataHash, pos, early)
 		}}

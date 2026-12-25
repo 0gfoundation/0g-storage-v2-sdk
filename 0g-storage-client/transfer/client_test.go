@@ -30,7 +30,7 @@ func newTestClient(t testing.TB, conn grpc.ClientConnInterface, opts Options) *C
 // clientUpload uploads data through c, failing the test on an error.
 func clientUpload(t *testing.T, c *Client, data []byte) stored {
 	t.Helper()
-	_, m, positions, err := c.upload(context.Background(), testUser, bytes.NewReader(data), int64(len(data)), nil, nil)
+	_, m, positions, err := c.upload(context.Background(), testUser, As{}, bytes.NewReader(data), int64(len(data)), nil)
 	if err != nil {
 		t.Fatalf("UploadFile: %v", err)
 	}
@@ -161,7 +161,7 @@ func TestClient_ConcurrentUploadsKeepTheirOwnCapabilities(t *testing.T) {
 		data[i] = bytes.Repeat([]byte{byte(i + 1)}, 3*64+i)
 		user := fmt.Sprintf("0x%040x", 0xa0+i)
 		wg.Go(func() {
-			_, ms[i].Manifest, ms[i].positions, errs[i] = c.upload(context.Background(), user, bytes.NewReader(data[i]), int64(len(data[i])), nil, nil)
+			_, ms[i].Manifest, ms[i].positions, errs[i] = c.upload(context.Background(), user, As{}, bytes.NewReader(data[i]), int64(len(data[i])), nil)
 		})
 	}
 	wg.Wait()
@@ -254,7 +254,7 @@ func TestClient_AClosedClientFailsAtOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f, err := c.FileByHash(context.Background(), hash)
+	f, err := c.FileByHash(context.Background(), hash, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -270,7 +270,7 @@ func TestClient_AClosedClientFailsAtOnce(t *testing.T) {
 
 	ctx := context.Background()
 	_, _, uerr := c.UploadFile(ctx, testUser, bytes.NewReader(data), int64(len(data)))
-	_, ferr := c.FileByHash(ctx, hash)
+	_, ferr := c.FileByHash(ctx, hash, nil)
 	for op, err := range map[string]error{
 		"UploadFile": uerr,
 		"FileByHash": ferr,

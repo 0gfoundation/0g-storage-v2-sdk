@@ -4,12 +4,12 @@ import { ZeroAddress, getAddress, isAddress } from "ethers";
 import { parseLayoutAddress } from "./address.js";
 import { USER_CERT_CONTEXT, LAYOUT_PROVIDER_ID, addressOf, mintIdentity, parseUserKey } from "./auth/binding.js";
 import { WriteCooldown } from "./cooldown.js";
-import { fromHex, numChunks, toHex } from "./datahash.js";
+import { fromHex, numChunks, toHex, unpack } from "./datahash.js";
 import { intoPath, streamSink, type DownloadOptions, type Sink } from "./sink.js";
 import type { Env } from "./env.js";
-import { Code, NoSuchFileError, RelayerError, StorageError, UsageError, codeOf, isTransient, publicError } from "./errors.js";
-import { FileStatus } from "./gen/layout/v1/layout_pb.js";
-import { MAX_LIST_LIMIT, Placement, nodesOf } from "./layout.js";
+import { Code, NoSuchFileError, StorageError, UsageError, codeOf, isRelayerNotFound, isTransient, publicError } from "./errors.js";
+import { FileStatus, OwnerState, type ListUploadsResponse } from "./gen/layout/v1/layout_pb.js";
+import { MAX_LIST_LIMIT, Placement, labelOf, nodesOf, type Label } from "./layout.js";
 import { deleteObject, downloadObject, uploadObject, type Files, type ObjectDeletion, type ObjectResult } from "./objects.js";
 import { uploadRelayed } from "./relayed.js";
 import { downloadHot, type Access } from "./hot.js";
@@ -190,6 +190,71 @@ export interface ListOptions {
   signal?: AbortSignal;
 }
 
+// UploadGrant is an upload grant the key's account made: the keys of the
+// grantee account, by its id, may upload files under label (empty for
+// none) that the account owns and pays for, admitted on its gates, at most
+// dailyByteCap bytes a UTC day (0n: uncapped). createdAt is when it was
+// first made, to the second; usedToday the bytes admitted under it on
+// today's UTC day, which only listUploadGrants reports.
+export interface UploadGrant {
+  grantee: string;
+  label: Uint8Array;
+  dailyByteCap: bigint;
+  createdAt: Date;
+  usedToday: bigint;
+}
+
+// ListUploadsOptions names a page of listUploads: an account's uploads
+// under label, 1 to 32 bytes, from position from (0n when absent), at most
+// limit of them (absent or 0: the layout's page). owner is the account,
+// absent for the key's own: a listed log reader's key names any owner of a
+// label it is listed for, and only on the direct path, as a relayed
+// listing's statement names none.
+export interface ListUploadsOptions {
+  owner?: string;
+  label: Label;
+  from?: bigint;
+  limit?: number;
+  signal?: AbortSignal;
+}
+
+// UploadListing is one page of an account's uploads of one label, in
+// first-position order (kv-replay-design.md §4 S4). Every upload of the
+// account below completeThrough has committed: a reader advances only to
+// it, and a position below it with no row is a hole. state is the
+// account's, read after the rows: a closing or erasing account lists none.
+// erasedThrough is the sequencer's next position when the account's latest
+// erasure finished, 0n for none; registryId, 32 lowercase hex digits, names
+// the database the page came from, which a restore's runbook and a
+// sequencer skip change.
+export interface UploadListing {
+  uploads: ListedUpload[];
+  completeThrough: bigint;
+  state: "active" | "closing" | "erasing";
+  erasedThrough: bigint;
+  registryId: string;
+}
+
+// ListedUpload is one upload a listing names, unfinished or available: its
+// file id (startPos + 1n) and first reserved position, the account and key
+// that uploaded it, its size, data hash and leaves in chunk order, when the
+// layout admitted it, to the second, and, once available, each chunk's
+// position. Available is final: only the owner's delete removes such an
+// upload, and an unfinished one ends available or released by the layout
+// alone.
+export interface ListedUpload {
+  fileId: bigint;
+  startPos: bigint;
+  available: boolean;
+  uploaderAccount: string;
+  uploaderKey: string;
+  size: bigint;
+  dataHash: string;
+  chunkHashes: Uint8Array[];
+  submittedAt: Date;
+  positions: bigint[];
+}
+
 // Parts are what a client is made of; tests make one over fakes. relayer,
 // when set, carries uploads, deletes and listings; console is where
 // balance() sends an account stopped for funds; shareExpiresInSecs how long
@@ -286,10 +351,18 @@ export class StorageClient {
   // is sent once, and the relayer writes it to every replica. With
   // opts.public the file is published once stored (setPublic); a publish
   // that fails throws its error, leaving the file stored and private, and
-  // the same upload run again dedups and publishes.
+  // the same upload run again dedups and publishes. With opts.owner the
+  // file is that account's, billed to it, which needs its grant; under
+  // opts.label it is another file than the same content under another
+  // label or none. A publish goes with an unlabelled upload of the key's own
+  // account alone.
   async upload(src: UploadSource, opts: UploadOptions = {}): Promise<UploadResult> {
     return this.run("upload", opts.signal, async (signal) => {
       const user = this.requireUser("upload");
+      const label = labelOf(opts.label); // refused before a stream is spooled
+      if (opts.public && (opts.owner || label.length > 0)) {
+        throw new UsageError("public goes with an unlabelled upload of the key's own account: a publish names no owner or label");
+      }
       const source = await openSource(src, signal);
       let r: UploadResult;
       try {
@@ -325,16 +398,18 @@ export class StorageClient {
   }
 
   // fileStatus looks one of the account's own files up, by its data hash (an
-  // AVAILABLE copy) or by its id (also a PENDING upload, and when the upload
-  // began and finished); it needs userKey. Another account's file is answered
-  // as no file is.
-  async fileStatus(target: string | Uint8Array | { fileId: bigint }): Promise<FileInfo> {
+  // AVAILABLE copy under opts.label, or unlabelled without one) or by its id
+  // (also a PENDING upload, and when the upload began and finished); it
+  // needs userKey. Another account's file is answered as no file is.
+  async fileStatus(target: string | Uint8Array | { fileId: bigint }, opts: { label?: Label } = {}): Promise<FileInfo> {
     return this.run("file status", undefined, async (signal) => {
       this.requireUser("fileStatus");
+      const label = labelOf(opts.label);
       const { layout, tuning } = this.#parts.env;
-      const opts = { signal };
+      const call = { signal };
       if (typeof target === "object" && "fileId" in target) {
-        const f = await retryControlPlane(tuning, isTransient, () => layout.getFile({ fileId: target.fileId }, opts), signal);
+        if (label.length > 0) throw new UsageError("a label goes with a data hash: a file id names one file already");
+        const f = await retryControlPlane(tuning, isTransient, () => layout.getFile({ fileId: target.fileId }, call), signal);
         return {
           status: f.status === FileStatus.AVAILABLE ? "AVAILABLE" : "PENDING",
           size: f.fileSize,
@@ -346,19 +421,23 @@ export class StorageClient {
         };
       }
       const h = typeof target === "string" ? fromHex(target) : target;
-      const f = await retryControlPlane(tuning, isTransient, () => layout.getFileByHash({ dataHash: h }, opts), signal);
+      const f = await retryControlPlane(tuning, isTransient, () => layout.getFileByHash({ dataHash: h, label }, call), signal);
       return { status: "AVAILABLE", size: f.fileSize, chunks: numChunks(f.fileSize, f.chunkSize), fileIds: f.copies.map((c) => c.fileId), dataHash: toHex(h) };
     });
   }
 
-  // delete deletes the user's own file with dataHash: from then on it is not
-  // found and not billed, and its copies are erased from the nodes over the
-  // next GC cycles. Another user's file with the same content is untouched.
-  // Called again it reports how far the erasure has got.
-  async delete(dataHash: string | Uint8Array): Promise<Deletion> {
+  // delete deletes the user's own file with dataHash under opts.label
+  // (unlabelled without one): from then on it is not found and not billed,
+  // and its copies are erased from the nodes over the next GC cycles.
+  // Another user's file with the same content, or the user's under another
+  // label, is untouched. With opts.expectedFileId it deletes that file
+  // alone: another file of that content and label is no file. Called again
+  // it reports how far the erasure has got.
+  async delete(dataHash: string | Uint8Array, opts: { label?: Label; expectedFileId?: bigint } = {}): Promise<Deletion> {
     return this.run("delete", undefined, (signal) => {
       const user = this.requireUser("delete");
-      return this.deleteOwn(user, typeof dataHash === "string" ? fromHex(dataHash) : dataHash, signal);
+      const which = { label: labelOf(opts.label), expectedFileId: opts.expectedFileId ?? 0n };
+      return this.deleteOwn(user, typeof dataHash === "string" ? fromHex(dataHash) : dataHash, signal, which);
     });
   }
 
@@ -513,12 +592,14 @@ export class StorageClient {
   }
 
   // ownFile is call's answer on user's file with h, for op: a
-  // NoSuchFileError when the user has none.
+  // NoSuchFileError when the user has none, as the layout's NotFound or the
+  // relayer's own NotFound answer says. A 404 that is not the relayer's
+  // refusal, a plain-text one from a wrong URL say, says nothing of the file.
   private async ownFile<T>(op: string, user: string, h: Uint8Array, call: () => Promise<T>): Promise<T> {
     try {
       return await call();
     } catch (e) {
-      if (codeOf(e) === Code.NotFound || (e instanceof RelayerError && e.status === 404)) {
+      if (codeOf(e) === Code.NotFound || isRelayerNotFound(e)) {
         throw new NoSuchFileError(`${op}: no file of ${user} with data hash ${toHex(h)}`, { cause: e, code: Code.NotFound });
       }
       throw e;
@@ -529,7 +610,7 @@ export class StorageClient {
   // whichever of its keys uploaded them, newest first, a page at a time
   // (storage-accounts-design.md §7). The listing shows an account, so it
   // needs the key, which signs the relayer's request or binds the layout
-  // connection. Pending uploads, KV records and deleted files are left out.
+  // connection. Pending uploads and deleted files are left out.
   // A file's id grows with its submission, so the first file of the first
   // page is the latest stored.
   async listFiles(opts: ListOptions = {}): Promise<Listing> {
@@ -550,6 +631,93 @@ export class StorageClient {
         ...(r.nextBeforeFileId > 0n && { next: r.nextBeforeFileId }),
       };
     });
+  }
+
+  // listUploads reads one page of an account's uploads under opts.label, in
+  // first-position order from opts.from, unfinished ones included
+  // (kv-replay-design.md §4 S4): through the relayer when there is one, the
+  // key's own account's alone, else direct. The next page starts at the
+  // page's completeThrough. A page the client cannot read whole is an
+  // error.
+  async listUploads(opts: ListUploadsOptions): Promise<UploadListing> {
+    return this.run("list uploads", opts.signal, async (signal) => {
+      const user = this.requireUser("listUploads");
+      const label = labelOf(opts.label);
+      if (label.length === 0) throw new UsageError("listUploads names a label: a listing is of one label's uploads");
+      const { owner = "", from = 0n, limit = 0 } = opts;
+      if (!(typeof from === "bigint" && from >= 0n && from < 1n << 64n)) throw new UsageError(`from must be a position, a bigint from 0 to 2^64 - 1, got ${from}`);
+      if (!(Number.isInteger(limit) && limit >= 0 && limit < 2 ** 32)) throw new UsageError(`limit must be a whole number from 0 to 2^32 - 1, got ${limit}`);
+      const { env, relayer } = this.#parts;
+      if (relayer) {
+        if (owner) throw new UsageError("a relayed listing is of the key's own account: owner goes direct");
+        return relayer.uploads(label, from, limit, signal);
+      }
+      const r = await retryControlPlane(env.tuning, isTransient, () => env.layout.listUploads({ user, owner, label, fromPosition: from, limit }, { signal }), signal);
+      return uploadListingOf(r);
+    });
+  }
+
+  // grantUpload grants the grantee account uploads under opts.label
+  // (unlabelled without one) for the key's account: files the account owns
+  // and pays for, admitted on its gates, at most opts.dailyByteCap bytes a
+  // UTC day (absent or 0n: uncapped). A repeat grant replaces the cap and
+  // keeps when it was made. Only a key of the account's owner or an admin
+  // manages its grants. Through the relayer when there is one, else direct.
+  async grantUpload(grantee: string, opts: { label?: Label; dailyByteCap?: bigint } = {}): Promise<UploadGrant> {
+    return this.run("grant upload", undefined, async (signal) => {
+      const user = this.requireUser("grantUpload");
+      const label = labelOf(opts.label);
+      const cap = opts.dailyByteCap ?? 0n;
+      if (!(typeof cap === "bigint" && cap >= 0n && cap < 1n << 64n)) throw new UsageError(`dailyByteCap must be a bigint from 0 to 2^64 - 1, got ${cap}`);
+      const { env, relayer } = this.#parts;
+      if (relayer) return relayer.grantUpload(grantee, label, cap, signal);
+      const r = await retryControlPlane(env.tuning, isTransient, () => env.layout.grantUpload({ user, grantee, label, dailyByteCap: cap }, { signal }), signal);
+      return { grantee, label, dailyByteCap: cap, createdAt: new Date(Number(r.createdAt) * 1000), usedToday: 0n };
+    });
+  }
+
+  // revokeUpload revokes the key's account's grant to grantee under
+  // opts.label, as grantUpload grants it, and answers whether there was
+  // one. The uploads it admitted stay the account's: it stops new ones.
+  async revokeUpload(grantee: string, opts: { label?: Label } = {}): Promise<boolean> {
+    return this.run("revoke upload", undefined, async (signal) => {
+      const user = this.requireUser("revokeUpload");
+      const label = labelOf(opts.label);
+      const { env, relayer } = this.#parts;
+      if (relayer) return relayer.revokeUpload(grantee, label, signal);
+      const r = await retryControlPlane(env.tuning, isTransient, () => env.layout.revokeUpload({ user, grantee, label }, { signal }), signal);
+      return r.revoked;
+    });
+  }
+
+  // listUploadGrants lists every upload grant the key's account made, in
+  // (grantee, label) order, page after page.
+  async listUploadGrants(): Promise<UploadGrant[]> {
+    return this.run("list upload grants", undefined, async (signal) => {
+      const user = this.requireUser("listUploadGrants");
+      const grants: UploadGrant[] = [];
+      for (let after: UploadGrant | undefined; ;) {
+        const page = await this.uploadGrants(user, after, signal);
+        grants.push(...page.grants);
+        if (!page.more) return grants;
+        if (page.grants.length === 0) throw new StorageError("an empty page of upload grants said more follow");
+        after = page.grants[page.grants.length - 1];
+      }
+    });
+  }
+
+  // uploadGrants is a page of user's account's grants after the grant
+  // after, or from the first, and whether more follow: through the relayer
+  // when there is one, else direct.
+  private async uploadGrants(user: string, after: UploadGrant | undefined, signal: AbortSignal): Promise<{ grants: UploadGrant[]; more: boolean }> {
+    const { env, relayer } = this.#parts;
+    if (relayer) return relayer.uploadGrants(after, signal);
+    const req = { user, afterGrantee: after?.grantee ?? "", afterLabel: after?.label ?? new Uint8Array() };
+    const r = await retryControlPlane(env.tuning, isTransient, () => env.layout.listUploadGrants(req, { signal }), signal);
+    return {
+      grants: r.grants.map((g) => ({ grantee: g.grantee, label: g.label, dailyByteCap: g.dailyByteCap, createdAt: new Date(Number(g.createdAt) * 1000), usedToday: g.usedToday })),
+      more: r.more,
+    };
   }
 
   // balance is the standing of the user's key's account: through the
@@ -591,14 +759,15 @@ export class StorageClient {
     return { ...s, prices };
   }
 
-  // deleteOwn deletes user's file with dataHash, through the relayer when
-  // there is one: a NoSuchFileError when the user has none, nor a recent
-  // deletion of one.
-  private async deleteOwn(user: string, h: Uint8Array, signal: AbortSignal | undefined): Promise<Deletion> {
+  // deleteOwn deletes user's file with dataHash under which's label (none
+  // by default), the one which expects when it names an id, through the
+  // relayer when there is one: a NoSuchFileError when the user has none,
+  // nor a recent deletion of one.
+  private async deleteOwn(user: string, h: Uint8Array, signal: AbortSignal | undefined, which: Which = NO_LABEL): Promise<Deletion> {
     const { env, relayer } = this.#parts;
     return this.ownFile("delete", user, h, async () => {
-      if (relayer) return relayer.delete(h, signal);
-      const r = await retryControlPlane(env.tuning, isTransient, () => env.layout.deleteFile({ user, dataHash: h }, signal ? { signal } : {}), signal);
+      if (relayer) return relayer.delete(h, which, signal);
+      const r = await retryControlPlane(env.tuning, isTransient, () => env.layout.deleteFile({ user, dataHash: h, ...which }, signal ? { signal } : {}), signal);
       return { fileId: r.fileId, deletedAt: new Date(Number(r.deletedAt) * 1000), deletedNow: r.deletedNow, erasing: r.erasing };
     });
   }
@@ -670,9 +839,43 @@ export class StorageClient {
   }
 }
 
+// Which narrows a delete: the file's label (empty for none) and the id it
+// expects (0 for any).
+interface Which {
+  label: Uint8Array;
+  expectedFileId: bigint;
+}
+
+const NO_LABEL: Which = { label: new Uint8Array(), expectedFileId: 0n };
+
 // published is what an upload reports of the publish after it.
 function published(p: Published): { public: true; url?: string } {
   return { public: true, ...(p.url !== undefined && { url: p.url }) };
+}
+
+// OWNER_STATES names the owner states a listing reports.
+const OWNER_STATES = new Map<OwnerState, UploadListing["state"]>([[OwnerState.ACTIVE, "active"], [OwnerState.CLOSING, "closing"], [OwnerState.ERASING, "erasing"]]);
+
+// uploadListingOf is the layout's page as the client names it; one the
+// client cannot read whole is the layout's fault, an error.
+function uploadListingOf(r: ListUploadsResponse): UploadListing {
+  const bad = (what: string) => new StorageError(`the layout's listing is malformed: ${what}`);
+  const state = OWNER_STATES.get(r.state);
+  if (!state) throw bad(`owner state ${r.state}`);
+  if (r.registryId.length !== 16) throw bad(`a registry id of ${r.registryId.length} bytes`);
+  return {
+    uploads: r.uploads.map((u) => {
+      if (u.status !== FileStatus.PENDING && u.status !== FileStatus.AVAILABLE) throw bad(`file ${u.fileId} has status ${u.status}`);
+      if (u.dataHash.length !== 32 || u.chunkHashes.length % 32 !== 0 || !isAddress(u.uploaderKey)) {
+        throw bad(`file ${u.fileId}: a data hash of ${u.dataHash.length} bytes, ${u.chunkHashes.length} bytes of chunk hashes, uploader key ${JSON.stringify(u.uploaderKey)}`);
+      }
+      return {
+        fileId: u.fileId, startPos: u.startPos, available: u.status === FileStatus.AVAILABLE, uploaderAccount: u.uploaderAccount, uploaderKey: getAddress(u.uploaderKey),
+        size: u.fileSize, dataHash: toHex(u.dataHash), chunkHashes: unpack(u.chunkHashes), submittedAt: new Date(Number(u.submittedAt) * 1000), positions: [...u.positions],
+      };
+    }),
+    completeThrough: r.completeThrough, state, erasedThrough: r.erasedThrough, registryId: toHex(r.registryId),
+  };
 }
 
 // shareLife is secs, a share's life, in seconds: a whole number from 1 to
@@ -686,7 +889,7 @@ function shareLife(secs: number): bigint {
 
 // readUserKey reads userKey: hex itself, or the path of a file holding it.
 // Its errors never quote userKey, which may be a key with a typo.
-export async function readUserKey(userKey: string): Promise<Uint8Array> {
+async function readUserKey(userKey: string): Promise<Uint8Array> {
   if (/^(0x)?[0-9a-fA-F]{64}$/.test(userKey.trim())) return parseUserKey(userKey);
   let text: string;
   try {

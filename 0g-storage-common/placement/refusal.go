@@ -8,17 +8,16 @@ import (
 )
 
 // RefusalOf is the layout's refusal err carries, if any: the Refusal in its
-// gRPC status details, read by rpcdetail.Of. The one decoder in Go
-// (transactional-kv-design.md §13).
+// gRPC status details, read by rpcdetail.Of. The one decoder in Go.
 func RefusalOf(err error) (*layoutv1.Refusal, bool) {
 	return rpcdetail.Of[*layoutv1.Refusal](err)
 }
 
 // Refuse builds every reasoned refusal the layout sends but an account's
 // (RefuseAccount): code and msg, and a Refusal whose retry is the one rule —
-// true for a reconfiguration in progress, a stripe down, no hot node free, an
-// owner's outside admissions busy and a key's KV reads past their rate alone,
-// which clear with no one acting on the request. Refuse and RefuseAccount are
+// true for a reconfiguration in progress, a stripe down, no hot node free and
+// an owner's outside admissions busy alone, which clear with no one acting on
+// the request. Refuse and RefuseAccount are
 // the one encoder in Go, beside RefusalOf, on rpcdetail.Status: the layout
 // builds every refusal through them, and the vector generator writes
 // refusals.json with them.
@@ -32,8 +31,7 @@ func Refuse(code codes.Code, reason layoutv1.RefusalReason, msg string) error {
 	retry := reason == layoutv1.RefusalReason_REFUSAL_REASON_RECONFIG_PENDING ||
 		reason == layoutv1.RefusalReason_REFUSAL_REASON_STRIPE_DOWN ||
 		reason == layoutv1.RefusalReason_REFUSAL_REASON_NO_HOT_NODE ||
-		reason == layoutv1.RefusalReason_REFUSAL_REASON_HOT_BUSY ||
-		reason == layoutv1.RefusalReason_REFUSAL_REASON_KV_READ_RATE
+		reason == layoutv1.RefusalReason_REFUSAL_REASON_HOT_BUSY
 	return rpcdetail.Status(code, msg, &layoutv1.Refusal{Reason: reason, Retry: retry})
 }
 
@@ -46,6 +44,17 @@ func RefuseMismatch(changedAt int64, msg string) error {
 	return rpcdetail.Status(codes.PermissionDenied, msg, &layoutv1.Refusal{
 		Reason:    layoutv1.RefusalReason_REFUSAL_REASON_AUTHORIZATION_MISMATCH,
 		ChangedAt: changedAt,
+	})
+}
+
+// RefuseGrantCap refuses an upload under a grant whose daily byte cap it
+// would pass: UPLOAD_GRANT_CAP, ResourceExhausted, not retried, carrying
+// resetsAt, the next 00:00 UTC, when the cap's day starts afresh. The one
+// refusal but an account's with a resets_at.
+func RefuseGrantCap(resetsAt int64, msg string) error {
+	return rpcdetail.Status(codes.ResourceExhausted, msg, &layoutv1.Refusal{
+		Reason:   layoutv1.RefusalReason_REFUSAL_REASON_UPLOAD_GRANT_CAP,
+		ResetsAt: resetsAt,
 	})
 }
 
@@ -92,10 +101,6 @@ const (
 	// (storage-accounts-design.md §11); it takes no new data until the
 	// erasure finishes. Retried.
 	AccountErasing = "erasing"
-	// AccountWriterCap: a writer of the stream is past the cap a stream admin
-	// set on it for the UTC day (SetWriterCap); resets_at is the next day's
-	// start, or an admin raising or clearing the cap lifts it.
-	AccountWriterCap = "writer_cap"
 )
 
 // accountHotTicketRate is the hot tickets' rate past its bound, the one limit

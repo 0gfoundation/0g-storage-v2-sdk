@@ -5,10 +5,12 @@ import (
 	"crypto/ecdsa"
 	"errors"
 	"math/big"
+	"reflect"
 	"testing"
 	"time"
 
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/ethereum/go-ethereum/common/math"
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/signer/core/apitypes"
@@ -28,7 +30,20 @@ var (
 	testPublishObject = Statement{Kind: PublishObject, DataHash: testUpload.DataHash, SignedAt: 1_762_000_000}
 	testUnpublish     = Statement{Kind: Unpublish, DataHash: testUpload.DataHash, SignedAt: 1_762_000_000}
 	testEndReadGrants = Statement{Kind: EndReadGrants, DataHash: testUpload.DataHash, SignedAt: 1_762_000_000}
+
+	testOwner           = "0193a8f0-6c1e-7a00-8000-00000000000a"
+	testUploadForOwner  = Statement{Kind: Upload, Owner: testOwner, Label: []byte("zg-kv"), DataHash: testUpload.DataHash, FileSize: 7, SignedAt: 1_800_000_000}
+	testDeleteLabelled  = Statement{Kind: Delete, Label: []byte("zg-kv"), DataHash: testUpload.DataHash, SignedAt: 1_800_000_000}
+	testUploadZeroLabel = Statement{Kind: Upload, Label: []byte{0}, DataHash: testUpload.DataHash, FileSize: 7, SignedAt: 1_800_000_000}
 )
+
+// same reports whether two statements are one: a nil and an empty label are
+// both none.
+func same(a, b Statement) bool {
+	la, lb := a.Label, b.Label
+	a.Label, b.Label = nil, nil
+	return reflect.DeepEqual(a, b) && bytes.Equal(la, lb)
+}
 
 func mustKey(t *testing.T) (*ecdsa.PrivateKey, common.Address) {
 	t.Helper()
@@ -43,15 +58,19 @@ func mustKey(t *testing.T) (*ecdsa.PrivateKey, common.Address) {
 // go-ethereum's typed-data hasher makes of the same domain and message.
 func TestDigestIsEIP712(t *testing.T) {
 	for _, s := range []Statement{testUpload, testDelete, testHot, testStanding, testList,
-		testPublish, testPublishObject, testUnpublish, testEndReadGrants} {
+		testPublish, testPublishObject, testUnpublish, testEndReadGrants,
+		testUploadForOwner, testDeleteLabelled, testUploadZeroLabel} {
 		td := apitypes.TypedData{
 			Types: apitypes.Types{
 				"EIP712Domain": {
 					{Name: "name", Type: "string"}, {Name: "version", Type: "string"},
 					{Name: "chainId", Type: "uint256"}, {Name: "verifyingContract", Type: "address"},
 				},
-				"Upload":        {{Name: "dataHash", Type: "bytes32"}, {Name: "fileSize", Type: "uint64"}, {Name: "signedAt", Type: "uint64"}},
-				"Delete":        {{Name: "dataHash", Type: "bytes32"}, {Name: "signedAt", Type: "uint64"}},
+				"Upload": {
+					{Name: "owner", Type: "string"}, {Name: "label", Type: "bytes"},
+					{Name: "dataHash", Type: "bytes32"}, {Name: "fileSize", Type: "uint64"}, {Name: "signedAt", Type: "uint64"},
+				},
+				"Delete":        {{Name: "label", Type: "bytes"}, {Name: "dataHash", Type: "bytes32"}, {Name: "signedAt", Type: "uint64"}},
 				"HotDownload":   {{Name: "dataHash", Type: "bytes32"}, {Name: "signedAt", Type: "uint64"}},
 				"Standing":      {{Name: "signedAt", Type: "uint64"}},
 				"List":          {{Name: "signedAt", Type: "uint64"}},
@@ -70,8 +89,11 @@ func TestDigestIsEIP712(t *testing.T) {
 		}
 		switch s.Kind {
 		case Upload:
+			td.Message["owner"], td.Message["label"] = s.Owner, hexutil.Bytes(s.Label)
 			td.Message["dataHash"], td.Message["fileSize"] = s.DataHash.Hex(), new(big.Int).SetUint64(s.FileSize)
-		case Delete, HotDownload, Publish, PublishObject, Unpublish, EndReadGrants:
+		case Delete:
+			td.Message["label"], td.Message["dataHash"] = hexutil.Bytes(s.Label), s.DataHash.Hex()
+		case HotDownload, Publish, PublishObject, Unpublish, EndReadGrants:
 			td.Message["dataHash"] = s.DataHash.Hex()
 		}
 		want, _, err := apitypes.TypedDataAndHash(td)
@@ -86,7 +108,7 @@ func TestDigestIsEIP712(t *testing.T) {
 
 func TestASignedStatementRecoversItsSigner(t *testing.T) {
 	key, addr := mustKey(t)
-	for _, s := range []Statement{testUpload, testDelete, testHot, testStanding, testList} {
+	for _, s := range []Statement{testUpload, testDelete, testHot, testStanding, testList, testUploadForOwner, testDeleteLabelled} {
 		sig, err := Sign(testDomain, s, key)
 		if err != nil {
 			t.Fatal(err)
@@ -98,6 +120,26 @@ func TestASignedStatementRecoversItsSigner(t *testing.T) {
 		if err != nil || got != addr {
 			t.Errorf("%s recovers %s (%v), want %s", s.Kind, got, err, addr)
 		}
+	}
+}
+
+// SignDigest and RecoverDigest are Sign and Recover on a digest, for a
+// statement of another domain to sign and recover its own digests with.
+func TestSignDigestAndRecoverDigestAreSignAndRecover(t *testing.T) {
+	key, addr := mustKey(t)
+	sig, err := Sign(testDomain, testUpload, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	byDigest, err := SignDigest(testDomain.Digest(testUpload), key)
+	if err != nil || !bytes.Equal(byDigest, sig) {
+		t.Fatalf("SignDigest = %x (%v), want Sign's %x", byDigest, err, sig)
+	}
+	if got, err := RecoverDigest(testDomain.Digest(testUpload), sig); err != nil || got != addr {
+		t.Errorf("RecoverDigest = %s (%v), want %s", got, err, addr)
+	}
+	if _, err := RecoverDigest(testDomain.Digest(testUpload), sig[:64]); !errors.Is(err, ErrInvalid) {
+		t.Errorf("RecoverDigest of 64 bytes: err = %v, want ErrInvalid", err)
 	}
 }
 
@@ -133,10 +175,9 @@ func TestAStatementElsewhereRecoversAnotherAddress(t *testing.T) {
 	}
 }
 
-// A Delete and a HotDownload have the same fields, so only their type hashes
-// tell them apart: a Delete's signature never recovers its signer as a
-// HotDownload of the same content and time, nor the reverse. A relayer
-// cannot turn a request for a ticket into an erasure.
+// A Delete's signature never recovers its signer as a HotDownload of the
+// same content and time, nor the reverse: a relayer cannot turn a request
+// for a ticket into an erasure.
 func TestDeleteAndHotDownloadNeverVerifyAsEachOther(t *testing.T) {
 	key, addr := mustKey(t)
 	for _, c := range []struct{ signed, verified Statement }{{testDelete, testHot}, {testHot, testDelete}} {
@@ -193,7 +234,7 @@ func TestFromProtoStandingAndListTakeNoContent(t *testing.T) {
 			t.Errorf("%s with a file size: %v, want ErrInvalid", kind, err)
 		}
 		st, _, err := FromProto(kind, &layoutv1.RelayAuthorization{SignedAt: 7, Signature: make([]byte, 65)})
-		if err != nil || st != (Statement{Kind: kind, SignedAt: 7}) {
+		if err != nil || !same(st, Statement{Kind: kind, SignedAt: 7}) {
 			t.Errorf("%s: %v %v", kind, st, err)
 		}
 		sig := bytes.Repeat([]byte{7}, 65)
@@ -201,7 +242,7 @@ func TestFromProtoStandingAndListTakeNoContent(t *testing.T) {
 		if len(a.GetDataHash()) != 0 || a.GetFileSize() != 0 {
 			t.Errorf("%s carries data hash %x, file size %d; want neither", kind, a.GetDataHash(), a.GetFileSize())
 		}
-		if st, got, err := FromProto(kind, a); err != nil || st != (Statement{Kind: kind, SignedAt: 7}) || !bytes.Equal(got, sig) {
+		if st, got, err := FromProto(kind, a); err != nil || !same(st, Statement{Kind: kind, SignedAt: 7}) || !bytes.Equal(got, sig) {
 			t.Errorf("%s round trip = %+v %x %v", kind, st, got, err)
 		}
 	}
@@ -270,13 +311,13 @@ func TestFromProto(t *testing.T) {
 	}
 	sig := bytes.Repeat([]byte{7}, 65)
 	s, got, err := FromProto(Upload, testUpload.Proto(sig))
-	if err != nil || s != testUpload || !bytes.Equal(got, sig) {
+	if err != nil || !same(s, testUpload) || !bytes.Equal(got, sig) {
 		t.Errorf("Upload round trip = %+v %x %v, want %+v", s, got, err, testUpload)
 	}
 	// A Delete's size is no part of it, whatever the message carries.
 	a := testDelete.Proto(sig)
 	a.FileSize = 99
-	if s, _, err := FromProto(Delete, a); err != nil || s != testDelete {
+	if s, _, err := FromProto(Delete, a); err != nil || !same(s, testDelete) {
 		t.Errorf("Delete = %+v %v, want %+v", s, err, testDelete)
 	}
 	if testDelete.Proto(sig).GetFileSize() != 0 {
@@ -285,19 +326,19 @@ func TestFromProto(t *testing.T) {
 	// Nor is a HotDownload's.
 	a = testHot.Proto(sig)
 	a.FileSize = 99
-	if s, _, err := FromProto(HotDownload, a); err != nil || s != testHot {
+	if s, _, err := FromProto(HotDownload, a); err != nil || !same(s, testHot) {
 		t.Errorf("HotDownload = %+v %v, want %+v", s, err, testHot)
 	}
 	if testHot.Proto(sig).GetFileSize() != 0 {
 		t.Error("a HotDownload carries a file size")
 	}
-	// The visibility statements travel as a Delete does: a data hash, no size.
+	// The visibility statements travel as a HotDownload does: a data hash, no size.
 	for _, st := range []Statement{testPublish, testPublishObject, testUnpublish, testEndReadGrants} {
 		a := st.Proto(sig)
 		if a.GetFileSize() != 0 {
 			t.Errorf("a %s carries a file size", st.Kind)
 		}
-		if s, got, err := FromProto(st.Kind, a); err != nil || s != st || !bytes.Equal(got, sig) {
+		if s, got, err := FromProto(st.Kind, a); err != nil || !same(s, st) || !bytes.Equal(got, sig) {
 			t.Errorf("%s round trip = %+v %x %v, want %+v", st.Kind, s, got, err, st)
 		}
 		if _, _, err := FromProto(st.Kind, &layoutv1.RelayAuthorization{DataHash: make([]byte, 31)}); !errors.Is(err, ErrInvalid) {
@@ -306,11 +347,11 @@ func TestFromProto(t *testing.T) {
 	}
 }
 
-// The visibility kinds follow KVCall, so no kind before them changes value,
+// The visibility kinds follow List, so no kind before them changes value,
 // and each is named by its EIP-712 type.
 func TestVisibilityKindsNameTheirTypes(t *testing.T) {
-	if Publish != 6 || PublishObject != 7 || Unpublish != 8 || EndReadGrants != 9 {
-		t.Errorf("kinds = %d %d %d %d, want 6 7 8 9", Publish, PublishObject, Unpublish, EndReadGrants)
+	if Publish != 5 || PublishObject != 6 || Unpublish != 7 || EndReadGrants != 8 {
+		t.Errorf("kinds = %d %d %d %d, want 5 6 7 8", Publish, PublishObject, Unpublish, EndReadGrants)
 	}
 	for k, want := range map[Kind]string{Publish: "Publish", PublishObject: "PublishObject", Unpublish: "Unpublish", EndReadGrants: "EndReadGrants"} {
 		if got := k.String(); got != want {
@@ -359,6 +400,332 @@ func TestContentStatementsNeverVerifyAsEachOther(t *testing.T) {
 			if (a == b) != (err == nil && got == addr) {
 				t.Errorf("%s signed, recovered as %s: %s (%v)", a, b, got.Hex(), err)
 			}
+		}
+	}
+}
+
+// LB-06: an Upload names its owner ("" for the signer's own account) and its
+// label, a Delete its label: each is part of what is signed, so statements
+// differing only there have distinct digests, and each travels through
+// Proto and FromProto unchanged.
+func TestUploadStatementCoversOwnerAndLabel(t *testing.T) {
+	if uploadType != "Upload(string owner,bytes label,bytes32 dataHash,uint64 fileSize,uint64 signedAt)" {
+		t.Errorf("Upload type %q", uploadType)
+	}
+	base := Statement{Kind: Upload, DataHash: testUpload.DataHash, FileSize: 7, SignedAt: 1_800_000_000}
+	own, other, labelled := base, base, base
+	other.Owner = testOwner
+	labelled.Label = []byte("zg-kv")
+	sig := bytes.Repeat([]byte{7}, 65)
+	seen := map[common.Hash]bool{}
+	for _, st := range []Statement{own, other, labelled, testUploadForOwner} {
+		seen[testDomain.Digest(st)] = true
+		a := st.Proto(sig)
+		if a.GetOwner() != st.Owner || !bytes.Equal(a.GetLabel(), st.Label) {
+			t.Errorf("%+v carries owner %q, label %x", st, a.GetOwner(), a.GetLabel())
+		}
+		if back, _, err := FromProto(Upload, a); err != nil || !same(back, st) {
+			t.Errorf("round trip of %+v = %+v %v", st, back, err)
+		}
+	}
+	if len(seen) != 4 {
+		t.Errorf("%d distinct digests over 4 statements", len(seen))
+	}
+}
+
+// LB-06: a Delete names its label and no owner: a labelled and an unlabelled
+// Delete differ, and a carried Delete with an owner is invalid.
+func TestDeleteStatementCoversTheLabel(t *testing.T) {
+	if deleteType != "Delete(bytes label,bytes32 dataHash,uint64 signedAt)" {
+		t.Errorf("Delete type %q", deleteType)
+	}
+	unlabelled := testDeleteLabelled
+	unlabelled.Label = nil
+	if testDomain.Digest(testDeleteLabelled) == testDomain.Digest(unlabelled) {
+		t.Error("a labelled and an unlabelled Delete have one digest")
+	}
+	sig := bytes.Repeat([]byte{7}, 65)
+	a := testDeleteLabelled.Proto(sig)
+	if a.GetOwner() != "" || !bytes.Equal(a.GetLabel(), []byte("zg-kv")) {
+		t.Errorf("a Delete carries owner %q, label %x", a.GetOwner(), a.GetLabel())
+	}
+	if back, _, err := FromProto(Delete, a); err != nil || !same(back, testDeleteLabelled) {
+		t.Errorf("round trip = %+v %v", back, err)
+	}
+	a.Owner = testOwner
+	if _, _, err := FromProto(Delete, a); !errors.Is(err, ErrInvalid) {
+		t.Errorf("a Delete with an owner: %v, want ErrInvalid", err)
+	}
+}
+
+// Only an Upload names an owner, and only an Upload, a Delete, a
+// GrantUpload and a RevokeUpload a label: any kind here carried with either
+// is invalid, since its signature covers neither, and Proto carries neither
+// for it.
+func TestOnlyUploadAndDeleteCarryOwnerOrLabel(t *testing.T) {
+	for _, st := range []Statement{testHot, testStanding, testList, testPublish, testPublishObject, testUnpublish, testEndReadGrants} {
+		withOwner := st.Proto(nil)
+		withOwner.Owner = testOwner
+		withLabel := st.Proto(nil)
+		withLabel.Label = []byte("zg-kv")
+		for name, a := range map[string]*layoutv1.RelayAuthorization{"an owner": withOwner, "a label": withLabel} {
+			if _, _, err := FromProto(st.Kind, a); !errors.Is(err, ErrInvalid) {
+				t.Errorf("a %s with %s: %v, want ErrInvalid", st.Kind, name, err)
+			}
+		}
+		st.Owner, st.Label = testOwner, []byte("zg-kv")
+		if a := st.Proto(nil); a.GetOwner() != "" || len(a.GetLabel()) != 0 {
+			t.Errorf("a %s carries owner %q, label %x", st.Kind, a.GetOwner(), a.GetLabel())
+		}
+	}
+}
+
+var (
+	testGrantee       = "0193a8f0-6c1e-7a00-8000-00000000000b"
+	testGrantUpload   = Statement{Kind: GrantUpload, Grantee: testGrantee, Label: []byte("zg-kv"), DailyByteCap: 2 << 20, SignedAt: 1_800_000_000}
+	testRevokeUpload  = Statement{Kind: RevokeUpload, Grantee: testGrantee, Label: []byte("zg-kv"), SignedAt: 1_800_000_000}
+	testListGrants    = Statement{Kind: ListUploadGrants, SignedAt: 1_800_000_000}
+	testGrantStmts    = []Statement{testGrantUpload, testRevokeUpload, testListGrants}
+	testGrantUncapped = Statement{Kind: GrantUpload, Grantee: testGrantee, SignedAt: 1_800_000_000}
+)
+
+// GR-23: the grant statements' types are exactly the overview's, their
+// digests EIP-712's as a wallet computes them, and each recovers its signer.
+func TestGrantStatementsAreEIP712(t *testing.T) {
+	for k, want := range map[Kind]string{
+		GrantUpload:      "GrantUpload(string grantee,bytes label,uint64 dailyByteCap,uint64 signedAt)",
+		RevokeUpload:     "RevokeUpload(string grantee,bytes label,uint64 signedAt)",
+		ListUploadGrants: "ListUploadGrants(uint64 signedAt)",
+	} {
+		got := map[Kind]string{GrantUpload: grantUploadType, RevokeUpload: revokeUploadType, ListUploadGrants: listUploadGrantsType}[k]
+		if got != want {
+			t.Errorf("%s type %q, want %q", k, got, want)
+		}
+	}
+	key, addr := mustKey(t)
+	for _, s := range append(testGrantStmts, testGrantUncapped) {
+		td := apitypes.TypedData{
+			Types: apitypes.Types{
+				"EIP712Domain": {
+					{Name: "name", Type: "string"}, {Name: "version", Type: "string"},
+					{Name: "chainId", Type: "uint256"}, {Name: "verifyingContract", Type: "address"},
+				},
+				"GrantUpload": {
+					{Name: "grantee", Type: "string"}, {Name: "label", Type: "bytes"},
+					{Name: "dailyByteCap", Type: "uint64"}, {Name: "signedAt", Type: "uint64"},
+				},
+				"RevokeUpload":     {{Name: "grantee", Type: "string"}, {Name: "label", Type: "bytes"}, {Name: "signedAt", Type: "uint64"}},
+				"ListUploadGrants": {{Name: "signedAt", Type: "uint64"}},
+			},
+			PrimaryType: s.Kind.String(),
+			Domain: apitypes.TypedDataDomain{
+				Name: Name, Version: Version,
+				ChainId:           (*math.HexOrDecimal256)(new(big.Int).SetUint64(testDomain.ChainID)),
+				VerifyingContract: testDomain.VerifyingContract.Hex(),
+			},
+			Message: apitypes.TypedDataMessage{"signedAt": new(big.Int).SetUint64(s.SignedAt)},
+		}
+		if s.Kind != ListUploadGrants {
+			td.Message["grantee"], td.Message["label"] = s.Grantee, hexutil.Bytes(s.Label)
+		}
+		if s.Kind == GrantUpload {
+			td.Message["dailyByteCap"] = new(big.Int).SetUint64(s.DailyByteCap)
+		}
+		want, _, err := apitypes.TypedDataAndHash(td)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := testDomain.Digest(s); !bytes.Equal(got[:], want) {
+			t.Errorf("%s digest = %x, want EIP-712's %x", s.Kind, got, want)
+		}
+		sig, err := Sign(testDomain, s, key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, err := Recover(testDomain, s, sig); err != nil || got != addr {
+			t.Errorf("%s recovers %s (%v), want %s", s.Kind, got, err, addr)
+		}
+	}
+}
+
+// GR-23: grantee, label and cap are each part of what a GrantUpload signs,
+// grantee and label of a RevokeUpload's; each grant statement travels
+// through Proto and FromProto unchanged, with no data hash or file size.
+func TestGrantStatementsRoundTrip(t *testing.T) {
+	otherGrantee, otherLabel, otherCap := testGrantUpload, testGrantUpload, testGrantUpload
+	otherGrantee.Grantee = testOwner
+	otherLabel.Label = []byte("zg-kw")
+	otherCap.DailyByteCap++
+	revokeOther := testRevokeUpload
+	revokeOther.Label = nil
+	seen := map[common.Hash]bool{}
+	all := []Statement{testGrantUpload, otherGrantee, otherLabel, otherCap, testGrantUncapped, testRevokeUpload, revokeOther, testListGrants}
+	for _, s := range all {
+		seen[testDomain.Digest(s)] = true
+	}
+	if len(seen) != len(all) {
+		t.Errorf("%d distinct digests over %d statements", len(seen), len(all))
+	}
+	sig := bytes.Repeat([]byte{7}, 65)
+	for _, s := range testGrantStmts {
+		a := s.Proto(sig)
+		if len(a.GetDataHash()) != 0 || a.GetFileSize() != 0 || a.GetOwner() != "" {
+			t.Errorf("%s carries data hash %x, size %d, owner %q", s.Kind, a.GetDataHash(), a.GetFileSize(), a.GetOwner())
+		}
+		if a.GetGrantee() != s.Grantee || !bytes.Equal(a.GetLabel(), s.Label) || a.GetDailyByteCap() != s.DailyByteCap {
+			t.Errorf("%s carries grantee %q, label %x, cap %d", s.Kind, a.GetGrantee(), a.GetLabel(), a.GetDailyByteCap())
+		}
+		if back, got, err := FromProto(s.Kind, a); err != nil || !same(back, s) || !bytes.Equal(got, sig) {
+			t.Errorf("%s round trip = %+v %x %v", s.Kind, back, got, err)
+		}
+		for name, bad := range map[string]*layoutv1.RelayAuthorization{
+			"a data hash": {DataHash: make([]byte, 32), SignedAt: 1},
+			"a file size": {FileSize: 1, SignedAt: 1},
+			"an owner":    {Owner: testOwner, SignedAt: 1},
+		} {
+			if _, _, err := FromProto(s.Kind, bad); !errors.Is(err, ErrInvalid) {
+				t.Errorf("a %s with %s: %v, want ErrInvalid", s.Kind, name, err)
+			}
+		}
+	}
+}
+
+// GR-23: only a GrantUpload and a RevokeUpload name a grantee, only a
+// GrantUpload a cap, and a ListUploadGrants no label: any other kind carried
+// with one is invalid, and Proto carries none for it.
+func TestOnlyGrantStatementsCarryGranteeOrCap(t *testing.T) {
+	kinds := []Statement{testUpload, testDelete, testHot, testStanding, testList, testPublish, testPublishObject,
+		testUnpublish, testEndReadGrants, testRevokeUpload, testListGrants}
+	for _, st := range kinds {
+		withCap := st.Proto(nil)
+		withCap.DailyByteCap = 1
+		bad := map[string]*layoutv1.RelayAuthorization{"a cap": withCap}
+		if st.Kind != RevokeUpload {
+			withGrantee := st.Proto(nil)
+			withGrantee.Grantee = testGrantee
+			bad["a grantee"] = withGrantee
+		}
+		for name, a := range bad {
+			if _, _, err := FromProto(st.Kind, a); !errors.Is(err, ErrInvalid) {
+				t.Errorf("a %s with %s: %v, want ErrInvalid", st.Kind, name, err)
+			}
+		}
+		if st.Kind != RevokeUpload {
+			st.Grantee = testGrantee
+		}
+		st.DailyByteCap = 1
+		if a := st.Proto(nil); (st.Kind != RevokeUpload && a.GetGrantee() != "") || a.GetDailyByteCap() != 0 {
+			t.Errorf("a %s carries grantee %q, cap %d", st.Kind, a.GetGrantee(), a.GetDailyByteCap())
+		}
+	}
+	withLabel := testListGrants.Proto(nil)
+	withLabel.Label = []byte("zg-kv")
+	if _, _, err := FromProto(ListUploadGrants, withLabel); !errors.Is(err, ErrInvalid) {
+		t.Errorf("a ListUploadGrants with a label: %v, want ErrInvalid", err)
+	}
+}
+
+// The grant kinds follow ReadObject, so no kind before them changes value,
+// and each is named by its EIP-712 type; ListUploadGrants and List differ
+// in their type hashes alone, and neither's signature verifies as the other.
+func TestGrantKindsNameTheirTypes(t *testing.T) {
+	if GrantUpload != 11 || RevokeUpload != 12 || ListUploadGrants != 13 {
+		t.Errorf("kinds = %d %d %d, want 11 12 13", GrantUpload, RevokeUpload, ListUploadGrants)
+	}
+	for k, want := range map[Kind]string{GrantUpload: "GrantUpload", RevokeUpload: "RevokeUpload", ListUploadGrants: "ListUploadGrants"} {
+		if got := k.String(); got != want {
+			t.Errorf("String = %q, want %q", got, want)
+		}
+	}
+	key, signer := mustKey(t)
+	sig, err := Sign(testDomain, Statement{Kind: ListUploadGrants, SignedAt: 9}, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := Recover(testDomain, Statement{Kind: List, SignedAt: 9}, sig); got == signer {
+		t.Fatal("a ListUploadGrants signature recovers to its signer as a List")
+	}
+}
+
+var testListUploads = Statement{Kind: ListUploads, Label: []byte("zg-kv"), SignedAt: 1_800_000_000}
+
+// LU-16: a ListUploads's type is exactly the overview's, its digest
+// EIP-712's as a wallet computes it, and it recovers its signer.
+func TestListUploadsStatementIsEIP712(t *testing.T) {
+	if listUploadsType != "ListUploads(bytes label,uint64 signedAt)" {
+		t.Errorf("ListUploads type %q", listUploadsType)
+	}
+	if ListUploads != 14 || ListUploads.String() != "ListUploads" {
+		t.Errorf("kind %d %q, want 14 ListUploads", ListUploads, ListUploads)
+	}
+	td := apitypes.TypedData{
+		Types: apitypes.Types{
+			"EIP712Domain": {
+				{Name: "name", Type: "string"}, {Name: "version", Type: "string"},
+				{Name: "chainId", Type: "uint256"}, {Name: "verifyingContract", Type: "address"},
+			},
+			"ListUploads": {{Name: "label", Type: "bytes"}, {Name: "signedAt", Type: "uint64"}},
+		},
+		PrimaryType: "ListUploads",
+		Domain: apitypes.TypedDataDomain{
+			Name: Name, Version: Version,
+			ChainId:           (*math.HexOrDecimal256)(new(big.Int).SetUint64(testDomain.ChainID)),
+			VerifyingContract: testDomain.VerifyingContract.Hex(),
+		},
+		Message: apitypes.TypedDataMessage{
+			"label":    hexutil.Bytes(testListUploads.Label),
+			"signedAt": new(big.Int).SetUint64(testListUploads.SignedAt),
+		},
+	}
+	want, _, err := apitypes.TypedDataAndHash(td)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := testDomain.Digest(testListUploads); !bytes.Equal(got[:], want) {
+		t.Errorf("digest = %x, want EIP-712's %x", got, want)
+	}
+	key, addr := mustKey(t)
+	sig, err := Sign(testDomain, testListUploads, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := Recover(testDomain, testListUploads, sig); err != nil || got != addr {
+		t.Errorf("recovers %s (%v), want %s", got, err, addr)
+	}
+	if got, _ := Recover(testDomain, Statement{Kind: List, SignedAt: testListUploads.SignedAt}, sig); got == addr {
+		t.Error("a ListUploads signature recovers to its signer as a List")
+	}
+}
+
+// LU-16: the label is part of what a ListUploads signs, and it travels
+// through Proto and FromProto unchanged with no owner, data hash, file
+// size, grantee or cap; one carried with any of them is invalid.
+func TestListUploadsStatementRoundTrip(t *testing.T) {
+	other := testListUploads
+	other.Label = []byte("zg-kw")
+	if testDomain.Digest(testListUploads) == testDomain.Digest(other) {
+		t.Error("ListUploads under two labels have one digest")
+	}
+	sig := bytes.Repeat([]byte{7}, 65)
+	a := testListUploads.Proto(sig)
+	if len(a.GetDataHash()) != 0 || a.GetFileSize() != 0 || a.GetOwner() != "" || a.GetGrantee() != "" || a.GetDailyByteCap() != 0 {
+		t.Errorf("a ListUploads carries %+v", a)
+	}
+	if !bytes.Equal(a.GetLabel(), testListUploads.Label) {
+		t.Errorf("a ListUploads carries label %x", a.GetLabel())
+	}
+	if back, got, err := FromProto(ListUploads, a); err != nil || !same(back, testListUploads) || !bytes.Equal(got, sig) {
+		t.Errorf("round trip = %+v %x %v", back, got, err)
+	}
+	for name, bad := range map[string]*layoutv1.RelayAuthorization{
+		"a data hash": {Label: []byte("zg-kv"), DataHash: make([]byte, 32), SignedAt: 1},
+		"a file size": {Label: []byte("zg-kv"), FileSize: 1, SignedAt: 1},
+		"an owner":    {Label: []byte("zg-kv"), Owner: testOwner, SignedAt: 1},
+		"a grantee":   {Label: []byte("zg-kv"), Grantee: testGrantee, SignedAt: 1},
+		"a cap":       {Label: []byte("zg-kv"), DailyByteCap: 1, SignedAt: 1},
+	} {
+		if _, _, err := FromProto(ListUploads, bad); !errors.Is(err, ErrInvalid) {
+			t.Errorf("a ListUploads with %s: %v, want ErrInvalid", name, err)
 		}
 	}
 }

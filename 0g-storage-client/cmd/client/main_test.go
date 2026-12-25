@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -230,7 +231,7 @@ func TestDescribeFileCopies(t *testing.T) {
 		ChunkHashes: make([]byte, 3*32),
 		Copies:      []*layoutv1.FileCopy{{FileId: 4}, {FileId: 9}},
 	}
-	got := describeFileCopies(hash, resp)
+	got := describeFileCopies(hash, nil, resp)
 	for _, want := range []string{"hash=" + hex.EncodeToString(hash), "size=320", "chunks=3", "AVAILABLE", "fileIds=4,9"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("describeFileCopies = %q, want it to contain %q", got, want)
@@ -601,5 +602,87 @@ func TestAddressRequiresAKey(t *testing.T) {
 	var stdout, stderr strings.Builder
 	if code := runAddress(nil, &stdout, &stderr); code != 2 || !strings.Contains(stderr.String(), "-user-key") {
 		t.Fatalf("address with no key: exit %d, stderr %q; want 2 naming -user-key", code, stderr.String())
+	}
+}
+
+// ── labels (LB-31) ──────────────────────────────────────────────────────────
+
+// LB-31: upload -owner -label reaches the relayer as the begin's owner and
+// label, signed; a label longer than layout.MaxLabelSize, or one with
+// -object or -public (an object's pieces and a publish address unlabelled
+// files alone), is the usage error 2, before any request.
+func TestUploadFlagsOwnerLabel(t *testing.T) {
+	f := relayfake.New(t)
+	file, _, key, user := relayedFile(t, "a labelled file")
+	code, stdout, stderr := runVerb(upload, append(relayerArgs(f), "-file", file, "-user-key", key, "-owner", testOwner, "-label", "zg-kv")...)
+	if code != 0 || !strings.Contains(stdout, "fileId=1 available") {
+		t.Fatalf("exit %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+	if u := f.Upload(1); u.User.Hex() != user || u.Owner != testOwner || string(u.Label) != "zg-kv" {
+		t.Fatalf("upload = %s's for %q labelled %q; want %s's for %s labelled zg-kv", u.User.Hex(), u.Owner, u.Label, user, testOwner)
+	}
+	calls := len(f.Calls())
+	for name, extra := range map[string][]string{
+		"33-byte label": {"-label", strings.Repeat("x", 33)},
+		"-object":       {"-label", "zg-kv", "-object"},
+		"-public":       {"-owner", testOwner, "-public"},
+	} {
+		code, _, stderr := runVerb(upload, append(append(relayerArgs(f), "-file", file, "-user-key", key), extra...)...)
+		if code != 2 {
+			t.Errorf("%s: exit %d, stderr %q; want the usage error 2", name, code, stderr)
+		}
+	}
+	if n := len(f.Calls()); n != calls {
+		t.Fatalf("the relayer saw %d more calls, want none", n-calls)
+	}
+}
+
+// hashLayout answers every lookup by hash with a copy in file 5, recording
+// the requests.
+type hashLayout struct {
+	layoutv1.UnimplementedLayoutServiceServer
+	mu   sync.Mutex
+	reqs []*layoutv1.GetFileByHashRequest
+}
+
+func (l *hashLayout) GetFileByHash(_ context.Context, req *layoutv1.GetFileByHashRequest) (*layoutv1.GetFileByHashResponse, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.reqs = append(l.reqs, req)
+	return &layoutv1.GetFileByHashResponse{FileSize: 4, ChunkSize: 4, ChunkHashes: make([]byte, 32), Copies: []*layoutv1.FileCopy{{FileId: 5}}}, nil
+}
+
+// LB-31: file-status -hash -label looks the hash up under the label, its
+// UTF-8 bytes, and says so; -label with -file, which names one file
+// already, is the usage error 2.
+func TestFileStatusLabel(t *testing.T) {
+	key, _ := testKeyHex(t)
+	path := keyFile(t, key, 0o600)
+	l := &hashLayout{}
+	addr := serveFakeLayout(t, l)
+	hash := strings.Repeat("ab", 32)
+	var stdout, stderr strings.Builder
+	code := runFileStatus([]string{"-layout", addr, "-insecure-transport", "-user-key", path, "-hash", hash, "-label", "zg-kv"}, &stdout, &stderr)
+	if code != 0 || !strings.Contains(stdout.String(), `label="zg-kv" fileIds=5`) {
+		t.Fatalf("exit %d, stdout %q, stderr %q; want file 5 under label zg-kv", code, stdout.String(), stderr.String())
+	}
+	if len(l.reqs) != 1 || string(l.reqs[0].GetLabel()) != "zg-kv" || hex.EncodeToString(l.reqs[0].GetDataHash()) != hash {
+		t.Fatalf("lookups = %v, want one of the hash labelled zg-kv", l.reqs)
+	}
+	stderr.Reset()
+	if code := runFileStatus([]string{"-layout", addr, "-insecure-transport", "-user-key", path, "-file", "5", "-label", "zg-kv"}, io.Discard, &stderr); code != 2 {
+		t.Fatalf("-file with -label: exit %d, stderr %q; want the usage error 2", code, stderr.String())
+	}
+}
+
+// A file's status names its owner, and its label when it has one.
+func TestDescribeFileStatusNamesOwnerAndLabel(t *testing.T) {
+	resp := &layoutv1.GetFileResponse{User: "0xabc", Owner: testOwner, Status: layoutv1.FileStatus_FILE_STATUS_AVAILABLE}
+	if got := describeFileStatus(7, resp); !strings.Contains(got, " owner="+testOwner) || strings.Contains(got, "label=") {
+		t.Errorf("unlabelled: describeFileStatus = %q, want the owner and no label", got)
+	}
+	resp.Label = []byte("zg-kv")
+	if got := describeFileStatus(7, resp); !strings.Contains(got, " owner="+testOwner+` label="zg-kv"`) {
+		t.Errorf("labelled: describeFileStatus = %q, want the owner and the label", got)
 	}
 }

@@ -1,13 +1,27 @@
 import type { Client } from "@connectrpc/connect";
-import { StorageError } from "./errors.js";
+import { StorageError, UsageError } from "./errors.js";
 import type { GetLayoutResponse, LayoutService } from "./gen/layout/v1/layout_pb.js";
 
 // The limits every peer derives from the layout package's constants
 // (testdata/conformance/limits.json): a message carries one chunk plus
-// framing, and a file at most so many chunks.
+// framing, a file at most so many chunks, and an upload's label at most so
+// many bytes (empty is no label).
 export const MAX_CHUNK_SIZE = 4 * 1024 * 1024;
 export const MAX_MESSAGE_SIZE = MAX_CHUNK_SIZE + 64 * 1024;
 export const MAX_CHUNKS_PER_FILE = 58254;
+export const MAX_LABEL_SIZE = 32;
+
+// Label is an upload's label as a caller names it: its bytes, or text taken
+// as its UTF-8 bytes; empty for none. The layout reads it as opaque bytes.
+export type Label = Uint8Array | string;
+
+// labelOf is label's bytes, empty when absent; one of more than
+// MAX_LABEL_SIZE bytes is a UsageError, before anything is sent.
+export function labelOf(label: Label | undefined): Uint8Array {
+  const b = typeof label === "string" ? new TextEncoder().encode(label) : label ?? new Uint8Array();
+  if (b.length > MAX_LABEL_SIZE) throw new UsageError(`a label is at most ${MAX_LABEL_SIZE} bytes, not ${b.length}`);
+  return b;
+}
 // The largest page of a user's files ListFiles answers (ListFilesRequest).
 export const MAX_LIST_LIMIT = 1000;
 
@@ -80,7 +94,8 @@ export function firstReplica(pos: bigint, r: number): number {
 }
 
 export type LayoutApi = Pick<Client<typeof LayoutService>,
-  "getLayout" | "nextTokens" | "submitUpload" | "completeUpload" | "getFile" | "getFileByHash" | "deleteFile" | "listFiles" | "getStanding" | "getPrices" | "setFileVisibility" | "endReadGrants">;
+  "getLayout" | "nextTokens" | "submitUpload" | "completeUpload" | "getFile" | "getFileByHash" | "deleteFile" | "listFiles" | "getStanding" | "getPrices" | "setFileVisibility" | "endReadGrants"
+  | "grantUpload" | "revokeUpload" | "listUploadGrants" | "listUploads">;
 
 // Placement is the client's layout cache. A refresh never moves it to an
 // older epoch: refreshes in flight at once may be answered in either order.

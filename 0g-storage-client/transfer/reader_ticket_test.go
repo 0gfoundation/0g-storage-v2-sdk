@@ -234,7 +234,7 @@ func TestChainRead_DefectFailsTheRead(t *testing.T) {
 				&layoutv1.FileCopy{FileId: 100, Positions: []uint64{100}, Tickets: []*layoutv1.ReadTicket{tk(100, 1, "zero", later)}},
 				&layoutv1.FileCopy{FileId: 101, Positions: []uint64{200}, Tickets: []*layoutv1.ReadTicket{tk(200, 1, "one", later)}})
 			srv.serveByHash(hash, resp)
-			f, err := c.FileByHash(context.Background(), hash)
+			f, err := c.FileByHash(context.Background(), hash, nil)
 			if err != nil {
 				t.Fatal(err)
 			}

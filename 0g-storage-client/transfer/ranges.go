@@ -11,8 +11,9 @@ import (
 	layoutv1 "github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-common/proto/gen/layoutv1"
 )
 
-// FileInfo is a stored file as the layout lists it by data hash, its chunk
-// hashes checked against that hash: what its ranges are read from, and, from a
+// FileInfo is a stored file as the layout lists it by data hash
+// (FileByHash) or a listing names it (ListedFile), its chunk hashes checked
+// against that hash: what its ranges are read from, and, from a
 // layout that mints them, each copy's node read tickets, which ReadRange
 // sends.
 type FileInfo struct {
@@ -20,7 +21,7 @@ type FileInfo struct {
 	FileSize  int64
 	ChunkSize int64
 	// FileIDs are its AVAILABLE copies, oldest first: any user's upload of
-	// the same content.
+	// the same content under the label looked up; a listed upload's one.
 	FileIDs []uint64
 
 	leaves  []datahash.Hash
@@ -38,19 +39,19 @@ func (f FileInfo) Leaves() []datahash.Hash {
 // ErrRangeNotSatisfiable is a byte range not within the file.
 var ErrRangeNotSatisfiable = errors.New("transfer: the range is not within the file")
 
-// FileByHash looks the stored file whose data hash is dataHash up, riding out
-// a layout restart: the layout's GetFileByHash, whose chunk-hash list is
-// refused unless it produces dataHash. A hash with no AVAILABLE copy fails
+// FileByHash looks the stored file whose data hash is dataHash, under label
+// (nil for unlabelled files), up, riding out a layout restart: the layout's
+// GetFileByHash, whose chunk-hash list is refused unless it produces dataHash. A hash with no AVAILABLE copy fails
 // with the layout's NotFound. Nothing is cached: a file deleted is not found
 // from then on.
-func (c *Client) FileByHash(ctx context.Context, dataHash []byte) (FileInfo, error) {
+func (c *Client) FileByHash(ctx context.Context, dataHash, label []byte) (FileInfo, error) {
 	if err := c.pool.checkOpen(); err != nil {
 		return FileInfo{}, err
 	}
 	var resp *layoutv1.GetFileByHashResponse
 	if err := retryControlPlane(ctx, c.opts, "find by hash", isTransient, func(rc context.Context) error {
 		var err error
-		resp, err = c.svc.GetFileByHash(rc, &layoutv1.GetFileByHashRequest{DataHash: dataHash})
+		resp, err = c.svc.GetFileByHash(rc, &layoutv1.GetFileByHashRequest{DataHash: dataHash, Label: label})
 		return err
 	}); err != nil {
 		return FileInfo{}, fmt.Errorf("transfer: find %x: %w", dataHash, err)
@@ -74,13 +75,40 @@ func (c *Client) FileByHash(ctx context.Context, dataHash []byte) (FileInfo, err
 	return f, nil
 }
 
-// ReadRange writes bytes [offset, offset+length) of f, which FileByHash
-// answered, to w: the chunks the range covers are read from f's copies, each
+// ListedFile is the Available upload u, as a listing named it, read as
+// ReadRange reads a file: its one copy at u.Positions, its leaves checked
+// against u.DataHash at the layout's chunk size (read from the layout the
+// Client holds, or from the layout when it holds none), and no ticket held,
+// so each range's first read asks GetReadTickets for it, as a log reader
+// reads its labels' uploads (kv-replay-design.md §4 S6). A pending row is
+// refused: only the layout decides its fate, and it has no positions yet.
+func (c *Client) ListedFile(ctx context.Context, u ListedUpload) (FileInfo, error) {
+	if !u.Available {
+		return FileInfo{}, fmt.Errorf("transfer: listed file %d: pending, not available", u.FileID)
+	}
+	chunkSize, err := c.pc.ChunkSize(ctx)
+	if err != nil {
+		return FileInfo{}, fmt.Errorf("transfer: listed file %d: %w", u.FileID, err)
+	}
+	leaves, err := datahash.Verify(u.DataHash[:], chunkSize, u.FileSize, datahash.Pack(u.ChunkHashes))
+	if err != nil {
+		return FileInfo{}, fmt.Errorf("transfer: listed file %d: %w", u.FileID, err)
+	}
+	if len(u.Positions) != len(leaves) {
+		return FileInfo{}, fmt.Errorf("transfer: listed file %d: %d positions for %d chunks", u.FileID, len(u.Positions), len(leaves))
+	}
+	dataHash := u.DataHash[:]
+	return FileInfo{DataHash: dataHash, FileSize: u.FileSize, ChunkSize: chunkSize, FileIDs: []uint64{u.FileID}, leaves: leaves,
+		copies: [][]uint64{slices.Clone(u.Positions)}, tickets: []*copyTickets{askingCopyTickets(c, u.FileID, dataHash)}}, nil
+}
+
+// ReadRange writes bytes [offset, offset+length) of f, which FileByHash or
+// ListedFile answered, to w: the chunks the range covers are read from f's copies, each
 // checked whole against its leaf before any of its bytes reach w, and trimmed
 // to the range. A chunk that fails on one replica is read from the next, then
 // from the same chunk of the next copy; one no replica of any copy can serve
 // fails with ErrChunkUnavailable. A FileInfo whose chunk hashes do not cover
-// its chunks (one FileByHash did not answer) is refused, and a range not
+// its chunks (one FileByHash or ListedFile did not answer) is refused, and a range not
 // within the file is ErrRangeNotSatisfiable, both before any read. It places
 // positions from the layout the Client holds.
 func (c *Client) ReadRange(ctx context.Context, f FileInfo, offset, length int64, w io.Writer) error {

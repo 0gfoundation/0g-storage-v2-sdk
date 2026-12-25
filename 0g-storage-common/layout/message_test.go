@@ -8,22 +8,17 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-common/datahash"
-	"github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-common/proto/gen/kvv1"
 	"github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-common/proto/gen/layoutv1"
 	"github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-common/proto/gen/storagev1"
 )
 
-// maxCommitKeys is the [kv] max_commit_keys default the KV messages are sized
-// at; the layout's config refuses a larger value whose Commit would not fit.
-const maxCommitKeys = 10_000
-
 // The message-shape constants are the spec's (private-reads-design.md §4.3,
-// §10.3, §10.6): a change is a protocol change, made here and in the spec
+// §10.3): a change is a protocol change, made here and in the spec
 // together.
 func TestMessageShapeConstants(t *testing.T) {
-	if MaxCopiesPerLookup != 4 || MaxTicketsPerCopy != 32 || MaxTicketsPerPage != 128 || MaxPublicCandidates != 32 {
-		t.Fatalf("copies %d, tickets per copy %d, tickets per page %d, public candidates %d; want 4, 32, 128, 32",
-			MaxCopiesPerLookup, MaxTicketsPerCopy, MaxTicketsPerPage, MaxPublicCandidates)
+	if MaxCopiesPerLookup != 4 || MaxTicketsPerCopy != 32 || MaxPublicCandidates != 32 {
+		t.Fatalf("copies %d, tickets per copy %d, public candidates %d; want 4, 32, 32",
+			MaxCopiesPerLookup, MaxTicketsPerCopy, MaxPublicCandidates)
 	}
 }
 
@@ -64,17 +59,10 @@ func TestMaxChunksPerFileFitsEveryMessageListingAFile(t *testing.T) {
 		lens[i] = MaxChunkSize
 	}
 	user := "0x" + strings.Repeat("f", 40)
-	// A KV record names at most one stream per key it writes, and a commit
-	// writes at most max_commit_keys keys (default 10,000).
-	streams := make([][]byte, maxCommitKeys)
-	for i := range streams {
-		streams[i] = make([]byte, 16)
-	}
 	for name, m := range map[string]proto.Message{
 		"CompleteUploadRequest": &layoutv1.CompleteUploadRequest{FileId: math.MaxUint64, Positions: widest},
 		"SubmitUploadRequest": &layoutv1.SubmitUploadRequest{
 			User: user, FileSize: math.MaxInt64, DataHash: hashes[:datahash.Size], ChunkHashes: hashes,
-			Kv: &layoutv1.KVRecordSpec{Streams: streams},
 		},
 		"GetFileResponse": &layoutv1.GetFileResponse{
 			User: user, FileSize: math.MaxInt64, DataHash: hashes[:datahash.Size],
@@ -88,50 +76,6 @@ func TestMaxChunksPerFileFitsEveryMessageListingAFile(t *testing.T) {
 		if size := proto.Size(m); size > MaxMessageSize {
 			t.Errorf("%s for a file of %d chunks encodes to %d bytes, above MaxMessageSize (%d)",
 				name, n, size, MaxMessageSize)
-		}
-	}
-}
-
-// A Commit names at most max_commit_keys key hashes, read and written; at its
-// widest every key sits in a stream of its own. A KVSync page and a Commit
-// reply carry whole log entries, each with its record's positions and chunk
-// hashes, so their pages are bounded by bytes with at least one entry: the one
-// entry of a record of MaxChunksPerFile chunks must fit on its own. That entry
-// also carries every count a commit names, its tag, and a whole page's
-// MaxTicketsPerPage read tickets, more than one entry carries
-// (MaxTicketsPerCopy, private-reads-design.md §11.2); the page's own bound by
-// bytes is the layout's.
-func TestKVMessagesFitMaxMessageSize(t *testing.T) {
-	keys := make([]*kvv1.StreamKeys, maxCommitKeys)
-	counts := make([]*kvv1.StreamBytes, maxCommitKeys)
-	for i := range keys {
-		keys[i] = &kvv1.StreamKeys{Stream: make([]byte, 16), Keys: [][]byte{make([]byte, 16)}}
-		counts[i] = &kvv1.StreamBytes{Stream: make([]byte, 16), Bytes: math.MaxUint64}
-	}
-	commit := &kvv1.CommitRequest{
-		Record: math.MaxUint64, FormatVersion: math.MaxUint32, Snapshot: math.MaxUint64,
-		Reads: keys, Writes: keys, Counts: counts,
-	}
-
-	n := MaxChunksPerFile
-	positions := make([]uint64, n)
-	for i := range positions {
-		positions[i] = math.MaxUint64
-	}
-	entry := &kvv1.LogEntry{
-		Commit: math.MaxUint64, Kind: kvv1.EntryKind_ENTRY_KIND_COMMIT, Record: math.MaxUint64,
-		DataHash: make([]byte, datahash.Size), Size: math.MaxInt64, Positions: positions,
-		ChunkHashes: make([]byte, n*datahash.Size), CommitterPrincipal: "0x" + strings.Repeat("f", 40),
-		FormatVersion: math.MaxUint32, Counts: counts, WriteKeysHash: make([]byte, 32), Tag: make([]byte, 16),
-		Tickets: widestTickets(MaxTicketsPerPage),
-	}
-	for name, m := range map[string]proto.Message{
-		"CommitRequest":  commit,
-		"KVSyncResponse": &kvv1.KVSyncResponse{Entries: []*kvv1.LogEntry{entry}, Last: math.MaxUint64, FromTag: make([]byte, 16)},
-		"CommitResponse": &kvv1.CommitResponse{Outcome: kvv1.Outcome_OUTCOME_COMMITTED, Commit: math.MaxUint64, Entries: []*kvv1.LogEntry{entry}},
-	} {
-		if size := proto.Size(m); size > MaxMessageSize {
-			t.Errorf("%s encodes to %d bytes, above MaxMessageSize (%d)", name, size, MaxMessageSize)
 		}
 	}
 }

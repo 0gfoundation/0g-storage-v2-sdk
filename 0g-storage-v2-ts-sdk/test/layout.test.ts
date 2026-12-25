@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { create } from "@bufbuild/protobuf";
 import { GetLayoutResponseSchema } from "../src/gen/layout/v1/layout_pb.js";
-import { MAX_CHUNKS_PER_FILE, MAX_MESSAGE_SIZE, Placement, firstReplica, nodesOf, project, type Layout } from "../src/layout.js";
+import { MAX_CHUNKS_PER_FILE, MAX_LABEL_SIZE, MAX_MESSAGE_SIZE, Placement, firstReplica, nodesOf, project, type Layout } from "../src/layout.js";
 import { vector } from "./support/vectors.js";
 
 interface JsonNode { provider_id: number | bigint; endpoint: string }
@@ -46,6 +46,12 @@ describe("the limits, against limits.json", () => {
     const limits = vector<{ max_message_size: number; max_chunks_per_file: number }>("testdata/conformance/limits.json");
     expect(MAX_MESSAGE_SIZE).toBe(limits.max_message_size);
     expect(MAX_CHUNKS_PER_FILE).toBe(limits.max_chunks_per_file);
+  });
+  // LB-02: the upload label bound, as Go's layout.MaxLabelSize.
+  it("MAX_LABEL_SIZE matches limits.json", () => {
+    const limits = vector<{ max_label_size: number }>("testdata/conformance/limits.json");
+    expect(MAX_LABEL_SIZE).toBe(32);
+    expect(MAX_LABEL_SIZE).toBe(limits.max_label_size);
   });
 });
 

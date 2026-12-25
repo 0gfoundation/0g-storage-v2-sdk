@@ -5,12 +5,16 @@ import { NAME, VERSION, digest, type Domain, type Statement } from "../../src/re
 import { recoverSigner } from "./sigs.js";
 import { hex, unhex } from "./vectors.js";
 
-// FakeUpload is an upload as the fake relayer keeps it: where each stored
+// FakeUpload is an upload as the fake relayer keeps it: whom it is for, where each stored
 // chunk is and its bytes, the positions issued to the file, and how many
 // permissions were minted for it (each begin mints one).
 export interface FakeUpload {
   fileId: bigint;
   user: string;
+  // The owner and the label its begin named and signed: "" and empty for
+  // the signer's own unlabelled upload.
+  owner: string;
+  label: Uint8Array;
   dataHash: Uint8Array;
   size: bigint;
   leaves: Uint8Array[];
@@ -59,6 +63,18 @@ export interface FakeVisibility {
   object: boolean;
   changedAt: number;
   grantsCutoff: number;
+}
+
+// FakeGrant is an upload grant as the fake keeps it: the signer who made
+// it, its grantee and label, its daily cap (0 uncapped), when it was first
+// made, unix seconds, and the bytes admitted under it today.
+export interface FakeGrant {
+  user: string;
+  grantee: string;
+  label: Uint8Array;
+  dailyByteCap: bigint;
+  createdAt: number;
+  usedToday: bigint;
 }
 
 // VisibilityKind is the statement a visibility request is signed with.
@@ -126,8 +142,10 @@ export interface FakeHotNode {
 // FakeRelayer is the relayer's HTTP API in memory, over a layout it models
 // simply: it checks every statement's signature and freshness on its own
 // clock, a part's permission and its chunks against their leaves, and
-// probes a completion with the moved map it is given. It hands tickets for
-// its hot nodes, the first added that a request does not avoid.
+// probes a completion with the moved map it is given. A file is its
+// uploader's under the owner and label its begin named; every by-hash call
+// but a delete, and the listing, address unlabelled files only. It hands
+// tickets for its hot nodes, the first added that a request does not avoid.
 export class FakeRelayer {
   chunkSize = 4n;
   maxFileSize = 1n << 30n;
@@ -146,6 +164,9 @@ export class FakeRelayer {
   partsInFlight = 0;
   maxPartsInFlight = 0;
   onBegin: ((u: FakeUpload) => void) | undefined;
+  // beginRefusal, when set, refuses every signed begin before it registers
+  // anything, as the layout refusing the submit does.
+  beginRefusal: Refusal | undefined;
   // onBegun may change a begin's answer before it is sent.
   onBegun: ((a: Record<string, unknown>) => void) | undefined;
   // onWritten may change a part's answer, or what a part that ended early
@@ -154,6 +175,12 @@ export class FakeRelayer {
   onPart: ((u: FakeUpload, from: number, n: number) => PartPlan | undefined) | undefined;
   onComplete: ((u: FakeUpload) => Refusal | undefined) | undefined;
   onDelete: (() => Refusal | undefined) | undefined;
+  // plain404, when set, answers each route ("GET /v1/info") it matches
+  // with a plain-text 404, as a server in front of the relayer would.
+  plain404: RegExp | undefined;
+  // What each delete named beyond its hash: its label (empty for none) and
+  // the file id it expected (0 for none).
+  readonly deleteAsks: { label: Uint8Array; expectedFileId: bigint }[] = [];
   readonly hotNodes: FakeHotNode[] = [];
   // Each ticket request, as it came.
   readonly ticketAsks: TicketAsk[] = [];
@@ -190,6 +217,19 @@ export class FakeRelayer {
   // to one request in turn.
   prices: Record<string, unknown> = { storageMicrosPerTibHour: 0, hotMicrosPerGib: 0, replicas: 0 };
   readonly pricesRefusals: Refusal[] = [];
+  // The upload grants made, in the order first made; each grant or revoke
+  // as it came, its signer recovered from the statement over its grantee,
+  // label and cap; each listing's query; at most grantsPageSize grants a
+  // page; onGrantsPage may change a page before it is sent.
+  readonly grants: FakeGrant[] = [];
+  readonly grantAsks: { user: string; method: string; grantee: string; query: string; body: string }[] = [];
+  readonly listGrantAsks: string[] = [];
+  grantsPageSize = 1000;
+  onGrantsPage: ((a: { grants: unknown[]; more: boolean }) => void) | undefined;
+  // What GET /v1/uploads answers, and each listing as it came, its signer
+  // recovered from the statement over its label.
+  uploadListing: Record<string, unknown> = { uploads: [], completeThrough: "0", state: "active", erasedThrough: "0", registryId: "00".repeat(16) };
+  readonly uploadsAsks: { user: string; query: string }[] = [];
   url = "";
   private readonly tickets = new Map<string, { provider: bigint; dataHash: string }>();
   private nextPos = 0n;
@@ -234,7 +274,7 @@ export class FakeRelayer {
     for (let i = 0; i * cs < data.length; i++) bytes.set(i, data.slice(i * cs, (i + 1) * cs));
     const leaves = [...bytes.values()].map((b) => leaf(b));
     const u: FakeUpload = {
-      fileId: BigInt(this.uploads.length + 1), user: "0x0", dataHash: dataHashOf(this.chunkSize, BigInt(data.length), root(leaves)), size: BigInt(data.length),
+      fileId: BigInt(this.uploads.length + 1), user: "0x0", owner: "", label: new Uint8Array(), dataHash: dataHashOf(this.chunkSize, BigInt(data.length), root(leaves)), size: BigInt(data.length),
       leaves, startPos: this.nextPos, stored: new Map(), bytes, issued: new Set(), minted: 0, status: "AVAILABLE", deleted: false,
     };
     this.nextPos += BigInt(leaves.length);
@@ -275,6 +315,10 @@ export class FakeRelayer {
     };
     const url = new URL(req.url!, "http://relayer");
     const route = `${req.method} ${url.pathname}`;
+    if (this.plain404?.test(route)) {
+      res.writeHead(404, { "content-type": "text/plain" });
+      return void res.end("404 page not found");
+    }
     let m: RegExpMatchArray | null;
     if (route === "GET /v1/info") {
       const domain = { name: NAME, version: VERSION, chainId: Number(this.domain.chainId), verifyingContract: this.domain.verifyingContract };
@@ -282,16 +326,20 @@ export class FakeRelayer {
     }
     if (route === "POST /v1/uploads") {
       this.calls.push("begin");
-      const b = JSON.parse(body.toString()) as { fileSize: number; dataHash: string; chunkHashes: string; resume?: boolean; moved?: [number, string][] };
+      const b = JSON.parse(body.toString()) as { fileSize: number; dataHash: string; chunkHashes: string; resume?: boolean; moved?: [number, string][]; owner?: string; label?: string };
       this.begins.push({ resume: b.resume === true, moved: b.moved ?? [] });
       const dataHash = unhex(b.dataHash);
       const size = BigInt(b.fileSize);
-      const user = signer((signedAt) => ({ kind: "Upload", dataHash, fileSize: size, signedAt }));
+      const owner = b.owner ?? "";
+      const label = unhex(b.label ?? "");
+      const user = signer((signedAt) => ({ kind: "Upload", owner, label, dataHash, fileSize: size, signedAt }));
       if (!user) return;
-      let u = this.uploads.find((x) => x.user === user && equal(x.dataHash, dataHash) && !x.deleted);
+      if (this.beginRefusal) return refuse(this.beginRefusal);
+      // Deduped per owner and label, as the layout's key is.
+      let u = this.uploads.find((x) => x.user === user && x.owner === owner && equal(x.label, label) && equal(x.dataHash, dataHash) && !x.deleted);
       if (!u) {
         const leaves = unpack(new Uint8Array(Buffer.from(b.chunkHashes, "base64")));
-        u = { fileId: BigInt(this.uploads.length + 1), user, dataHash, size, leaves, startPos: this.nextPos, stored: new Map(), bytes: new Map(), issued: new Set(), minted: 0, status: "PENDING", deleted: false };
+        u = { fileId: BigInt(this.uploads.length + 1), user, owner, label, dataHash, size, leaves, startPos: this.nextPos, stored: new Map(), bytes: new Map(), issued: new Set(), minted: 0, status: "PENDING", deleted: false };
         for (let i = 0; i < leaves.length; i++) u.issued.add(u.startPos + BigInt(i));
         this.nextPos += BigInt(leaves.length);
         this.uploads.push(u);
@@ -321,7 +369,7 @@ export class FakeRelayer {
       const u = this.upload(BigInt(m[1]!));
       const from = Number(m[2]!);
       this.calls.push(`part ${from}`);
-      const user = signer((signedAt) => ({ kind: "Upload", dataHash: u.dataHash, fileSize: u.size, signedAt }));
+      const user = signer((signedAt) => ({ kind: "Upload", owner: u.owner, label: u.label, dataHash: u.dataHash, fileSize: u.size, signedAt }));
       if (!user) return;
       const mint = /^cap-\d+-(\d+)$/.exec(Buffer.from(req.headers["x-0g-capability"] as string, "base64").toString());
       this.partMints.push(Number(mint?.[1]));
@@ -367,7 +415,7 @@ export class FakeRelayer {
     if ((m = route.match(/^POST \/v1\/uploads\/(\d+)\/complete$/))) {
       const u = this.upload(BigInt(m[1]!));
       this.calls.push("complete");
-      const user = signer((signedAt) => ({ kind: "Upload", dataHash: u.dataHash, fileSize: u.size, signedAt }));
+      const user = signer((signedAt) => ({ kind: "Upload", owner: u.owner, label: u.label, dataHash: u.dataHash, fileSize: u.size, signedAt }));
       if (!user) return;
       const moved = (JSON.parse(body.toString()) as { moved: [number, string][] }).moved;
       this.completes.push(moved);
@@ -384,11 +432,14 @@ export class FakeRelayer {
     if ((m = route.match(/^DELETE \/v1\/files\/([0-9a-f]{64})$/))) {
       this.calls.push("delete");
       const dataHash = unhex(m[1]!);
-      const user = signer((signedAt) => ({ kind: "Delete", dataHash, signedAt }));
+      const label = unhex(url.searchParams.get("label") ?? "");
+      const expected = BigInt(url.searchParams.get("expectedFileId") ?? 0);
+      this.deleteAsks.push({ label, expectedFileId: expected });
+      const user = signer((signedAt) => ({ kind: "Delete", label, dataHash, signedAt }));
       if (!user) return;
       const hooked = this.onDelete?.();
       if (hooked) return refuse(hooked);
-      const u = this.uploads.find((x) => x.user === user && equal(x.dataHash, dataHash));
+      const u = this.uploads.find((x) => x.user === user && equal(x.label, label) && equal(x.dataHash, dataHash) && (expected === 0n || x.fileId === expected));
       if (!u) return refuse({ status: 404, code: "NotFound", reason: "" });
       const now = !u.deleted;
       u.deleted = true;
@@ -410,7 +461,7 @@ export class FakeRelayer {
       const user = signer((signedAt) => { at = signedAt; return { kind, dataHash, signedAt }; });
       if (!user) return;
       this.visibilityAsks.push({ kind, user, signedAt: at, dataHash: m[2]! });
-      const u = this.uploads.find((x) => x.user === user && equal(x.dataHash, dataHash) && !x.deleted);
+      const u = this.uploads.find((x) => x.user === user && x.label.length === 0 && equal(x.dataHash, dataHash) && !x.deleted);
       if (!u) return refuse({ status: 404, code: "NotFound", reason: "" });
       const plan = this.onVisibility?.(kind, u) ?? {};
       if (plan.refuse && !plan.applied) return refuse(plan.refuse);
@@ -437,7 +488,7 @@ export class FakeRelayer {
       this.listAsks.push({ user, query: url.searchParams.toString() });
       const limit = Number(url.searchParams.get("limit") ?? 100);
       const before = BigInt(url.searchParams.get("before") ?? 0);
-      const mine = this.uploads.filter((u) => u.user.toLowerCase() === user.toLowerCase() && u.status === "AVAILABLE" && !u.deleted && (before === 0n || u.fileId < before)).reverse();
+      const mine = this.uploads.filter((u) => u.user.toLowerCase() === user.toLowerCase() && u.label.length === 0 && u.status === "AVAILABLE" && !u.deleted && (before === 0n || u.fileId < before)).reverse();
       const page = mine.slice(0, limit);
       return answer(200, {
         files: page.map((u) => ({
@@ -446,6 +497,49 @@ export class FakeRelayer {
         })),
         ...(mine.length > limit && { next: String(page[page.length - 1]!.fileId) }),
       });
+    }
+    if ((m = route.match(/^(PUT|DELETE) \/v1\/grants\/([^/]+)$/))) {
+      // A grant replaces the cap of the same grantee and label and keeps
+      // when it was first made; a revoke answers whether there was one.
+      const put = m[1] === "PUT";
+      this.calls.push(put ? "grant" : "revoke");
+      const grantee = decodeURIComponent(m[2]!);
+      const label = unhex(url.searchParams.get("label") ?? "");
+      const dailyByteCap = put ? BigInt((JSON.parse(body.toString()) as { dailyByteCap: string }).dailyByteCap) : 0n;
+      const user = signer((signedAt) => (put ? { kind: "GrantUpload", grantee, label, dailyByteCap, signedAt } : { kind: "RevokeUpload", grantee, label, signedAt }));
+      if (!user) return;
+      this.grantAsks.push({ user, method: m[1]!, grantee, query: url.searchParams.toString(), body: body.toString() });
+      const i = this.grants.findIndex((g) => g.user === user && g.grantee === grantee && equal(g.label, label));
+      if (!put) {
+        if (i >= 0) this.grants.splice(i, 1);
+        return answer(200, { revoked: i >= 0 });
+      }
+      const g = i >= 0 ? this.grants[i]! : { user, grantee, label, dailyByteCap, createdAt: 1_790_000_000 + this.grants.length, usedToday: 0n };
+      if (i >= 0) g.dailyByteCap = dailyByteCap;
+      else this.grants.push(g);
+      return answer(200, grantJSON({ ...g, usedToday: 0n }));
+    }
+    if (route === "GET /v1/grants") {
+      this.calls.push("list grants");
+      const user = signer((signedAt) => ({ kind: "ListUploadGrants", signedAt }));
+      if (!user) return;
+      this.listGrantAsks.push(url.searchParams.toString());
+      const after = [url.searchParams.get("afterGrantee") ?? "", url.searchParams.get("afterLabel") ?? ""] as const;
+      const order = (g: FakeGrant) => [g.grantee, hex(g.label)] as const;
+      const later = (a: readonly [string, string], b: readonly [string, string]) => a[0] > b[0] || (a[0] === b[0] && a[1] > b[1]);
+      const mine = this.grants.filter((g) => g.user === user && (after[0] === "" || later(order(g), after)))
+        .sort((a, b) => (later(order(a), order(b)) ? 1 : -1));
+      const a = { grants: mine.slice(0, this.grantsPageSize).map(grantJSON) as unknown[], more: mine.length > this.grantsPageSize };
+      this.onGrantsPage?.(a);
+      return answer(200, a);
+    }
+    if (route === "GET /v1/uploads") {
+      this.calls.push("list uploads");
+      const label = unhex(url.searchParams.get("label") ?? "");
+      const user = signer((signedAt) => ({ kind: "ListUploads", label, signedAt }));
+      if (!user) return;
+      this.uploadsAsks.push({ user, query: url.searchParams.toString() });
+      return answer(200, this.uploadListing);
     }
     if ((m = route.match(/^POST \/v1\/hot\/([0-9a-f]{64})$/))) {
       this.calls.push("ticket");
@@ -464,7 +558,7 @@ export class FakeRelayer {
       }
       this.ticketAsks.push(ask);
       const avoid = ask.avoid;
-      const u = this.uploads.find((x) => hex(x.dataHash) === m![1] && x.status === "AVAILABLE" && !x.deleted);
+      const u = this.uploads.find((x) => hex(x.dataHash) === m![1] && x.label.length === 0 && x.status === "AVAILABLE" && !x.deleted);
       if (!u) return refuse({ status: 404, code: "NotFound", reason: "" });
       const hooked = this.onTicket?.(ask);
       if (hooked) return refuse(hooked);
@@ -514,7 +608,7 @@ export class FakeRelayer {
     const m = /^\/v1\/files\/([0-9a-f]{64})$/.exec(url.pathname);
     const t = this.tickets.get(url.searchParams.get("ticket") ?? "");
     if (!m || !t || t.provider !== provider || t.dataHash !== m[1]) return refuse({ status: 401, code: "PermissionDenied", reason: "TICKET_INVALID" });
-    const u = this.uploads.find((x) => hex(x.dataHash) === m[1] && x.status === "AVAILABLE" && !x.deleted);
+    const u = this.uploads.find((x) => hex(x.dataHash) === m[1] && x.label.length === 0 && x.status === "AVAILABLE" && !x.deleted);
     if (!u) return refuse({ status: 404, code: "NotFound", reason: "" });
     return this.serveBytes(u, req, res, refuse, plan);
   }
@@ -551,6 +645,11 @@ export class FakeRelayer {
     }
     await new Promise((r) => req.socket.once("close", r));
   }
+}
+
+// grantJSON is g as the relayer answers a grant.
+function grantJSON(g: FakeGrant): Record<string, unknown> {
+  return { grantee: g.grantee, label: hex(g.label), dailyByteCap: g.dailyByteCap.toString(), createdAt: g.createdAt, usedToday: g.usedToday.toString() };
 }
 
 // runs is the runs of set entries, as half-open ranges.

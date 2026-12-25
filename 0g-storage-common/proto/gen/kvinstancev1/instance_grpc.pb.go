@@ -8,7 +8,6 @@ package kvinstancev1
 
 import (
 	context "context"
-	kvv1 "github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-common/proto/gen/kvv1"
 	grpc "google.golang.org/grpc"
 	codes "google.golang.org/grpc/codes"
 	status "google.golang.org/grpc/status"
@@ -20,139 +19,64 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
-	Instance_Status_FullMethodName          = "/kvinstance.v1.Instance/Status"
-	Instance_Begin_FullMethodName           = "/kvinstance.v1.Instance/Begin"
-	Instance_Get_FullMethodName             = "/kvinstance.v1.Instance/Get"
-	Instance_Scan_FullMethodName            = "/kvinstance.v1.Instance/Scan"
-	Instance_Commit_FullMethodName          = "/kvinstance.v1.Instance/Commit"
-	Instance_CreateStream_FullMethodName    = "/kvinstance.v1.Instance/CreateStream"
-	Instance_GetStream_FullMethodName       = "/kvinstance.v1.Instance/GetStream"
-	Instance_GrantAdmin_FullMethodName      = "/kvinstance.v1.Instance/GrantAdmin"
-	Instance_RenounceAdmin_FullMethodName   = "/kvinstance.v1.Instance/RenounceAdmin"
-	Instance_GrantWriter_FullMethodName     = "/kvinstance.v1.Instance/GrantWriter"
-	Instance_RevokeWriter_FullMethodName    = "/kvinstance.v1.Instance/RevokeWriter"
-	Instance_SetWriterCap_FullMethodName    = "/kvinstance.v1.Instance/SetWriterCap"
-	Instance_RevokeAdmin_FullMethodName     = "/kvinstance.v1.Instance/RevokeAdmin"
-	Instance_OfferOwnership_FullMethodName  = "/kvinstance.v1.Instance/OfferOwnership"
-	Instance_WithdrawOffer_FullMethodName   = "/kvinstance.v1.Instance/WithdrawOffer"
-	Instance_AcceptOwnership_FullMethodName = "/kvinstance.v1.Instance/AcceptOwnership"
-	Instance_DropStream_FullMethodName      = "/kvinstance.v1.Instance/DropStream"
+	KvNode_Write_FullMethodName     = "/kvinstance.v1.KvNode/Write"
+	KvNode_Get_FullMethodName       = "/kvinstance.v1.KvNode/Get"
+	KvNode_Scan_FullMethodName      = "/kvinstance.v1.KvNode/Scan"
+	KvNode_Outcome_FullMethodName   = "/kvinstance.v1.KvNode/Outcome"
+	KvNode_Stream_FullMethodName    = "/kvinstance.v1.KvNode/Stream"
+	KvNode_Status_FullMethodName    = "/kvinstance.v1.KvNode/Status"
+	KvNode_Deletable_FullMethodName = "/kvinstance.v1.KvNode/Deletable"
+	KvNode_Forget_FullMethodName    = "/kvinstance.v1.KvNode/Forget"
+	KvNode_Params_FullMethodName    = "/kvinstance.v1.KvNode/Params"
 )
 
-// InstanceClient is the client API for Instance service.
+// KvNodeClient is the client API for KvNode service.
 //
 // For semantics around ctx use and closing/ending streaming RPCs, please refer to https://pkg.go.dev/google.golang.org/grpc/?tab=doc#ClientConn.NewStream.
 //
-// Instance is a KV instance's API (transactional-kv-design.md §3.1), what an
-// app's SDK calls. It is stateless: Begin returns a snapshot, reads take the
-// commit they read at, the SDK keeps a transaction's read set and buffered
-// writes, and Commit carries them all in one client-streamed call. No
-// transaction lives on the instance, so none can leak.
+// The KV node's API. A node replays each followed owner's "zg-kv" uploads and
+// serves what it applied. Accounts are 16 bytes (UUID), streams 32 bytes.
 //
-// An open instance (tls = "none", the default) listens on loopback alone and
-// acts as its operator for whoever reaches it, as a local daemon does. A
-// guarded one (tls = "files" or "proxy") admits only calls signed by a live
-// storage key of its own account, each call bounded by the key's level
-// (kv-remote-access-design.md): the signature and the statement it signs
-// travel in the x-0g-signature, x-0g-signed-at, x-0g-body-sha256 and
-// x-0g-instance metadata entries. Every caller still acts as the operator at
-// the layout.
-type InstanceClient interface {
-	// Status is the instance's applied commit number and whether its replay
-	// halted (a log entry of a format version it does not know, or a store
-	// from another log). A halted instance still serves reads.
-	Status(ctx context.Context, in *StatusRequest, opts ...grpc.CallOption) (*StatusResponse, error)
-	// Begin returns the snapshot a transaction reads at: the applied number,
-	// after syncing to min_commit when it is ahead, or to the layout's last
-	// commit when fresh. A min_commit past the layout's last is OUT_OF_RANGE.
-	Begin(ctx context.Context, in *BeginRequest, opts ...grpc.CallOption) (*BeginResponse, error)
-	// Get streams a key's value as of commit at (0: the applied number). The
-	// first part carries the metadata, later parts the value in pieces of at
-	// most 1 MiB. fresh, or an at past the applied number, syncs first; an at
-	// past the layout's last commit is OUT_OF_RANGE.
+// Get, Scan, Outcome and Stream carry a ZgKvRead signature in auth; Status,
+// Deletable and Forget a ZgKvOwner signature. Write carries the client's own
+// relayer Upload statement, which the node forwards and never signs.
+type KvNodeClient interface {
+	Write(ctx context.Context, opts ...grpc.CallOption) (grpc.ClientStreamingClient[WritePart, WriteReply], error)
 	Get(ctx context.Context, in *GetRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[GetPart], error)
-	// Scan returns live keys in order at one snapshot, a page at a time. A
-	// value up to the instance's [kv] scan_value_limit comes inline; a larger
-	// one comes as its size, for a Get at the same at.
-	Scan(ctx context.Context, in *ScanRequest, opts ...grpc.CallOption) (*ScanResponse, error)
-	// Commit runs a transaction: a header (the snapshot and the reads), then
-	// each write, a put followed by data parts summing to its size. The
-	// instance checks the reads against what it has applied (the pre-check)
-	// and uploads the record. The reply is a stream: an uploaded event once the
-	// record is uploaded — none for a transaction that wrote nothing, one the
-	// pre-check aborted, or a resolve — which the caller answers with an ack
-	// naming the record before the instance makes any Commit attempt; then the
-	// reply, which ends the call. The caller sends end after the writes and
-	// keeps its side open. A stream that ends or breaks before the ack commits
-	// nothing: the instance releases the record. Once acknowledged, the Commit
-	// runs to its decision whatever the caller does, retrying an unknown
-	// outcome with the same record. A transaction that wrote nothing commits at
-	// its snapshot without an upload. A halted instance refuses with
-	// FAILED_PRECONDITION.
-	//
-	// A header naming a record and its declaration resolves an earlier attempt
-	// whose outcome was unknown: its writes carry their sizes and no data, in
-	// their original order, and the instance commits that record again rather
-	// than uploading another, so the answer is the original one. A resolve
-	// whose reads and writes declare anything else is INVALID_ARGUMENT.
-	Commit(ctx context.Context, opts ...grpc.CallOption) (grpc.BidiStreamingClient[CommitPart, CommitEvent], error)
-	// The stream calls forward to the layout's KVService with the instance's
-	// operator as the caller (transactional-kv-design.md §7, §8).
-	CreateStream(ctx context.Context, in *CreateStreamRequest, opts ...grpc.CallOption) (*kvv1.StreamInfo, error)
-	GetStream(ctx context.Context, in *StreamRequest, opts ...grpc.CallOption) (*kvv1.StreamInfo, error)
-	GrantAdmin(ctx context.Context, in *MemberRequest, opts ...grpc.CallOption) (*kvv1.StreamInfo, error)
-	// RenounceAdmin drops the operator's own admin role.
-	RenounceAdmin(ctx context.Context, in *StreamRequest, opts ...grpc.CallOption) (*kvv1.StreamInfo, error)
-	GrantWriter(ctx context.Context, in *MemberRequest, opts ...grpc.CallOption) (*kvv1.StreamInfo, error)
-	RevokeWriter(ctx context.Context, in *MemberRequest, opts ...grpc.CallOption) (*kvv1.StreamInfo, error)
-	// SetWriterCap sets (capped true, 0 included) or clears (capped false) the
-	// writer principal_id's record bytes a day, on the operator's authority.
-	SetWriterCap(ctx context.Context, in *WriterCapRequest, opts ...grpc.CallOption) (*kvv1.StreamInfo, error)
-	// RevokeAdmin removes principal_id's admin role; only the owner may.
-	RevokeAdmin(ctx context.Context, in *MemberRequest, opts ...grpc.CallOption) (*kvv1.StreamInfo, error)
-	// OfferOwnership offers the stream to the account to_account; only the
-	// owner may.
-	OfferOwnership(ctx context.Context, in *OfferRequest, opts ...grpc.CallOption) (*kvv1.StreamInfo, error)
-	// WithdrawOffer withdraws the owner's pending offer.
-	WithdrawOffer(ctx context.Context, in *StreamRequest, opts ...grpc.CallOption) (*kvv1.StreamInfo, error)
-	// AcceptOwnership makes the operator's account the owner of a stream
-	// offered to it.
-	AcceptOwnership(ctx context.Context, in *StreamRequest, opts ...grpc.CallOption) (*kvv1.StreamInfo, error)
-	// DropStream drops the stream at once; only the owner may.
-	DropStream(ctx context.Context, in *StreamRequest, opts ...grpc.CallOption) (*kvv1.StreamInfo, error)
+	Scan(ctx context.Context, in *ScanRequest, opts ...grpc.CallOption) (*ScanReply, error)
+	Outcome(ctx context.Context, in *OutcomeRequest, opts ...grpc.CallOption) (*OutcomeReply, error)
+	Stream(ctx context.Context, in *StreamRequest, opts ...grpc.CallOption) (*StreamReply, error)
+	Status(ctx context.Context, in *StatusRequest, opts ...grpc.CallOption) (*StatusReply, error)
+	Deletable(ctx context.Context, in *DeletableRequest, opts ...grpc.CallOption) (*DeletableReply, error)
+	Forget(ctx context.Context, in *ForgetRequest, opts ...grpc.CallOption) (*ForgetReply, error)
+	// Unauthenticated, and takes no admission slot.
+	Params(ctx context.Context, in *ParamsRequest, opts ...grpc.CallOption) (*ParamsReply, error)
 }
 
-type instanceClient struct {
+type kvNodeClient struct {
 	cc grpc.ClientConnInterface
 }
 
-func NewInstanceClient(cc grpc.ClientConnInterface) InstanceClient {
-	return &instanceClient{cc}
+func NewKvNodeClient(cc grpc.ClientConnInterface) KvNodeClient {
+	return &kvNodeClient{cc}
 }
 
-func (c *instanceClient) Status(ctx context.Context, in *StatusRequest, opts ...grpc.CallOption) (*StatusResponse, error) {
+func (c *kvNodeClient) Write(ctx context.Context, opts ...grpc.CallOption) (grpc.ClientStreamingClient[WritePart, WriteReply], error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
-	out := new(StatusResponse)
-	err := c.cc.Invoke(ctx, Instance_Status_FullMethodName, in, out, cOpts...)
+	stream, err := c.cc.NewStream(ctx, &KvNode_ServiceDesc.Streams[0], KvNode_Write_FullMethodName, cOpts...)
 	if err != nil {
 		return nil, err
 	}
-	return out, nil
+	x := &grpc.GenericClientStream[WritePart, WriteReply]{ClientStream: stream}
+	return x, nil
 }
 
-func (c *instanceClient) Begin(ctx context.Context, in *BeginRequest, opts ...grpc.CallOption) (*BeginResponse, error) {
-	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
-	out := new(BeginResponse)
-	err := c.cc.Invoke(ctx, Instance_Begin_FullMethodName, in, out, cOpts...)
-	if err != nil {
-		return nil, err
-	}
-	return out, nil
-}
+// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
+type KvNode_WriteClient = grpc.ClientStreamingClient[WritePart, WriteReply]
 
-func (c *instanceClient) Get(ctx context.Context, in *GetRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[GetPart], error) {
+func (c *kvNodeClient) Get(ctx context.Context, in *GetRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[GetPart], error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
-	stream, err := c.cc.NewStream(ctx, &Instance_ServiceDesc.Streams[0], Instance_Get_FullMethodName, cOpts...)
+	stream, err := c.cc.NewStream(ctx, &KvNode_ServiceDesc.Streams[1], KvNode_Get_FullMethodName, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -167,682 +91,492 @@ func (c *instanceClient) Get(ctx context.Context, in *GetRequest, opts ...grpc.C
 }
 
 // This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
-type Instance_GetClient = grpc.ServerStreamingClient[GetPart]
+type KvNode_GetClient = grpc.ServerStreamingClient[GetPart]
 
-func (c *instanceClient) Scan(ctx context.Context, in *ScanRequest, opts ...grpc.CallOption) (*ScanResponse, error) {
+func (c *kvNodeClient) Scan(ctx context.Context, in *ScanRequest, opts ...grpc.CallOption) (*ScanReply, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
-	out := new(ScanResponse)
-	err := c.cc.Invoke(ctx, Instance_Scan_FullMethodName, in, out, cOpts...)
+	out := new(ScanReply)
+	err := c.cc.Invoke(ctx, KvNode_Scan_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
 	return out, nil
 }
 
-func (c *instanceClient) Commit(ctx context.Context, opts ...grpc.CallOption) (grpc.BidiStreamingClient[CommitPart, CommitEvent], error) {
+func (c *kvNodeClient) Outcome(ctx context.Context, in *OutcomeRequest, opts ...grpc.CallOption) (*OutcomeReply, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
-	stream, err := c.cc.NewStream(ctx, &Instance_ServiceDesc.Streams[1], Instance_Commit_FullMethodName, cOpts...)
-	if err != nil {
-		return nil, err
-	}
-	x := &grpc.GenericClientStream[CommitPart, CommitEvent]{ClientStream: stream}
-	return x, nil
-}
-
-// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
-type Instance_CommitClient = grpc.BidiStreamingClient[CommitPart, CommitEvent]
-
-func (c *instanceClient) CreateStream(ctx context.Context, in *CreateStreamRequest, opts ...grpc.CallOption) (*kvv1.StreamInfo, error) {
-	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
-	out := new(kvv1.StreamInfo)
-	err := c.cc.Invoke(ctx, Instance_CreateStream_FullMethodName, in, out, cOpts...)
+	out := new(OutcomeReply)
+	err := c.cc.Invoke(ctx, KvNode_Outcome_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
 	return out, nil
 }
 
-func (c *instanceClient) GetStream(ctx context.Context, in *StreamRequest, opts ...grpc.CallOption) (*kvv1.StreamInfo, error) {
+func (c *kvNodeClient) Stream(ctx context.Context, in *StreamRequest, opts ...grpc.CallOption) (*StreamReply, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
-	out := new(kvv1.StreamInfo)
-	err := c.cc.Invoke(ctx, Instance_GetStream_FullMethodName, in, out, cOpts...)
+	out := new(StreamReply)
+	err := c.cc.Invoke(ctx, KvNode_Stream_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
 	return out, nil
 }
 
-func (c *instanceClient) GrantAdmin(ctx context.Context, in *MemberRequest, opts ...grpc.CallOption) (*kvv1.StreamInfo, error) {
+func (c *kvNodeClient) Status(ctx context.Context, in *StatusRequest, opts ...grpc.CallOption) (*StatusReply, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
-	out := new(kvv1.StreamInfo)
-	err := c.cc.Invoke(ctx, Instance_GrantAdmin_FullMethodName, in, out, cOpts...)
+	out := new(StatusReply)
+	err := c.cc.Invoke(ctx, KvNode_Status_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
 	return out, nil
 }
 
-func (c *instanceClient) RenounceAdmin(ctx context.Context, in *StreamRequest, opts ...grpc.CallOption) (*kvv1.StreamInfo, error) {
+func (c *kvNodeClient) Deletable(ctx context.Context, in *DeletableRequest, opts ...grpc.CallOption) (*DeletableReply, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
-	out := new(kvv1.StreamInfo)
-	err := c.cc.Invoke(ctx, Instance_RenounceAdmin_FullMethodName, in, out, cOpts...)
+	out := new(DeletableReply)
+	err := c.cc.Invoke(ctx, KvNode_Deletable_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
 	return out, nil
 }
 
-func (c *instanceClient) GrantWriter(ctx context.Context, in *MemberRequest, opts ...grpc.CallOption) (*kvv1.StreamInfo, error) {
+func (c *kvNodeClient) Forget(ctx context.Context, in *ForgetRequest, opts ...grpc.CallOption) (*ForgetReply, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
-	out := new(kvv1.StreamInfo)
-	err := c.cc.Invoke(ctx, Instance_GrantWriter_FullMethodName, in, out, cOpts...)
+	out := new(ForgetReply)
+	err := c.cc.Invoke(ctx, KvNode_Forget_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
 	return out, nil
 }
 
-func (c *instanceClient) RevokeWriter(ctx context.Context, in *MemberRequest, opts ...grpc.CallOption) (*kvv1.StreamInfo, error) {
+func (c *kvNodeClient) Params(ctx context.Context, in *ParamsRequest, opts ...grpc.CallOption) (*ParamsReply, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
-	out := new(kvv1.StreamInfo)
-	err := c.cc.Invoke(ctx, Instance_RevokeWriter_FullMethodName, in, out, cOpts...)
+	out := new(ParamsReply)
+	err := c.cc.Invoke(ctx, KvNode_Params_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
 	return out, nil
 }
 
-func (c *instanceClient) SetWriterCap(ctx context.Context, in *WriterCapRequest, opts ...grpc.CallOption) (*kvv1.StreamInfo, error) {
-	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
-	out := new(kvv1.StreamInfo)
-	err := c.cc.Invoke(ctx, Instance_SetWriterCap_FullMethodName, in, out, cOpts...)
-	if err != nil {
-		return nil, err
-	}
-	return out, nil
-}
-
-func (c *instanceClient) RevokeAdmin(ctx context.Context, in *MemberRequest, opts ...grpc.CallOption) (*kvv1.StreamInfo, error) {
-	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
-	out := new(kvv1.StreamInfo)
-	err := c.cc.Invoke(ctx, Instance_RevokeAdmin_FullMethodName, in, out, cOpts...)
-	if err != nil {
-		return nil, err
-	}
-	return out, nil
-}
-
-func (c *instanceClient) OfferOwnership(ctx context.Context, in *OfferRequest, opts ...grpc.CallOption) (*kvv1.StreamInfo, error) {
-	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
-	out := new(kvv1.StreamInfo)
-	err := c.cc.Invoke(ctx, Instance_OfferOwnership_FullMethodName, in, out, cOpts...)
-	if err != nil {
-		return nil, err
-	}
-	return out, nil
-}
-
-func (c *instanceClient) WithdrawOffer(ctx context.Context, in *StreamRequest, opts ...grpc.CallOption) (*kvv1.StreamInfo, error) {
-	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
-	out := new(kvv1.StreamInfo)
-	err := c.cc.Invoke(ctx, Instance_WithdrawOffer_FullMethodName, in, out, cOpts...)
-	if err != nil {
-		return nil, err
-	}
-	return out, nil
-}
-
-func (c *instanceClient) AcceptOwnership(ctx context.Context, in *StreamRequest, opts ...grpc.CallOption) (*kvv1.StreamInfo, error) {
-	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
-	out := new(kvv1.StreamInfo)
-	err := c.cc.Invoke(ctx, Instance_AcceptOwnership_FullMethodName, in, out, cOpts...)
-	if err != nil {
-		return nil, err
-	}
-	return out, nil
-}
-
-func (c *instanceClient) DropStream(ctx context.Context, in *StreamRequest, opts ...grpc.CallOption) (*kvv1.StreamInfo, error) {
-	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
-	out := new(kvv1.StreamInfo)
-	err := c.cc.Invoke(ctx, Instance_DropStream_FullMethodName, in, out, cOpts...)
-	if err != nil {
-		return nil, err
-	}
-	return out, nil
-}
-
-// InstanceServer is the server API for Instance service.
-// All implementations must embed UnimplementedInstanceServer
+// KvNodeServer is the server API for KvNode service.
+// All implementations must embed UnimplementedKvNodeServer
 // for forward compatibility.
 //
-// Instance is a KV instance's API (transactional-kv-design.md §3.1), what an
-// app's SDK calls. It is stateless: Begin returns a snapshot, reads take the
-// commit they read at, the SDK keeps a transaction's read set and buffered
-// writes, and Commit carries them all in one client-streamed call. No
-// transaction lives on the instance, so none can leak.
+// The KV node's API. A node replays each followed owner's "zg-kv" uploads and
+// serves what it applied. Accounts are 16 bytes (UUID), streams 32 bytes.
 //
-// An open instance (tls = "none", the default) listens on loopback alone and
-// acts as its operator for whoever reaches it, as a local daemon does. A
-// guarded one (tls = "files" or "proxy") admits only calls signed by a live
-// storage key of its own account, each call bounded by the key's level
-// (kv-remote-access-design.md): the signature and the statement it signs
-// travel in the x-0g-signature, x-0g-signed-at, x-0g-body-sha256 and
-// x-0g-instance metadata entries. Every caller still acts as the operator at
-// the layout.
-type InstanceServer interface {
-	// Status is the instance's applied commit number and whether its replay
-	// halted (a log entry of a format version it does not know, or a store
-	// from another log). A halted instance still serves reads.
-	Status(context.Context, *StatusRequest) (*StatusResponse, error)
-	// Begin returns the snapshot a transaction reads at: the applied number,
-	// after syncing to min_commit when it is ahead, or to the layout's last
-	// commit when fresh. A min_commit past the layout's last is OUT_OF_RANGE.
-	Begin(context.Context, *BeginRequest) (*BeginResponse, error)
-	// Get streams a key's value as of commit at (0: the applied number). The
-	// first part carries the metadata, later parts the value in pieces of at
-	// most 1 MiB. fresh, or an at past the applied number, syncs first; an at
-	// past the layout's last commit is OUT_OF_RANGE.
+// Get, Scan, Outcome and Stream carry a ZgKvRead signature in auth; Status,
+// Deletable and Forget a ZgKvOwner signature. Write carries the client's own
+// relayer Upload statement, which the node forwards and never signs.
+type KvNodeServer interface {
+	Write(grpc.ClientStreamingServer[WritePart, WriteReply]) error
 	Get(*GetRequest, grpc.ServerStreamingServer[GetPart]) error
-	// Scan returns live keys in order at one snapshot, a page at a time. A
-	// value up to the instance's [kv] scan_value_limit comes inline; a larger
-	// one comes as its size, for a Get at the same at.
-	Scan(context.Context, *ScanRequest) (*ScanResponse, error)
-	// Commit runs a transaction: a header (the snapshot and the reads), then
-	// each write, a put followed by data parts summing to its size. The
-	// instance checks the reads against what it has applied (the pre-check)
-	// and uploads the record. The reply is a stream: an uploaded event once the
-	// record is uploaded — none for a transaction that wrote nothing, one the
-	// pre-check aborted, or a resolve — which the caller answers with an ack
-	// naming the record before the instance makes any Commit attempt; then the
-	// reply, which ends the call. The caller sends end after the writes and
-	// keeps its side open. A stream that ends or breaks before the ack commits
-	// nothing: the instance releases the record. Once acknowledged, the Commit
-	// runs to its decision whatever the caller does, retrying an unknown
-	// outcome with the same record. A transaction that wrote nothing commits at
-	// its snapshot without an upload. A halted instance refuses with
-	// FAILED_PRECONDITION.
-	//
-	// A header naming a record and its declaration resolves an earlier attempt
-	// whose outcome was unknown: its writes carry their sizes and no data, in
-	// their original order, and the instance commits that record again rather
-	// than uploading another, so the answer is the original one. A resolve
-	// whose reads and writes declare anything else is INVALID_ARGUMENT.
-	Commit(grpc.BidiStreamingServer[CommitPart, CommitEvent]) error
-	// The stream calls forward to the layout's KVService with the instance's
-	// operator as the caller (transactional-kv-design.md §7, §8).
-	CreateStream(context.Context, *CreateStreamRequest) (*kvv1.StreamInfo, error)
-	GetStream(context.Context, *StreamRequest) (*kvv1.StreamInfo, error)
-	GrantAdmin(context.Context, *MemberRequest) (*kvv1.StreamInfo, error)
-	// RenounceAdmin drops the operator's own admin role.
-	RenounceAdmin(context.Context, *StreamRequest) (*kvv1.StreamInfo, error)
-	GrantWriter(context.Context, *MemberRequest) (*kvv1.StreamInfo, error)
-	RevokeWriter(context.Context, *MemberRequest) (*kvv1.StreamInfo, error)
-	// SetWriterCap sets (capped true, 0 included) or clears (capped false) the
-	// writer principal_id's record bytes a day, on the operator's authority.
-	SetWriterCap(context.Context, *WriterCapRequest) (*kvv1.StreamInfo, error)
-	// RevokeAdmin removes principal_id's admin role; only the owner may.
-	RevokeAdmin(context.Context, *MemberRequest) (*kvv1.StreamInfo, error)
-	// OfferOwnership offers the stream to the account to_account; only the
-	// owner may.
-	OfferOwnership(context.Context, *OfferRequest) (*kvv1.StreamInfo, error)
-	// WithdrawOffer withdraws the owner's pending offer.
-	WithdrawOffer(context.Context, *StreamRequest) (*kvv1.StreamInfo, error)
-	// AcceptOwnership makes the operator's account the owner of a stream
-	// offered to it.
-	AcceptOwnership(context.Context, *StreamRequest) (*kvv1.StreamInfo, error)
-	// DropStream drops the stream at once; only the owner may.
-	DropStream(context.Context, *StreamRequest) (*kvv1.StreamInfo, error)
-	mustEmbedUnimplementedInstanceServer()
+	Scan(context.Context, *ScanRequest) (*ScanReply, error)
+	Outcome(context.Context, *OutcomeRequest) (*OutcomeReply, error)
+	Stream(context.Context, *StreamRequest) (*StreamReply, error)
+	Status(context.Context, *StatusRequest) (*StatusReply, error)
+	Deletable(context.Context, *DeletableRequest) (*DeletableReply, error)
+	Forget(context.Context, *ForgetRequest) (*ForgetReply, error)
+	// Unauthenticated, and takes no admission slot.
+	Params(context.Context, *ParamsRequest) (*ParamsReply, error)
+	mustEmbedUnimplementedKvNodeServer()
 }
 
-// UnimplementedInstanceServer must be embedded to have
+// UnimplementedKvNodeServer must be embedded to have
 // forward compatible implementations.
 //
 // NOTE: this should be embedded by value instead of pointer to avoid a nil
 // pointer dereference when methods are called.
-type UnimplementedInstanceServer struct{}
+type UnimplementedKvNodeServer struct{}
 
-func (UnimplementedInstanceServer) Status(context.Context, *StatusRequest) (*StatusResponse, error) {
-	return nil, status.Error(codes.Unimplemented, "method Status not implemented")
+func (UnimplementedKvNodeServer) Write(grpc.ClientStreamingServer[WritePart, WriteReply]) error {
+	return status.Error(codes.Unimplemented, "method Write not implemented")
 }
-func (UnimplementedInstanceServer) Begin(context.Context, *BeginRequest) (*BeginResponse, error) {
-	return nil, status.Error(codes.Unimplemented, "method Begin not implemented")
-}
-func (UnimplementedInstanceServer) Get(*GetRequest, grpc.ServerStreamingServer[GetPart]) error {
+func (UnimplementedKvNodeServer) Get(*GetRequest, grpc.ServerStreamingServer[GetPart]) error {
 	return status.Error(codes.Unimplemented, "method Get not implemented")
 }
-func (UnimplementedInstanceServer) Scan(context.Context, *ScanRequest) (*ScanResponse, error) {
+func (UnimplementedKvNodeServer) Scan(context.Context, *ScanRequest) (*ScanReply, error) {
 	return nil, status.Error(codes.Unimplemented, "method Scan not implemented")
 }
-func (UnimplementedInstanceServer) Commit(grpc.BidiStreamingServer[CommitPart, CommitEvent]) error {
-	return status.Error(codes.Unimplemented, "method Commit not implemented")
+func (UnimplementedKvNodeServer) Outcome(context.Context, *OutcomeRequest) (*OutcomeReply, error) {
+	return nil, status.Error(codes.Unimplemented, "method Outcome not implemented")
 }
-func (UnimplementedInstanceServer) CreateStream(context.Context, *CreateStreamRequest) (*kvv1.StreamInfo, error) {
-	return nil, status.Error(codes.Unimplemented, "method CreateStream not implemented")
+func (UnimplementedKvNodeServer) Stream(context.Context, *StreamRequest) (*StreamReply, error) {
+	return nil, status.Error(codes.Unimplemented, "method Stream not implemented")
 }
-func (UnimplementedInstanceServer) GetStream(context.Context, *StreamRequest) (*kvv1.StreamInfo, error) {
-	return nil, status.Error(codes.Unimplemented, "method GetStream not implemented")
+func (UnimplementedKvNodeServer) Status(context.Context, *StatusRequest) (*StatusReply, error) {
+	return nil, status.Error(codes.Unimplemented, "method Status not implemented")
 }
-func (UnimplementedInstanceServer) GrantAdmin(context.Context, *MemberRequest) (*kvv1.StreamInfo, error) {
-	return nil, status.Error(codes.Unimplemented, "method GrantAdmin not implemented")
+func (UnimplementedKvNodeServer) Deletable(context.Context, *DeletableRequest) (*DeletableReply, error) {
+	return nil, status.Error(codes.Unimplemented, "method Deletable not implemented")
 }
-func (UnimplementedInstanceServer) RenounceAdmin(context.Context, *StreamRequest) (*kvv1.StreamInfo, error) {
-	return nil, status.Error(codes.Unimplemented, "method RenounceAdmin not implemented")
+func (UnimplementedKvNodeServer) Forget(context.Context, *ForgetRequest) (*ForgetReply, error) {
+	return nil, status.Error(codes.Unimplemented, "method Forget not implemented")
 }
-func (UnimplementedInstanceServer) GrantWriter(context.Context, *MemberRequest) (*kvv1.StreamInfo, error) {
-	return nil, status.Error(codes.Unimplemented, "method GrantWriter not implemented")
+func (UnimplementedKvNodeServer) Params(context.Context, *ParamsRequest) (*ParamsReply, error) {
+	return nil, status.Error(codes.Unimplemented, "method Params not implemented")
 }
-func (UnimplementedInstanceServer) RevokeWriter(context.Context, *MemberRequest) (*kvv1.StreamInfo, error) {
-	return nil, status.Error(codes.Unimplemented, "method RevokeWriter not implemented")
-}
-func (UnimplementedInstanceServer) SetWriterCap(context.Context, *WriterCapRequest) (*kvv1.StreamInfo, error) {
-	return nil, status.Error(codes.Unimplemented, "method SetWriterCap not implemented")
-}
-func (UnimplementedInstanceServer) RevokeAdmin(context.Context, *MemberRequest) (*kvv1.StreamInfo, error) {
-	return nil, status.Error(codes.Unimplemented, "method RevokeAdmin not implemented")
-}
-func (UnimplementedInstanceServer) OfferOwnership(context.Context, *OfferRequest) (*kvv1.StreamInfo, error) {
-	return nil, status.Error(codes.Unimplemented, "method OfferOwnership not implemented")
-}
-func (UnimplementedInstanceServer) WithdrawOffer(context.Context, *StreamRequest) (*kvv1.StreamInfo, error) {
-	return nil, status.Error(codes.Unimplemented, "method WithdrawOffer not implemented")
-}
-func (UnimplementedInstanceServer) AcceptOwnership(context.Context, *StreamRequest) (*kvv1.StreamInfo, error) {
-	return nil, status.Error(codes.Unimplemented, "method AcceptOwnership not implemented")
-}
-func (UnimplementedInstanceServer) DropStream(context.Context, *StreamRequest) (*kvv1.StreamInfo, error) {
-	return nil, status.Error(codes.Unimplemented, "method DropStream not implemented")
-}
-func (UnimplementedInstanceServer) mustEmbedUnimplementedInstanceServer() {}
-func (UnimplementedInstanceServer) testEmbeddedByValue()                  {}
+func (UnimplementedKvNodeServer) mustEmbedUnimplementedKvNodeServer() {}
+func (UnimplementedKvNodeServer) testEmbeddedByValue()                {}
 
-// UnsafeInstanceServer may be embedded to opt out of forward compatibility for this service.
-// Use of this interface is not recommended, as added methods to InstanceServer will
+// UnsafeKvNodeServer may be embedded to opt out of forward compatibility for this service.
+// Use of this interface is not recommended, as added methods to KvNodeServer will
 // result in compilation errors.
-type UnsafeInstanceServer interface {
-	mustEmbedUnimplementedInstanceServer()
+type UnsafeKvNodeServer interface {
+	mustEmbedUnimplementedKvNodeServer()
 }
 
-func RegisterInstanceServer(s grpc.ServiceRegistrar, srv InstanceServer) {
-	// If the following call panics, it indicates UnimplementedInstanceServer was
+func RegisterKvNodeServer(s grpc.ServiceRegistrar, srv KvNodeServer) {
+	// If the following call panics, it indicates UnimplementedKvNodeServer was
 	// embedded by pointer and is nil.  This will cause panics if an
 	// unimplemented method is ever invoked, so we test this at initialization
 	// time to prevent it from happening at runtime later due to I/O.
 	if t, ok := srv.(interface{ testEmbeddedByValue() }); ok {
 		t.testEmbeddedByValue()
 	}
-	s.RegisterService(&Instance_ServiceDesc, srv)
+	s.RegisterService(&KvNode_ServiceDesc, srv)
 }
 
-func _Instance_Status_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(StatusRequest)
-	if err := dec(in); err != nil {
-		return nil, err
-	}
-	if interceptor == nil {
-		return srv.(InstanceServer).Status(ctx, in)
-	}
-	info := &grpc.UnaryServerInfo{
-		Server:     srv,
-		FullMethod: Instance_Status_FullMethodName,
-	}
-	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(InstanceServer).Status(ctx, req.(*StatusRequest))
-	}
-	return interceptor(ctx, in, info, handler)
+func _KvNode_Write_Handler(srv interface{}, stream grpc.ServerStream) error {
+	return srv.(KvNodeServer).Write(&grpc.GenericServerStream[WritePart, WriteReply]{ServerStream: stream})
 }
 
-func _Instance_Begin_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(BeginRequest)
-	if err := dec(in); err != nil {
-		return nil, err
-	}
-	if interceptor == nil {
-		return srv.(InstanceServer).Begin(ctx, in)
-	}
-	info := &grpc.UnaryServerInfo{
-		Server:     srv,
-		FullMethod: Instance_Begin_FullMethodName,
-	}
-	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(InstanceServer).Begin(ctx, req.(*BeginRequest))
-	}
-	return interceptor(ctx, in, info, handler)
-}
+// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
+type KvNode_WriteServer = grpc.ClientStreamingServer[WritePart, WriteReply]
 
-func _Instance_Get_Handler(srv interface{}, stream grpc.ServerStream) error {
+func _KvNode_Get_Handler(srv interface{}, stream grpc.ServerStream) error {
 	m := new(GetRequest)
 	if err := stream.RecvMsg(m); err != nil {
 		return err
 	}
-	return srv.(InstanceServer).Get(m, &grpc.GenericServerStream[GetRequest, GetPart]{ServerStream: stream})
+	return srv.(KvNodeServer).Get(m, &grpc.GenericServerStream[GetRequest, GetPart]{ServerStream: stream})
 }
 
 // This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
-type Instance_GetServer = grpc.ServerStreamingServer[GetPart]
+type KvNode_GetServer = grpc.ServerStreamingServer[GetPart]
 
-func _Instance_Scan_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+func _KvNode_Scan_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(ScanRequest)
 	if err := dec(in); err != nil {
 		return nil, err
 	}
 	if interceptor == nil {
-		return srv.(InstanceServer).Scan(ctx, in)
+		return srv.(KvNodeServer).Scan(ctx, in)
 	}
 	info := &grpc.UnaryServerInfo{
 		Server:     srv,
-		FullMethod: Instance_Scan_FullMethodName,
+		FullMethod: KvNode_Scan_FullMethodName,
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(InstanceServer).Scan(ctx, req.(*ScanRequest))
+		return srv.(KvNodeServer).Scan(ctx, req.(*ScanRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
 
-func _Instance_Commit_Handler(srv interface{}, stream grpc.ServerStream) error {
-	return srv.(InstanceServer).Commit(&grpc.GenericServerStream[CommitPart, CommitEvent]{ServerStream: stream})
-}
-
-// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
-type Instance_CommitServer = grpc.BidiStreamingServer[CommitPart, CommitEvent]
-
-func _Instance_CreateStream_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(CreateStreamRequest)
+func _KvNode_Outcome_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(OutcomeRequest)
 	if err := dec(in); err != nil {
 		return nil, err
 	}
 	if interceptor == nil {
-		return srv.(InstanceServer).CreateStream(ctx, in)
+		return srv.(KvNodeServer).Outcome(ctx, in)
 	}
 	info := &grpc.UnaryServerInfo{
 		Server:     srv,
-		FullMethod: Instance_CreateStream_FullMethodName,
+		FullMethod: KvNode_Outcome_FullMethodName,
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(InstanceServer).CreateStream(ctx, req.(*CreateStreamRequest))
+		return srv.(KvNodeServer).Outcome(ctx, req.(*OutcomeRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
 
-func _Instance_GetStream_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+func _KvNode_Stream_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(StreamRequest)
 	if err := dec(in); err != nil {
 		return nil, err
 	}
 	if interceptor == nil {
-		return srv.(InstanceServer).GetStream(ctx, in)
+		return srv.(KvNodeServer).Stream(ctx, in)
 	}
 	info := &grpc.UnaryServerInfo{
 		Server:     srv,
-		FullMethod: Instance_GetStream_FullMethodName,
+		FullMethod: KvNode_Stream_FullMethodName,
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(InstanceServer).GetStream(ctx, req.(*StreamRequest))
+		return srv.(KvNodeServer).Stream(ctx, req.(*StreamRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
 
-func _Instance_GrantAdmin_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(MemberRequest)
+func _KvNode_Status_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(StatusRequest)
 	if err := dec(in); err != nil {
 		return nil, err
 	}
 	if interceptor == nil {
-		return srv.(InstanceServer).GrantAdmin(ctx, in)
+		return srv.(KvNodeServer).Status(ctx, in)
 	}
 	info := &grpc.UnaryServerInfo{
 		Server:     srv,
-		FullMethod: Instance_GrantAdmin_FullMethodName,
+		FullMethod: KvNode_Status_FullMethodName,
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(InstanceServer).GrantAdmin(ctx, req.(*MemberRequest))
+		return srv.(KvNodeServer).Status(ctx, req.(*StatusRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
 
-func _Instance_RenounceAdmin_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(StreamRequest)
+func _KvNode_Deletable_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(DeletableRequest)
 	if err := dec(in); err != nil {
 		return nil, err
 	}
 	if interceptor == nil {
-		return srv.(InstanceServer).RenounceAdmin(ctx, in)
+		return srv.(KvNodeServer).Deletable(ctx, in)
 	}
 	info := &grpc.UnaryServerInfo{
 		Server:     srv,
-		FullMethod: Instance_RenounceAdmin_FullMethodName,
+		FullMethod: KvNode_Deletable_FullMethodName,
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(InstanceServer).RenounceAdmin(ctx, req.(*StreamRequest))
+		return srv.(KvNodeServer).Deletable(ctx, req.(*DeletableRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
 
-func _Instance_GrantWriter_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(MemberRequest)
+func _KvNode_Forget_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ForgetRequest)
 	if err := dec(in); err != nil {
 		return nil, err
 	}
 	if interceptor == nil {
-		return srv.(InstanceServer).GrantWriter(ctx, in)
+		return srv.(KvNodeServer).Forget(ctx, in)
 	}
 	info := &grpc.UnaryServerInfo{
 		Server:     srv,
-		FullMethod: Instance_GrantWriter_FullMethodName,
+		FullMethod: KvNode_Forget_FullMethodName,
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(InstanceServer).GrantWriter(ctx, req.(*MemberRequest))
+		return srv.(KvNodeServer).Forget(ctx, req.(*ForgetRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
 
-func _Instance_RevokeWriter_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(MemberRequest)
+func _KvNode_Params_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ParamsRequest)
 	if err := dec(in); err != nil {
 		return nil, err
 	}
 	if interceptor == nil {
-		return srv.(InstanceServer).RevokeWriter(ctx, in)
+		return srv.(KvNodeServer).Params(ctx, in)
 	}
 	info := &grpc.UnaryServerInfo{
 		Server:     srv,
-		FullMethod: Instance_RevokeWriter_FullMethodName,
+		FullMethod: KvNode_Params_FullMethodName,
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(InstanceServer).RevokeWriter(ctx, req.(*MemberRequest))
+		return srv.(KvNodeServer).Params(ctx, req.(*ParamsRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
 
-func _Instance_SetWriterCap_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(WriterCapRequest)
-	if err := dec(in); err != nil {
-		return nil, err
-	}
-	if interceptor == nil {
-		return srv.(InstanceServer).SetWriterCap(ctx, in)
-	}
-	info := &grpc.UnaryServerInfo{
-		Server:     srv,
-		FullMethod: Instance_SetWriterCap_FullMethodName,
-	}
-	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(InstanceServer).SetWriterCap(ctx, req.(*WriterCapRequest))
-	}
-	return interceptor(ctx, in, info, handler)
-}
-
-func _Instance_RevokeAdmin_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(MemberRequest)
-	if err := dec(in); err != nil {
-		return nil, err
-	}
-	if interceptor == nil {
-		return srv.(InstanceServer).RevokeAdmin(ctx, in)
-	}
-	info := &grpc.UnaryServerInfo{
-		Server:     srv,
-		FullMethod: Instance_RevokeAdmin_FullMethodName,
-	}
-	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(InstanceServer).RevokeAdmin(ctx, req.(*MemberRequest))
-	}
-	return interceptor(ctx, in, info, handler)
-}
-
-func _Instance_OfferOwnership_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(OfferRequest)
-	if err := dec(in); err != nil {
-		return nil, err
-	}
-	if interceptor == nil {
-		return srv.(InstanceServer).OfferOwnership(ctx, in)
-	}
-	info := &grpc.UnaryServerInfo{
-		Server:     srv,
-		FullMethod: Instance_OfferOwnership_FullMethodName,
-	}
-	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(InstanceServer).OfferOwnership(ctx, req.(*OfferRequest))
-	}
-	return interceptor(ctx, in, info, handler)
-}
-
-func _Instance_WithdrawOffer_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(StreamRequest)
-	if err := dec(in); err != nil {
-		return nil, err
-	}
-	if interceptor == nil {
-		return srv.(InstanceServer).WithdrawOffer(ctx, in)
-	}
-	info := &grpc.UnaryServerInfo{
-		Server:     srv,
-		FullMethod: Instance_WithdrawOffer_FullMethodName,
-	}
-	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(InstanceServer).WithdrawOffer(ctx, req.(*StreamRequest))
-	}
-	return interceptor(ctx, in, info, handler)
-}
-
-func _Instance_AcceptOwnership_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(StreamRequest)
-	if err := dec(in); err != nil {
-		return nil, err
-	}
-	if interceptor == nil {
-		return srv.(InstanceServer).AcceptOwnership(ctx, in)
-	}
-	info := &grpc.UnaryServerInfo{
-		Server:     srv,
-		FullMethod: Instance_AcceptOwnership_FullMethodName,
-	}
-	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(InstanceServer).AcceptOwnership(ctx, req.(*StreamRequest))
-	}
-	return interceptor(ctx, in, info, handler)
-}
-
-func _Instance_DropStream_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(StreamRequest)
-	if err := dec(in); err != nil {
-		return nil, err
-	}
-	if interceptor == nil {
-		return srv.(InstanceServer).DropStream(ctx, in)
-	}
-	info := &grpc.UnaryServerInfo{
-		Server:     srv,
-		FullMethod: Instance_DropStream_FullMethodName,
-	}
-	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(InstanceServer).DropStream(ctx, req.(*StreamRequest))
-	}
-	return interceptor(ctx, in, info, handler)
-}
-
-// Instance_ServiceDesc is the grpc.ServiceDesc for Instance service.
+// KvNode_ServiceDesc is the grpc.ServiceDesc for KvNode service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
-var Instance_ServiceDesc = grpc.ServiceDesc{
-	ServiceName: "kvinstance.v1.Instance",
-	HandlerType: (*InstanceServer)(nil),
+var KvNode_ServiceDesc = grpc.ServiceDesc{
+	ServiceName: "kvinstance.v1.KvNode",
+	HandlerType: (*KvNodeServer)(nil),
 	Methods: []grpc.MethodDesc{
 		{
-			MethodName: "Status",
-			Handler:    _Instance_Status_Handler,
-		},
-		{
-			MethodName: "Begin",
-			Handler:    _Instance_Begin_Handler,
-		},
-		{
 			MethodName: "Scan",
-			Handler:    _Instance_Scan_Handler,
+			Handler:    _KvNode_Scan_Handler,
 		},
 		{
-			MethodName: "CreateStream",
-			Handler:    _Instance_CreateStream_Handler,
+			MethodName: "Outcome",
+			Handler:    _KvNode_Outcome_Handler,
 		},
 		{
-			MethodName: "GetStream",
-			Handler:    _Instance_GetStream_Handler,
+			MethodName: "Stream",
+			Handler:    _KvNode_Stream_Handler,
 		},
 		{
-			MethodName: "GrantAdmin",
-			Handler:    _Instance_GrantAdmin_Handler,
+			MethodName: "Status",
+			Handler:    _KvNode_Status_Handler,
 		},
 		{
-			MethodName: "RenounceAdmin",
-			Handler:    _Instance_RenounceAdmin_Handler,
+			MethodName: "Deletable",
+			Handler:    _KvNode_Deletable_Handler,
 		},
 		{
-			MethodName: "GrantWriter",
-			Handler:    _Instance_GrantWriter_Handler,
+			MethodName: "Forget",
+			Handler:    _KvNode_Forget_Handler,
 		},
 		{
-			MethodName: "RevokeWriter",
-			Handler:    _Instance_RevokeWriter_Handler,
-		},
-		{
-			MethodName: "SetWriterCap",
-			Handler:    _Instance_SetWriterCap_Handler,
-		},
-		{
-			MethodName: "RevokeAdmin",
-			Handler:    _Instance_RevokeAdmin_Handler,
-		},
-		{
-			MethodName: "OfferOwnership",
-			Handler:    _Instance_OfferOwnership_Handler,
-		},
-		{
-			MethodName: "WithdrawOffer",
-			Handler:    _Instance_WithdrawOffer_Handler,
-		},
-		{
-			MethodName: "AcceptOwnership",
-			Handler:    _Instance_AcceptOwnership_Handler,
-		},
-		{
-			MethodName: "DropStream",
-			Handler:    _Instance_DropStream_Handler,
+			MethodName: "Params",
+			Handler:    _KvNode_Params_Handler,
 		},
 	},
 	Streams: []grpc.StreamDesc{
 		{
-			StreamName:    "Get",
-			Handler:       _Instance_Get_Handler,
-			ServerStreams: true,
-		},
-		{
-			StreamName:    "Commit",
-			Handler:       _Instance_Commit_Handler,
-			ServerStreams: true,
+			StreamName:    "Write",
+			Handler:       _KvNode_Write_Handler,
 			ClientStreams: true,
 		},
+		{
+			StreamName:    "Get",
+			Handler:       _KvNode_Get_Handler,
+			ServerStreams: true,
+		},
 	},
+	Metadata: "kvinstance/v1/instance.proto",
+}
+
+const (
+	KvAdmin_Follow_FullMethodName   = "/kvinstance.v1.KvAdmin/Follow"
+	KvAdmin_Unfollow_FullMethodName = "/kvinstance.v1.KvAdmin/Unfollow"
+)
+
+// KvAdminClient is the client API for KvAdmin service.
+//
+// For semantics around ctx use and closing/ending streaming RPCs, please refer to https://pkg.go.dev/google.golang.org/grpc/?tab=doc#ClientConn.NewStream.
+//
+// Served only on the node's admin address (loopback).
+type KvAdminClient interface {
+	Follow(ctx context.Context, in *FollowRequest, opts ...grpc.CallOption) (*FollowReply, error)
+	Unfollow(ctx context.Context, in *UnfollowRequest, opts ...grpc.CallOption) (*UnfollowReply, error)
+}
+
+type kvAdminClient struct {
+	cc grpc.ClientConnInterface
+}
+
+func NewKvAdminClient(cc grpc.ClientConnInterface) KvAdminClient {
+	return &kvAdminClient{cc}
+}
+
+func (c *kvAdminClient) Follow(ctx context.Context, in *FollowRequest, opts ...grpc.CallOption) (*FollowReply, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(FollowReply)
+	err := c.cc.Invoke(ctx, KvAdmin_Follow_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *kvAdminClient) Unfollow(ctx context.Context, in *UnfollowRequest, opts ...grpc.CallOption) (*UnfollowReply, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(UnfollowReply)
+	err := c.cc.Invoke(ctx, KvAdmin_Unfollow_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// KvAdminServer is the server API for KvAdmin service.
+// All implementations must embed UnimplementedKvAdminServer
+// for forward compatibility.
+//
+// Served only on the node's admin address (loopback).
+type KvAdminServer interface {
+	Follow(context.Context, *FollowRequest) (*FollowReply, error)
+	Unfollow(context.Context, *UnfollowRequest) (*UnfollowReply, error)
+	mustEmbedUnimplementedKvAdminServer()
+}
+
+// UnimplementedKvAdminServer must be embedded to have
+// forward compatible implementations.
+//
+// NOTE: this should be embedded by value instead of pointer to avoid a nil
+// pointer dereference when methods are called.
+type UnimplementedKvAdminServer struct{}
+
+func (UnimplementedKvAdminServer) Follow(context.Context, *FollowRequest) (*FollowReply, error) {
+	return nil, status.Error(codes.Unimplemented, "method Follow not implemented")
+}
+func (UnimplementedKvAdminServer) Unfollow(context.Context, *UnfollowRequest) (*UnfollowReply, error) {
+	return nil, status.Error(codes.Unimplemented, "method Unfollow not implemented")
+}
+func (UnimplementedKvAdminServer) mustEmbedUnimplementedKvAdminServer() {}
+func (UnimplementedKvAdminServer) testEmbeddedByValue()                 {}
+
+// UnsafeKvAdminServer may be embedded to opt out of forward compatibility for this service.
+// Use of this interface is not recommended, as added methods to KvAdminServer will
+// result in compilation errors.
+type UnsafeKvAdminServer interface {
+	mustEmbedUnimplementedKvAdminServer()
+}
+
+func RegisterKvAdminServer(s grpc.ServiceRegistrar, srv KvAdminServer) {
+	// If the following call panics, it indicates UnimplementedKvAdminServer was
+	// embedded by pointer and is nil.  This will cause panics if an
+	// unimplemented method is ever invoked, so we test this at initialization
+	// time to prevent it from happening at runtime later due to I/O.
+	if t, ok := srv.(interface{ testEmbeddedByValue() }); ok {
+		t.testEmbeddedByValue()
+	}
+	s.RegisterService(&KvAdmin_ServiceDesc, srv)
+}
+
+func _KvAdmin_Follow_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(FollowRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(KvAdminServer).Follow(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: KvAdmin_Follow_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(KvAdminServer).Follow(ctx, req.(*FollowRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _KvAdmin_Unfollow_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(UnfollowRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(KvAdminServer).Unfollow(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: KvAdmin_Unfollow_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(KvAdminServer).Unfollow(ctx, req.(*UnfollowRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+// KvAdmin_ServiceDesc is the grpc.ServiceDesc for KvAdmin service.
+// It's only intended for direct use with grpc.RegisterService,
+// and not to be introspected or modified (even as a copy)
+var KvAdmin_ServiceDesc = grpc.ServiceDesc{
+	ServiceName: "kvinstance.v1.KvAdmin",
+	HandlerType: (*KvAdminServer)(nil),
+	Methods: []grpc.MethodDesc{
+		{
+			MethodName: "Follow",
+			Handler:    _KvAdmin_Follow_Handler,
+		},
+		{
+			MethodName: "Unfollow",
+			Handler:    _KvAdmin_Unfollow_Handler,
+		},
+	},
+	Streams:  []grpc.StreamDesc{},
 	Metadata: "kvinstance/v1/instance.proto",
 }

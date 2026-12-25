@@ -1,9 +1,9 @@
 import { MAX_CHUNK_SIZE } from "./layout.js";
 import { getAddress, isAddress } from "ethers";
 import { Agent, fetch, type Response } from "undici";
-import type { Deletion, Listing } from "./client.js";
+import type { Deletion, ListedUpload, Listing, UploadGrant, UploadListing } from "./client.js";
 import { loopbackHost } from "./address.js";
-import { toHex } from "./datahash.js";
+import { toHex, unpack } from "./datahash.js";
 import { RelayerError, StorageError, UsageError, isRelayerTransient, type ChunkRange, type RelayerAnswer } from "./errors.js";
 import { NAME, VERSION, sign, type Domain, type Statement } from "./relayauth.js";
 import { sleep } from "./retry.js";
@@ -53,10 +53,13 @@ export interface RelayerDomain {
 }
 
 // Content is what an upload's statements are signed over: the file's data
-// hash and size.
+// hash and size, the account it is for (absent or "" for the signer's own)
+// and its label (absent or empty for none).
 export interface Content {
   dataHash: Uint8Array;
   fileSize: bigint;
+  owner?: string;
+  label?: Uint8Array;
 }
 
 // Begun is what POST /v1/uploads answers: the upload's file, its
@@ -196,9 +199,14 @@ export class RelayerClient {
     return this.domain;
   }
 
-  // info is GET /v1/info. The domain it names is kept for checkDomain.
+  // info is GET /v1/info. The domain it names is kept for checkDomain. A
+  // relayer always serves it, so a 404, the relayer's or not, is a URL that
+  // is not a relayer's: a UsageError, never any file's NotFound.
   async info(signal?: AbortSignal): Promise<RelayerInfo> {
-    const a = record(await this.retrying(() => this.request({ method: "GET", path: "v1/info", signal }), signal));
+    const a = record(await this.retrying(() => this.request({ method: "GET", path: "v1/info", signal }), signal).catch((e: unknown) => {
+      if (e instanceof RelayerError && e.status === 404) throw new UsageError(`relayer ${this.base.href} has no v1/info (${e.message}): set relayer to a relayer's URL`, { cause: e });
+      throw e;
+    }));
     const d = record(a.domain);
     if (typeof d.name !== "string" || typeof d.version !== "string" || typeof d.verifyingContract !== "string") throw malformed("want a signing domain");
     const domain = { name: d.name, version: d.version, chainId: BigInt(int(d.chainId)), verifyingContract: d.verifyingContract };
@@ -240,7 +248,8 @@ export class RelayerClient {
   // begin is POST /v1/uploads (relayer-design.md §5.1): it reserves the
   // file, resumes it (resume, or a non-empty moved map, has the relayer probe
   // which chunks are stored, the moved ones where they moved), or answers a
-  // dedup. chunkHashes are the file's leaves, packed. An answer cutting the
+  // dedup. The body names c's owner and label, each left out when empty.
+  // chunkHashes are the file's leaves, packed. An answer cutting the
   // file into other chunks than its leaves, or naming missing chunks outside
   // them, is malformed.
   async begin(c: Content, chunkHashes: Uint8Array, resume: boolean, moved: Map<number, bigint>, signal?: AbortSignal): Promise<Begun> {
@@ -248,6 +257,7 @@ export class RelayerClient {
     const body = JSON.stringify({
       fileSize: Number(c.fileSize), dataHash: toHex(c.dataHash), chunkHashes: Buffer.from(chunkHashes).toString("base64"),
       ...(resume && { resume: true }), ...(moved.size > 0 && { moved: movedJSON(moved) }),
+      ...(c.owner && { owner: c.owner }), ...(c.label?.length && { label: toHex(c.label) }),
     });
     const a = record(await this.retrying(() => this.request({ method: "POST", path: "v1/uploads", body, headers: JSON_BODY, signal, statement: uploadOf(c) }), signal));
     const leaves = chunkHashes.length / 32;
@@ -303,15 +313,80 @@ export class RelayerClient {
     };
   }
 
-  // delete is DELETE /v1/files/{dataHash}: the signer's file with dataHash,
-  // signed as a Delete.
-  async delete(dataHash: Uint8Array, signal?: AbortSignal): Promise<Deletion> {
+  // delete is DELETE /v1/files/{dataHash}?label=&expectedFileId=: the
+  // signer's file with dataHash under label (none when absent or empty),
+  // signed as a Delete over both; a non-zero expectedFileId narrows it to
+  // that file, unsigned.
+  async delete(dataHash: Uint8Array, which: { label?: Uint8Array; expectedFileId?: bigint } = {}, signal?: AbortSignal): Promise<Deletion> {
     await this.signing(signal);
+    const { label, expectedFileId } = which;
+    const q = new URLSearchParams();
+    if (label?.length) q.set("label", toHex(label));
+    if (expectedFileId) q.set("expectedFileId", expectedFileId.toString());
     const a = record(await this.retrying(() => this.request({
-      method: "DELETE", path: `v1/files/${toHex(dataHash)}`, signal, lagging: true,
-      statement: (signedAt) => ({ kind: "Delete", dataHash, signedAt }),
+      method: "DELETE", path: `v1/files/${toHex(dataHash)}${q.size > 0 ? `?${q}` : ""}`, signal, lagging: true,
+      statement: (signedAt) => ({ kind: "Delete", ...(label && { label }), dataHash, signedAt }),
     }), signal));
     return { fileId: decimal(a.fileId), deletedAt: new Date(int(a.deletedAt) * 1000), deletedNow: a.deletedNow === true, erasing: BigInt(int(a.erasing)) };
+  }
+
+  // grantUpload is PUT /v1/grants/{grantee}?label= with body
+  // {"dailyByteCap":"<decimal>"}, signed as a GrantUpload over all three:
+  // the signer's account grants grantee uploads under label (empty for
+  // none), at most dailyByteCap bytes a UTC day (0 uncapped).
+  async grantUpload(grantee: string, label: Uint8Array, dailyByteCap: bigint, signal?: AbortSignal): Promise<UploadGrant> {
+    await this.signing(signal);
+    const a = await this.retrying(() => this.request({
+      method: "PUT", path: grantPath(grantee, label), body: JSON.stringify({ dailyByteCap: dailyByteCap.toString() }), headers: JSON_BODY, signal,
+      statement: (signedAt) => ({ kind: "GrantUpload", grantee, label, dailyByteCap, signedAt }),
+    }), signal);
+    return grantOf(a);
+  }
+
+  // revokeUpload is DELETE /v1/grants/{grantee}?label=, signed as a
+  // RevokeUpload: whether the signer's account had that grant to revoke.
+  async revokeUpload(grantee: string, label: Uint8Array, signal?: AbortSignal): Promise<boolean> {
+    await this.signing(signal);
+    const a = record(await this.retrying(() => this.request({
+      method: "DELETE", path: grantPath(grantee, label), signal,
+      statement: (signedAt) => ({ kind: "RevokeUpload", grantee, label, signedAt }),
+    }), signal));
+    if (typeof a.revoked !== "boolean") throw malformed("want revoked, a boolean");
+    return a.revoked;
+  }
+
+  // uploadGrants is GET /v1/grants?afterGrantee=&afterLabel=, signed as a
+  // ListUploadGrants: a page of the signer's account's grants in (grantee,
+  // label) order after the given grant's, or from the first, and whether
+  // more follow.
+  async uploadGrants(after: UploadGrant | undefined, signal?: AbortSignal): Promise<{ grants: UploadGrant[]; more: boolean }> {
+    await this.signing(signal);
+    const q = new URLSearchParams(after && { afterGrantee: after.grantee, afterLabel: toHex(after.label) });
+    const a = record(await this.retrying(() => this.request({
+      method: "GET", path: `v1/grants${q.size > 0 ? `?${q}` : ""}`, signal, statement: (signedAt) => ({ kind: "ListUploadGrants", signedAt }),
+    }), signal));
+    if (!Array.isArray(a.grants)) throw malformed("want grants");
+    return { grants: a.grants.map(grantOf), more: a.more === true };
+  }
+
+  // uploads is GET /v1/uploads?label=&from=&limit= (kv-replay-design.md §4
+  // S4), signed as a ListUploads over the label: a page of the signer's
+  // account's uploads under label from position from, at most limit of them
+  // (0: the layout's page). Where the page starts and its size are
+  // unsigned, as they only choose a page. An answer the client cannot read
+  // whole is malformed.
+  async uploads(label: Uint8Array, from: bigint, limit: number, signal?: AbortSignal): Promise<UploadListing> {
+    await this.signing(signal);
+    const q = new URLSearchParams({ label: toHex(label) });
+    if (from > 0n) q.set("from", from.toString());
+    if (limit > 0) q.set("limit", String(limit));
+    const a = record(await this.retrying(() => this.request({
+      method: "GET", path: `v1/uploads?${q}`, signal, statement: (signedAt) => ({ kind: "ListUploads", label, signedAt }),
+    }), signal));
+    if (!Array.isArray(a.uploads)) throw malformed("want uploads");
+    if (a.state !== "active" && a.state !== "closing" && a.state !== "erasing") throw malformed(`${JSON.stringify(a.state)} is not an owner state`);
+    if (typeof a.registryId !== "string" || !/^[0-9a-f]{32}$/.test(a.registryId)) throw malformed(`${JSON.stringify(a.registryId)} is not a registry id`);
+    return { uploads: a.uploads.map(listedUploadOf), completeThrough: decimal(a.completeThrough), state: a.state, erasedThrough: decimal(a.erasedThrough), registryId: a.registryId };
   }
 
   // publish is PUT /v1/files/{dataHash}/public, signed as a Publish, or with
@@ -634,7 +709,35 @@ export class RelayerClient {
 const JSON_BODY = { "content-type": "application/json" };
 
 // uploadOf is the Upload statement over c, for a signedAt.
-const uploadOf = (c: Content) => (signedAt: bigint): Statement => ({ kind: "Upload", dataHash: c.dataHash, fileSize: c.fileSize, signedAt });
+const uploadOf = (c: Content) => (signedAt: bigint): Statement =>
+  ({ kind: "Upload", ...(c.owner && { owner: c.owner }), ...(c.label && { label: c.label }), dataHash: c.dataHash, fileSize: c.fileSize, signedAt });
+
+// grantPath is the grant route's path for grantee and label.
+const grantPath = (grantee: string, label: Uint8Array) =>
+  `v1/grants/${encodeURIComponent(grantee)}${label.length > 0 ? `?label=${toHex(label)}` : ""}`;
+
+// grantOf reads a grant as the relayer answers one.
+function grantOf(v: unknown): UploadGrant {
+  const g = record(v);
+  if (typeof g.grantee !== "string") throw malformed("want grantee, a string");
+  if (typeof g.label !== "string" || !/^([0-9a-f]{2})*$/.test(g.label)) throw malformed(`${JSON.stringify(g.label)} is not a label`);
+  return { grantee: g.grantee, label: new Uint8Array(Buffer.from(g.label, "hex")), dailyByteCap: decimal(g.dailyByteCap), createdAt: new Date(int(g.createdAt) * 1000), usedToday: decimal(g.usedToday) };
+}
+
+// listedUploadOf reads an upload a listing names.
+function listedUploadOf(v: unknown): ListedUpload {
+  const u = record(v);
+  if (u.status !== "pending" && u.status !== "available") throw malformed(`${JSON.stringify(u.status)} is not an upload's status`);
+  if (typeof u.uploaderAccount !== "string" || typeof u.uploaderKey !== "string" || !isAddress(u.uploaderKey)) throw malformed("want uploaderAccount, a string, and uploaderKey, an address");
+  if (typeof u.dataHash !== "string" || !/^[0-9a-f]{64}$/.test(u.dataHash)) throw malformed(`${JSON.stringify(u.dataHash)} is not a data hash`);
+  if (typeof u.chunkHashes !== "string" || !Array.isArray(u.positions)) throw malformed("want chunkHashes, base64, and positions");
+  const leaves = Buffer.from(u.chunkHashes, "base64");
+  if (leaves.length % 32 !== 0) throw malformed(`chunk hashes of ${leaves.length} bytes`);
+  return {
+    fileId: decimal(u.fileId), startPos: decimal(u.startPos), available: u.status === "available", uploaderAccount: u.uploaderAccount, uploaderKey: getAddress(u.uploaderKey),
+    size: BigInt(int(u.fileSize)), dataHash: u.dataHash, chunkHashes: unpack(new Uint8Array(leaves)), submittedAt: new Date(int(u.submittedAt) * 1000), positions: u.positions.map(decimal),
+  };
+}
 
 // movedJSON is a moved map on the wire, in chunk order.
 const movedJSON = (m: Map<number, bigint>) => [...m].sort((a, b) => a[0] - b[0]).map(([i, pos]) => [i, pos.toString()]);

@@ -16,8 +16,8 @@ option go_package = "github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-common
 // address (for an existing file, its registered owner), or, from a caller
 // whose user-context binding recovers to an address on the [auth] relayers
 // list, the billed user's signed statement in authorization
-// (relayer-design.md §3): a relayer carries what the user signed and is
-// refused every KV call. AuthorizeHotDownload is relayer-gated
+// (relayer-design.md §3): a relayer carries what the user signed.
+// AuthorizeHotDownload is relayer-gated
 // (private-reads-design.md §13.1): it comes from a listed relayer alone,
 // carrying the reader's HotDownload statement, or none for an anonymous
 // reader, whose client address the relayer names in zg-client-ip; the
@@ -34,7 +34,11 @@ option go_package = "github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-common
 // EndReadGrants change who may read a user's file, so they require a
 // user-context binding that controls user (private-reads-design.md §13.1),
 // or from a relayer the user's Publish, PublishObject, Unpublish or
-// EndReadGrants statement.
+// EndReadGrants statement. GrantUpload, RevokeUpload and ListUploadGrants
+// act on the account of user's key, so they require a user-context binding
+// that controls user, or from a relayer the user's GrantUpload, RevokeUpload
+// or ListUploadGrants statement; their handlers admit only the account's
+// owner or admin keys.
 // AnnounceNode is gated by its own handler: the node's cert binding must
 // recover to the announced provider's on-chain operator. So is
 // ReportHotUsage: the hot node's binding must recover to a key on the
@@ -43,10 +47,6 @@ option go_package = "github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-common
 // signer is the one the request names, unproven, still resolved through the
 // account service, the operator-gated calls pass unchecked, and a read-gated
 // call passes with no binding.
-//
-// The transactional-KV calls are a separate service, kv.v1.KVService
-// (kv/v1/kv.proto), which the layout serves beside this one; only the kv block
-// of SubmitUploadRequest lives here, since a KV record is uploaded as a file is.
 service LayoutService {
   // GetLayout returns the current epoch layout including segments and routing.
   rpc GetLayout(GetLayoutRequest) returns (GetLayoutResponse);
@@ -64,8 +64,8 @@ service LayoutService {
   // GetFile returns metadata and status for a previously submitted file: to
   // a key with storage.read on, its own account's file (metadata, status,
   // upload times and chunk hashes, no positions); to a listed relayer, its
-  // upload metadata (relayer-design.md §3.5); NotFound to anyone else, and
-  // for a KV record (private-reads-design.md §4.6, §8.5). Read-gated.
+  // upload metadata (relayer-design.md §3.5); NotFound to anyone else
+  // (private-reads-design.md §4.6). Read-gated.
   rpc GetFile(GetFileRequest) returns (GetFileResponse);
 
   // GetFileByHash finds AVAILABLE files by data hash, the chunk hashes once:
@@ -77,8 +77,8 @@ service LayoutService {
 
   // ListFiles lists the AVAILABLE files of user's account, newest first:
   // descending file id, which grows in submission order (a file's id is its
-  // reservation's first position plus one). Neither pending uploads nor KV
-  // records are listed. User-gated: the caller's binding, or the List statement a relayer
+  // reservation's first position plus one). Pending uploads are not listed.
+  // User-gated: the caller's binding, or the List statement a relayer
   // carries, must recover to user (storage-accounts-design.md §6).
   rpc ListFiles(ListFilesRequest) returns (ListFilesResponse);
 
@@ -194,11 +194,9 @@ service LayoutService {
   // GetReadTickets answers read tickets for a file's copy: at most
   // MaxTicketsPerCopy (32), the range holding position first, then the next
   // in position order (private-reads-design.md §10.3, §13.1). It answers a
-  // hot node under rule 5 and a kv-flagged key under the KV rule; a key that
-  // resolves with storage.kv off and is no hot node's gets the account
-  // refusal limit_kv, decided before any lookup, and anyone else NotFound. A
-  // position in none of the file's ranges is InvalidArgument, decided after
-  // the rule. Read-gated (§4.6).
+  // hot node under rule 5, and anyone else NotFound. A position in none of
+  // the file's ranges is InvalidArgument, decided after the rule. Read-gated
+  // (§4.6).
   rpc GetReadTickets(GetReadTicketsRequest) returns (GetReadTicketsResponse);
 
   // VerifyFile reads, from one provider's node with the layout's own binding,
@@ -216,6 +214,42 @@ service LayoutService {
   // before it grants nothing for the file (private-reads-design.md §6.4).
   // User-gated.
   rpc EndReadGrants(EndReadGrantsRequest) returns (EndReadGrantsResponse);
+
+  // GrantUpload lets the grantee account's keys upload files of one label
+  // that user's account owns and pays for, up to daily_byte_cap bytes a UTC
+  // day. User-gated; the account's owner or admin keys alone.
+  rpc GrantUpload(GrantUploadRequest) returns (GrantUploadResponse);
+
+  // RevokeUpload ends a grant: no new upload is admitted under it, while
+  // the uploads already admitted finish. Gated as GrantUpload.
+  rpc RevokeUpload(RevokeUploadRequest) returns (RevokeUploadResponse);
+
+  // ListUploadGrants pages the grants user's account has made, by grantee
+  // then label. Gated as GrantUpload.
+  rpc ListUploadGrants(ListUploadGrantsRequest) returns (ListUploadGrantsResponse);
+
+  // ListUploads pages one owner's uploads of one label in first-position
+  // order, unfinished ones included, every one below the answer's
+  // complete_through committed. A listed log reader calls it for any owner,
+  // for its configured labels; an owner's keys for their own account, direct
+  // or through a relayer.
+  rpc ListUploads(ListUploadsRequest) returns (ListUploadsResponse);
+
+  // SettleUpload asks the layout to decide an unfinished upload's fate once
+  // it is old enough: it probes the upload's positions and makes the upload
+  // available if every chunk is provably in place, else releases it for
+  // good. Only the layout decides; the first of CompleteUpload, a settle and
+  // a reclaim to commit wins, and available is final. A listed log reader
+  // calls it for an upload of its configured labels, or the key that began
+  // the upload for its own labelled upload; direct only, never through a
+  // relayer.
+  rpc SettleUpload(SettleUploadRequest) returns (SettleUploadResponse);
+
+  // DropHoleUploads pages labelled available files by file id and deletes,
+  // as their owner's delete does, each one a restore brought back over a
+  // hole: a position some replica answers HOLE, or every replica EMPTY. A
+  // file it cannot probe is left and reported. Operator-gated.
+  rpc DropHoleUploads(DropHoleUploadsRequest) returns (DropHoleUploadsResponse);
 }
 
 // GetLayoutRequest is empty (no parameters needed for the current layout).
@@ -281,9 +315,17 @@ message NextTokensResponse {
   bytes write_capability = 3;
 }
 
-// RefusalReason is why the layout refused a request (layout.v1 and kv.v1
-// calls, transactional-kv-design.md §13).
+// RefusalReason is why the layout refused a request.
 enum RefusalReason {
+  // The KV refusals' numbers and names, which a deployed peer still reads as
+  // a KV refusal: never reused.
+  reserved 5, 6, 8, 9, 12 to 15, 26 to 29;
+  reserved "REFUSAL_REASON_KV_RECORD_CAP", "REFUSAL_REASON_STREAM_UNKNOWN",
+    "REFUSAL_REASON_STREAM_DROPPED", "REFUSAL_REASON_NOT_A_WRITER",
+    "REFUSAL_REASON_RECORD_UNAVAILABLE", "REFUSAL_REASON_FORMAT_VERSION",
+    "REFUSAL_REASON_DECLARATION", "REFUSAL_REASON_RELEASED",
+    "REFUSAL_REASON_KV_READ_RATE", "REFUSAL_REASON_ACL_VERSION",
+    "REFUSAL_REASON_KV_LEVEL", "REFUSAL_REASON_TRANSACTION_SETTLED";
   REFUSAL_REASON_UNSPECIFIED = 0;
   // A reconfiguration seal wave is unresolved (SubmitUpload, NextTokens).
   // Retried: the wave resolves with no one acting on the request.
@@ -296,26 +338,6 @@ enum RefusalReason {
   REFUSAL_REASON_RETRY_BUDGET = 3;
   // A file past [layout] max_pending_files_per_principal.
   REFUSAL_REASON_PENDING_CAP = 4;
-  // A KV record past [kv] max_pending_records.
-  REFUSAL_REASON_KV_RECORD_CAP = 5;
-  // A stream written or read does not exist.
-  REFUSAL_REASON_STREAM_UNKNOWN = 6;
-  // A stream written is dropping or dropped: for good.
-  REFUSAL_REASON_STREAM_DROPPED = 8;
-  // The caller does not write a stream written: never granted, or revoked
-  // (a revocation's release of the writer's records names it too).
-  REFUSAL_REASON_NOT_A_WRITER = 9;
-  // Commit: the record is not available yet (every copy verified).
-  REFUSAL_REASON_RECORD_UNAVAILABLE = 12;
-  // Commit: a format version the layout does not accept.
-  REFUSAL_REASON_FORMAT_VERSION = 13;
-  // Commit: reads, writes or counts malformed, past max_commit_keys, or
-  // other streams than the record's.
-  REFUSAL_REASON_DECLARATION = 14;
-  // Commit: the record was released before it was decided — by its
-  // uploader naming no other reason (kv.v1.ReleaseRecordRequest), or by the
-  // sweep at record_pending_ttl or record_timeout.
-  REFUSAL_REASON_RELEASED = 15;
   // A relayer's call without an authorization (relayer-design.md §3.4).
   REFUSAL_REASON_AUTHORIZATION_MISSING = 16;
   // A relayer's authorization is malformed, or its signature recovers to no
@@ -323,14 +345,10 @@ enum RefusalReason {
   REFUSAL_REASON_AUTHORIZATION_INVALID = 17;
   // A relayer's authorization was signed outside the layout's [auth]
   // signature_window_secs, or, for NextTokens and CompleteUpload, outside the
-  // upload's lifetime; or a KV instance's signed call outside its
-  // signature_window_secs (kv-remote-access-design.md §4.4), the answer's
-  // date being the instance's clock.
+  // upload's lifetime.
   REFUSAL_REASON_AUTHORIZATION_EXPIRED = 18;
   // A relayer's authorization does not match the call: another user, data
-  // hash or size, or a Delete signed before the file was submitted; or a KV
-  // instance's signed call names another instance, which the answer's
-  // x-0g-instance names (kv-remote-access-design.md §4.4).
+  // hash or size, or a Delete signed before the file was submitted.
   REFUSAL_REASON_AUTHORIZATION_MISMATCH = 19;
   // AuthorizeHotDownload: no live hot node is left once those avoided and
   // those at capacity are skipped (hot-storage-design.md §6). Retried: nodes
@@ -353,10 +371,14 @@ enum RefusalReason {
   // could not be admitted just now (§7.3). Retried: admissions finish with
   // no one acting.
   REFUSAL_REASON_HOT_BUSY = 25;
-  // A key's KVSync and GetReadTickets calls under the KV rule past [read]
-  // kv_calls_per_sec (private-reads-design.md §11.2). Retried: the key's
-  // rate refills with no one acting.
-  REFUSAL_REASON_KV_READ_RATE = 26;
+  // An upload for another owner without a grant from that owner to the
+  // caller's account for its label. PermissionDenied, not retried: it passes
+  // once the owner grants.
+  REFUSAL_REASON_NO_UPLOAD_GRANT = 30;
+  // An upload under a grant whose daily byte cap the upload would pass on
+  // the UTC day. ResourceExhausted, not retried: resets_at is the next
+  // 00:00 UTC, when the cap's day starts afresh.
+  REFUSAL_REASON_UPLOAD_GRANT_CAP = 31;
 }
 
 // Refusal is the detail every refusal for a reason carries in its status
@@ -365,9 +387,9 @@ message Refusal {
   RefusalReason reason = 1;
   // retry is the layout's: true when the same request may succeed soon,
   // unchanged, without anyone acting; false when it meets the same refusal
-  // until the caller, an account's owner, a stream's admins or owning
-  // account, or the operator acts, or, for an account refusal with resets_at
-  // set, until resets_at. Clients retry on it alone.
+  // until the caller, an account's owner or the operator acts, or, for a
+  // refusal with resets_at set, until resets_at. Clients retry on it
+  // alone.
   bool retry = 2;
   // account_reason is why an account refusal (REFUSAL_REASON_ACCOUNT) was
   // made, empty on any other: a verdict's stop reason, verbatim from the
@@ -377,21 +399,20 @@ message Refusal {
   // key_revoked (revoked or expired), key_not_storage or account_inactive
   // for a signing key the layout does not take; account_unavailable (the
   // account service out of reach) or lookup_rate (a client's key lookups
-  // past their rate, every cache miss counted, or a LookupKey's misses past
-  // the asking key's or its account's rate); at admission
+  // past their rate, every cache miss counted); at admission
   // (storage-accounts-design.md §10), email_required (no owner or billing
   // manager holds an email login), runway (the payer's balance does not
   // cover its storage, the growth included), no_price (no price in effect),
   // contention (the admission lost its rows), erasing (the account's data is
-  // being erased, §11), writer_cap (a stream's writer past the cap a stream
-  // admin set on it for the UTC day) or limit_<name> (a bundle's flag off or
-  // limit past, limit_upload, limit_hot_tickets_per_minute, ...).
+  // being erased, §11) or limit_<name> (a bundle's flag off or limit past,
+  // limit_upload, limit_hot_tickets_per_minute, ...).
   // Retried: account_unavailable, lookup_rate, no_price, contention, erasing
   // and limit_hot_tickets_per_minute.
   string account_reason = 3;
-  // resets_at is when an account refusal with retry false lifts by itself,
-  // in Unix seconds: a budget's or a cap's next period. 0 on a retried one,
-  // which clears unaided, and on one only someone acting lifts.
+  // resets_at is when an account refusal with retry false, or an
+  // UPLOAD_GRANT_CAP, lifts by itself, in Unix seconds: a budget's or a
+  // cap's next period. 0 on a retried one, which clears unaided, and on one
+  // only someone acting lifts.
   int64 resets_at = 4;
   // console_url is the 0G account console, where an owner tops up or binds
   // an email: the layout's [account] console_url, set on every account
@@ -445,14 +466,18 @@ message SubmitUploadRequest {
   // each in chunk order. The layout refuses a list that does not produce
   // data_hash, and keeps it to verify every replica at CompleteUpload.
   bytes chunk_hashes = 4;
-  // kv marks the upload as a transactional-KV record and names the streams its
-  // writes touch; absent, the upload is a file. A KV record is never deduped,
-  // its size counts toward its streams' owning accounts rather than the
-  // uploader's, and it is released unless committed (KVService.Commit) within
-  // the layout's [kv] timeouts.
-  KVRecordSpec kv = 5;
+  // The KV record field: never reused.
+  reserved 5;
+  reserved "kv";
   // authorization is user's Upload statement, from a relayer only.
   RelayAuthorization authorization = 6;
+  // owner is the account the file belongs to and is billed to, a lowercase
+  // UUID; "" is the caller's own account.
+  string owner = 7;
+  // label is the upload's opaque label: empty for none, or 1 to
+  // MaxLabelSize (32) bytes. It joins the dedup key (owner, label,
+  // data_hash).
+  bytes label = 8;
 }
 
 // RelayAuthorization is a user's signed statement, carried by a listed
@@ -462,13 +487,19 @@ message SubmitUploadRequest {
 // (private-reads-design.md §13.1), GetStanding's a Standing and ListFiles's a
 // List (storage-accounts-design.md §6), SetFileVisibility's a Publish,
 // PublishObject or Unpublish (private-reads-design.md §5.2), EndReadGrants's
-// an EndReadGrants (§6.4), every other one an Upload. A read grant never
-// travels as one (§6.1).
+// an EndReadGrants (§6.4), GrantUpload's, RevokeUpload's,
+// ListUploadGrants's and ListUploads's their namesakes, every other one an
+// Upload. A read
+// grant never travels as one (§6.1).
 message RelayAuthorization {
-  bytes data_hash = 1;  // 32 bytes; empty for Standing and List
-  uint64 file_size = 2; // Upload statements; 0 for every other kind
-  uint64 signed_at = 3; // unix seconds
-  bytes signature = 4;  // 65 bytes, R ‖ S ‖ V, V in {0, 1}
+  bytes data_hash = 1;       // 32 bytes; empty for Standing, List and the grant kinds
+  uint64 file_size = 2;      // Upload statements; 0 for every other kind
+  uint64 signed_at = 3;      // unix seconds
+  bytes signature = 4;       // 65 bytes, R ‖ S ‖ V, V in {0, 1}
+  string owner = 5;          // Upload: the owner account id; "" = the signer's own
+  bytes label = 6;           // Upload, Delete, GrantUpload, RevokeUpload, ListUploads: the label; empty = none
+  string grantee = 7;        // GrantUpload, RevokeUpload: the grantee account id
+  uint64 daily_byte_cap = 8; // GrantUpload: the cap; 0 = uncapped
 }
 
 // ReadGrant is a Read or ReadObject statement (private-reads-design.md §6):
@@ -482,22 +513,14 @@ message ReadGrant {
   bool   object     = 5;  // a ReadObject statement
 }
 
-// ReadTicket lets the reader the token names, a hot node or a KV instance,
-// read [start_pos, start_pos + count) on a storage node until expires_at;
-// the fields repeat the token's so a reader need not parse it.
+// ReadTicket lets the reader the token names, a hot node, read
+// [start_pos, start_pos + count) on a storage node until expires_at; the
+// fields repeat the token's so a reader need not parse it.
 message ReadTicket {
   uint64 start_pos  = 1;
   uint64 count      = 2;
   bytes  token      = 3;  // 134 bytes
   uint64 expires_at = 4;  // unix seconds
-}
-
-// KVRecordSpec marks an upload as a KV record (transactional-kv-design.md
-// §4.3): the streams its writes touch. The caller must be a writer of every
-// one, and a Commit of the record must declare exactly these streams.
-message KVRecordSpec {
-  // streams are 16-byte stream ids, at least one.
-  repeated bytes streams = 1;
 }
 
 // SubmitUploadResponse reserves the token range for the upload starting at
@@ -577,11 +600,20 @@ message GetFileResponse {
   // available_at is unix seconds, the layout's clock: when the layout found
   // every copy stored; 0 while the file is pending.
   int64 available_at = 9;
+  // owner is the account id the file belongs to.
+  string owner = 10;
+  // label is the file's label; empty for none.
+  bytes label = 11;
+  // uploader_account is the account id of the key that began the upload:
+  // the owner's own, or a grantee's.
+  string uploader_account = 12;
 }
 
-// GetFileByHashRequest names the content to find by its data hash.
+// GetFileByHashRequest names the content to find by its data hash and label.
 message GetFileByHashRequest {
   bytes data_hash = 1;
+  // label is the label of the files to find: empty finds unlabelled files.
+  bytes label = 2;
 }
 
 // FileCopy is one AVAILABLE file holding the content: its id and its
@@ -642,8 +674,8 @@ message ListFilesResponse {
 }
 
 // DeleteFileRequest names the file to delete: the caller's account's file
-// with data_hash. A file another account holds with the same content is
-// that account's, and is not touched.
+// with data_hash and label. A file another account holds with the same
+// content, or the caller's under another label, is not touched.
 message DeleteFileRequest {
   // user is the signing key's address, which the caller's binding, or the
   // Delete statement a relayer carries, must recover to.
@@ -651,6 +683,12 @@ message DeleteFileRequest {
   bytes data_hash = 2;  // 32 bytes
   // authorization is user's Delete statement, from a relayer only.
   RelayAuthorization authorization = 3;
+  // label is the file's label; empty for an unlabelled file.
+  bytes label = 4;
+  // expected_file_id, when not 0, is the file's id: a live file with another
+  // id is NotFound and is not deleted; with no live file, only that id's
+  // deletion answers (deleted_now false), else NotFound.
+  uint64 expected_file_id = 5;
 }
 
 // DeleteFileResponse reports the delete, made now or earlier, and how far
@@ -1008,10 +1046,10 @@ message FilesAvailableResponse {
 
 // GetReadTicketsRequest names a file's copy and the position to ticket from
 // (private-reads-design.md §10.3, §13.1): a copy of content a hot node
-// serves, or a KV record.
+// serves.
 message GetReadTicketsRequest {
   uint64 file_id = 1;   // the copy
-  bytes data_hash = 2;  // 32 bytes: the copy's content; rule 5 grants a hot node by it (§9.2), and a KV instance sends its record's (§11.3)
+  bytes data_hash = 2;  // 32 bytes: the copy's content; rule 5 grants a hot node by it (§9.2)
   uint64 position = 3;  // the answer starts with the range holding it
 }
 
@@ -1073,4 +1111,148 @@ message EndReadGrantsRequest {
 message EndReadGrantsResponse {
   uint64 file_id = 1;
   int64 grants_cutoff = 2;  // unix seconds
+}
+
+// GrantUploadRequest grants the grantee account uploads of label for user's
+// account: their files are the account's, on its bill and its gates, and
+// record the grantee's key as their uploader. A repeat grant replaces the
+// cap and keeps created_at.
+message GrantUploadRequest {
+  string user = 1;           // the signing key; the owner is its account
+  string grantee = 2;        // account id, a lowercase UUID, not user's own
+  bytes label = 3;           // empty = unlabelled uploads; else 1–32 bytes
+  uint64 daily_byte_cap = 4; // bytes a UTC day; 0 = uncapped
+  // authorization is user's GrantUpload statement, from a relayer only.
+  RelayAuthorization authorization = 5;
+}
+
+message GrantUploadResponse {
+  int64 created_at = 1; // unix seconds: when the grant was first made
+}
+
+// RevokeUploadRequest revokes user's account's grant to grantee for label.
+message RevokeUploadRequest {
+  string user = 1;
+  string grantee = 2;
+  bytes label = 3;
+  // authorization is user's RevokeUpload statement, from a relayer only.
+  RelayAuthorization authorization = 4;
+}
+
+message RevokeUploadResponse {
+  bool revoked = 1; // false: there was none
+}
+
+// ListUploadGrantsRequest pages user's account's grants after the cursor
+// (after_grantee, after_label), exclusive; an empty cursor starts at the
+// first.
+message ListUploadGrantsRequest {
+  string user = 1;
+  string after_grantee = 2;
+  bytes after_label = 3;
+  // authorization is user's ListUploadGrants statement, from a relayer only.
+  RelayAuthorization authorization = 4;
+}
+
+// UploadGrant is one grant an account has made.
+message UploadGrant {
+  string grantee = 1;
+  bytes label = 2;
+  uint64 daily_byte_cap = 3; // 0 = uncapped
+  int64 created_at = 4;      // unix seconds
+  uint64 used_today = 5;     // bytes admitted under it on today's UTC day
+}
+
+// ListUploadGrantsResponse holds at most 1,000 grants, in (grantee, label)
+// order; more says a later page holds others.
+message ListUploadGrantsResponse {
+  repeated UploadGrant grants = 1;
+  bool more = 2;
+}
+
+// OwnerState is the owner account's state when a listing was read: a
+// closing or erasing owner lists no uploads.
+enum OwnerState {
+  OWNER_STATE_UNSPECIFIED = 0;
+  OWNER_STATE_ACTIVE = 1;
+  OWNER_STATE_CLOSING = 2;
+  OWNER_STATE_ERASING = 3;
+}
+
+// ListUploadsRequest asks for owner's uploads of label whose first reserved
+// position is from_position or above.
+message ListUploadsRequest {
+  string user = 1;          // the owner path: the signing key's address; empty for a log reader
+  string owner = 2;         // the owner account id, a lowercase UUID; "" = user's own account
+  bytes label = 3;          // 1–32 bytes; an empty label is refused InvalidArgument
+  uint64 from_position = 4; // inclusive
+  uint32 limit = 5;         // rows; 0 or above list_page_max: list_page_max
+  // authorization is user's ListUploads statement, from a relayer only.
+  RelayAuthorization authorization = 6;
+}
+
+// ListedUpload is one upload, unfinished or available; a deleted, released
+// or reclaimed upload has no row.
+message ListedUpload {
+  uint64 file_id = 1;             // first position + 1
+  uint64 start_pos = 2;           // the first reserved position
+  FileStatus status = 3;          // PENDING (unfinished) or AVAILABLE
+  string uploader_account = 4;    // the account whose key uploaded it
+  string uploader_key = 5;        // that key, a 0x-address
+  int64 file_size = 6;
+  bytes data_hash = 7;
+  bytes chunk_hashes = 8;         // 32 bytes per chunk, packed in chunk order
+  int64 submitted_at = 9;         // unix seconds, the layout's clock
+  repeated uint64 positions = 10; // AVAILABLE only: chunk i at positions[i]
+}
+
+// ListUploadsResponse is one page. Every upload of the owner below
+// complete_through has committed, and a reader advances only to it: the
+// sequencer's next position when the listing was read, or, on a truncated
+// page, the last row's first position + 1. state, then erased_through, are
+// read after the rows; erased_through is the sequencer's next position when
+// the owner's latest erasure finished, 0 for none. registry_id names the
+// database the listing came from: a restore's runbook and a sequencer skip
+// change it.
+message ListUploadsResponse {
+  repeated ListedUpload uploads = 1; // empty unless state is ACTIVE
+  uint64 complete_through = 2;
+  OwnerState state = 3;
+  uint64 erased_through = 4;
+  bytes registry_id = 5;             // 16 bytes
+}
+
+// SettleUploadRequest names the upload to settle.
+message SettleUploadRequest {
+  uint64 file_id = 1;
+}
+
+// SettleResult is the upload's fate as the layout recorded it.
+enum SettleResult {
+  SETTLE_RESULT_UNSPECIFIED = 0;
+  SETTLE_RESULT_AVAILABLE = 1; // available, by this settle or before it
+  SETTLE_RESULT_RELEASED = 2;  // released for good: its chunks were not all in place
+  SETTLE_RESULT_TOO_YOUNG = 3; // not old enough to decide yet: ask again after wait_ms
+  SETTLE_RESULT_GONE = 4;      // a log reader's: no such upload, or none of its labels (a key is refused PermissionDenied)
+}
+
+// SettleUploadResponse answers a settle.
+message SettleUploadResponse {
+  SettleResult result = 1;
+  uint64 wait_ms = 2; // TOO_YOUNG only: how long until the upload is old enough
+}
+
+// DropHoleUploadsRequest asks for one page of labelled available files with
+// a file id above after_file_id.
+message DropHoleUploadsRequest {
+  uint64 after_file_id = 1; // exclusive
+  uint32 limit = 2;         // files examined; 0: 100, above 1,000: 1,000
+}
+
+// DropHoleUploadsResponse is one page's outcome.
+message DropHoleUploadsResponse {
+  repeated uint64 dropped = 1; // file ids deleted as DeleteFile deletes
+  repeated uint64 unprobed = 2; // a replica unreachable or epoch-behind: left, reported
+  uint64 next_after_file_id = 3; // the last file examined
+  bool done = 4; // fewer than limit were examined: no later page
 }

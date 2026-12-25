@@ -37,12 +37,15 @@ import (
 // verifying contract an address standing in for StoragePayouts.
 var Domain = relayauth.Domain{ChainID: 16602, VerifyingContract: common.HexToAddress("0x8A3366F6E2F44DaDa740Ea725C24F11a180CCEcD")}
 
-// Upload is an upload as the fake keeps it: each stored chunk's position and
-// bytes, the positions issued to the file, and how many permissions were
-// minted for it (each begin mints one).
+// Upload is an upload as the fake keeps it: the account it is for as its
+// begin named it ("" for the signer's own) and its label, each stored
+// chunk's position and bytes, the positions issued to the file, and how many
+// permissions were minted for it (each begin mints one).
 type Upload struct {
 	FileID    uint64
 	User      common.Address
+	Owner     string
+	Label     []byte
 	DataHash  common.Hash
 	Size      int64
 	Leaves    []datahash.Hash
@@ -252,6 +255,11 @@ type Relayer struct {
 	Prices            relaywire.Prices
 	PricesRefuse      *Refusal
 	PricesRefuseTimes int
+	// GrantsPage is the most grants GET /v1/grants answers a page; 0 is the
+	// relayer's 1,000.
+	GrantsPage int
+	// RegistryID is the registry id GET /v1/uploads names.
+	RegistryID [16]byte
 
 	mu        sync.Mutex
 	uploads   []*Upload
@@ -268,11 +276,13 @@ type Relayer struct {
 	listed    []ListAsk
 	vis       map[uint64]*FileVisibility
 	visAsked  []VisibilityAsk
+	grants    map[common.Address][]relaywire.UploadGrant
 }
 
 // New starts a fake relayer of 4-byte chunks, stopped when t ends.
 func New(t testing.TB) *Relayer {
-	r := &Relayer{ChunkSize: 4, MaxFileSize: 1 << 30, MaxPartBytes: 256 << 20, tickets: map[string]ticket{}, vis: map[uint64]*FileVisibility{}}
+	r := &Relayer{ChunkSize: 4, MaxFileSize: 1 << 30, MaxPartBytes: 256 << 20, tickets: map[string]ticket{}, vis: map[uint64]*FileVisibility{},
+		grants: map[common.Address][]relaywire.UploadGrant{}}
 	r.srv = httptest.NewServer(http.HandlerFunc(r.serve))
 	t.Cleanup(r.srv.Close)
 	return r
@@ -336,7 +346,7 @@ func (r *Relayer) URL() string { return r.srv.URL }
 
 // Calls are the calls made so far: "info", "begin", "part <from>",
 // "complete", "delete", "list", "ticket", "standing", "prices", "publish",
-// "unpublish", "end grants".
+// "unpublish", "end grants", "grant", "revoke", "grants", "uploads".
 func (r *Relayer) Calls() []string { r.mu.Lock(); defer r.mu.Unlock(); return slices.Clone(r.calls) }
 
 // Begins are what each begin asked for.
@@ -452,6 +462,10 @@ func (r *Relayer) serve(w http.ResponseWriter, req *http.Request) {
 	mux.HandleFunc("DELETE /v1/files/{hash}/grants", r.endGrants)
 	mux.HandleFunc("POST /v1/hot/{hash}", func(w http.ResponseWriter, req *http.Request) { r.ticket(w, req, body) })
 	mux.HandleFunc("GET /v1/standing", r.standing)
+	mux.HandleFunc("PUT /v1/grants/{grantee}", func(w http.ResponseWriter, req *http.Request) { r.grantUpload(w, req, body) })
+	mux.HandleFunc("DELETE /v1/grants/{grantee}", r.revokeUpload)
+	mux.HandleFunc("GET /v1/grants", r.listUploadGrants)
+	mux.HandleFunc("GET /v1/uploads", r.listUploads)
 	// A route the relayer does not have is its JSON 404, as the free
 	// download and a file's info are.
 	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) { r.refuse(w, Refusal{Status: 404, Code: "NotFound"}, nil) })
@@ -485,20 +499,20 @@ func (r *Relayer) begin(w http.ResponseWriter, req *http.Request, body []byte) {
 	r.begins = append(r.begins, Begin{Resume: b.Resume, Moved: moved})
 	hash := common.Hash(b.DataHash)
 	user, ok := r.signer(w, req, func(at uint64) relayauth.Statement {
-		return relayauth.Statement{Kind: relayauth.Upload, DataHash: hash, FileSize: uint64(*b.FileSize), SignedAt: at}
+		return relayauth.Statement{Kind: relayauth.Upload, Owner: b.Owner, Label: b.Label, DataHash: hash, FileSize: uint64(*b.FileSize), SignedAt: at}
 	})
 	if !ok {
 		return
 	}
 	var u *Upload
 	for _, x := range r.uploads {
-		if x.User == user && x.DataHash == hash && !x.Deleted {
+		if x.User == user && x.Owner == b.Owner && bytes.Equal(x.Label, b.Label) && x.DataHash == hash && !x.Deleted {
 			u = x
 		}
 	}
 	if u == nil {
 		leaves, _ := datahash.Unpack(b.ChunkHashes)
-		u = &Upload{FileID: uint64(len(r.uploads) + 1), User: user, DataHash: hash, Size: *b.FileSize, Leaves: leaves, StartPos: r.nextPos,
+		u = &Upload{FileID: uint64(len(r.uploads) + 1), User: user, Owner: b.Owner, Label: b.Label, DataHash: hash, Size: *b.FileSize, Leaves: leaves, StartPos: r.nextPos,
 			Stored: map[int]uint64{}, Data: map[int][]byte{}, Issued: map[uint64]bool{}}
 		for i := range leaves {
 			u.Issued[u.StartPos+uint64(i)] = true
@@ -568,7 +582,7 @@ func (r *Relayer) part(w http.ResponseWriter, req *http.Request, body []byte) {
 		return
 	}
 	user, ok := r.signer(w, req, func(at uint64) relayauth.Statement {
-		return relayauth.Statement{Kind: relayauth.Upload, DataHash: u.DataHash, FileSize: uint64(u.Size), SignedAt: at}
+		return relayauth.Statement{Kind: relayauth.Upload, Owner: u.Owner, Label: u.Label, DataHash: u.DataHash, FileSize: uint64(u.Size), SignedAt: at}
 	})
 	if !ok {
 		return
@@ -647,7 +661,7 @@ func (r *Relayer) complete(w http.ResponseWriter, req *http.Request, body []byte
 		return
 	}
 	if _, ok := r.signer(w, req, func(at uint64) relayauth.Statement {
-		return relayauth.Statement{Kind: relayauth.Upload, DataHash: u.DataHash, FileSize: uint64(u.Size), SignedAt: at}
+		return relayauth.Statement{Kind: relayauth.Upload, Owner: u.Owner, Label: u.Label, DataHash: u.DataHash, FileSize: uint64(u.Size), SignedAt: at}
 	}); !ok {
 		return
 	}
@@ -688,10 +702,10 @@ func (r *Relayer) complete(w http.ResponseWriter, req *http.Request, body []byte
 	r.answer(w, 200, relaywire.Completed{FileID: relaywire.Decimal(u.FileID), DataHash: relaywire.Hash(u.DataHash)}, nil)
 }
 
-// stored is the available, undeleted upload of hash.
+// stored is the available, undeleted, unlabelled upload of hash.
 func (r *Relayer) stored(hash string) *Upload {
 	for _, u := range r.uploads {
-		if hex.EncodeToString(u.DataHash[:]) == hash && u.Available && !u.Deleted {
+		if hex.EncodeToString(u.DataHash[:]) == hash && len(u.Label) == 0 && u.Available && !u.Deleted {
 			return u
 		}
 	}
@@ -890,17 +904,26 @@ func (r *Relayer) standing(w http.ResponseWriter, req *http.Request) {
 	r.answer(w, 200, a, nil)
 }
 
+// remove is DELETE /v1/files/{hash}?label=&expectedFileId=, signed Delete
+// over the label: the signer's upload of the hash under that label, the one
+// expected when an id is; 404 when there is none.
 func (r *Relayer) remove(w http.ResponseWriter, req *http.Request) {
 	r.calls = append(r.calls, "delete")
 	hash := common.HexToHash(req.PathValue("hash"))
+	label, err := relaywire.ParseLabel(req.URL.Query().Get("label"))
+	if err != nil {
+		r.refuse(w, Refusal{Status: 400, Code: "InvalidArgument"}, nil)
+		return
+	}
+	expected, _ := strconv.ParseUint(req.URL.Query().Get("expectedFileId"), 10, 64)
 	user, ok := r.signer(w, req, func(at uint64) relayauth.Statement {
-		return relayauth.Statement{Kind: relayauth.Delete, DataHash: hash, SignedAt: at}
+		return relayauth.Statement{Kind: relayauth.Delete, Label: label, DataHash: hash, SignedAt: at}
 	})
 	if !ok {
 		return
 	}
 	for _, u := range r.uploads {
-		if u.User == user && u.DataHash == hash {
+		if u.User == user && bytes.Equal(u.Label, label) && u.DataHash == hash && (expected == 0 || u.FileID == expected) {
 			now := !u.Deleted
 			u.Deleted = true
 			erasing := 0
@@ -1012,7 +1035,7 @@ func (r *Relayer) visibilityAsk(w http.ResponseWriter, req *http.Request, kind r
 	}
 	r.visAsked = append(r.visAsked, VisibilityAsk{Kind: kind, User: user, SignedAt: at, Hash: hash})
 	for _, u := range r.uploads {
-		if u.User == user && u.DataHash == hash && !u.Deleted {
+		if u.User == user && len(u.Label) == 0 && u.DataHash == hash && !u.Deleted {
 			return u, at, true
 		}
 	}
@@ -1029,7 +1052,7 @@ func (r *Relayer) row(id uint64) *FileVisibility {
 }
 
 // list is GET /v1/files, signed with a List statement: the signer's
-// available files, newest first, a page at a time. The fake knows no
+// available unlabelled files, newest first, a page at a time. The fake knows no
 // accounts, so a signer's files are those it uploaded.
 func (r *Relayer) list(w http.ResponseWriter, req *http.Request) {
 	r.calls = append(r.calls, "list")
@@ -1047,7 +1070,7 @@ func (r *Relayer) list(w http.ResponseWriter, req *http.Request) {
 	before, _ := strconv.ParseUint(req.URL.Query().Get("before"), 10, 64)
 	var mine []*Upload
 	for _, u := range slices.Backward(r.uploads) {
-		if u.User == user && u.Available && !u.Deleted && (before == 0 || u.FileID < before) {
+		if u.User == user && len(u.Label) == 0 && u.Available && !u.Deleted && (before == 0 || u.FileID < before) {
 			mine = append(mine, u)
 		}
 	}

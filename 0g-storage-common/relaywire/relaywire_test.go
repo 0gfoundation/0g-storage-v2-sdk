@@ -1,6 +1,7 @@
 package relaywire
 
 import (
+	"encoding/hex"
 	"encoding/json"
 	"strings"
 	"testing"
@@ -126,5 +127,49 @@ func TestMoved(t *testing.T) {
 		if err := json.Unmarshal([]byte(bad), &got); err == nil {
 			t.Errorf("unmarshal %s accepted", bad)
 		}
+	}
+}
+
+// LB-03: a label is lowercase hex on the wire, without 0x; "" is none. Only
+// that spelling of at most layout.MaxLabelSize bytes is read.
+func TestLabelJSONIsLowercaseHex(t *testing.T) {
+	b, _ := json.Marshal(Label("zg-kv"))
+	if string(b) != `"7a672d6b76"` {
+		t.Fatalf("marshal = %s, want \"7a672d6b76\"", b)
+	}
+	if b, _ := json.Marshal(Label(nil)); string(b) != `""` {
+		t.Errorf("marshal of no label = %s, want \"\"", b)
+	}
+	for _, ok := range []string{"", "7a672d6b76", strings.Repeat("ab", 32)} {
+		mustParseLabel(t, ok)
+	}
+	for _, bad := range []string{"7A672D6B76", "0x7a672d6b76", "7a6", strings.Repeat("ab", 33)} {
+		mustRefuseLabel(t, bad)
+	}
+	var got Label
+	if err := json.Unmarshal([]byte(`"7a672d6b76"`), &got); err != nil || string(got) != "zg-kv" {
+		t.Errorf("unmarshal = %q, %v", got, err)
+	}
+	for _, bad := range []string{`"0x7a672d6b76"`, `"7A"`, `7`} {
+		if err := json.Unmarshal([]byte(bad), &got); err == nil {
+			t.Errorf("unmarshal %s accepted", bad)
+		}
+	}
+}
+
+func mustParseLabel(t *testing.T, s string) {
+	t.Helper()
+	got, err := ParseLabel(s)
+	if err != nil {
+		t.Errorf("ParseLabel(%q): %v", s, err)
+	} else if hex.EncodeToString(got) != s {
+		t.Errorf("ParseLabel(%q) = %x", s, got)
+	}
+}
+
+func mustRefuseLabel(t *testing.T, s string) {
+	t.Helper()
+	if _, err := ParseLabel(s); err == nil {
+		t.Errorf("ParseLabel(%q) accepted", s)
 	}
 }

@@ -1,7 +1,9 @@
+import { readFile, readdir } from "node:fs/promises";
 import { describe, expect, it } from "vitest";
 import { create, fromBinary, toBinary } from "@bufbuild/protobuf";
 import { GetLayoutResponseSchema, LayoutService } from "../src/gen/layout/v1/layout_pb.js";
 import { StorageUnit } from "../src/gen/storage/v1/storage_pb.js";
+import { KvAdmin, KvNode } from "../src/gen/kvinstance/v1/instance_pb.js";
 
 describe("the generated protobuf code", () => {
   it("round-trips a layout through its wire form", () => {
@@ -17,5 +19,17 @@ describe("the generated protobuf code", () => {
   it("names the calls the SDK makes", () => {
     expect(Object.keys(LayoutService.method)).toEqual(expect.arrayContaining(["getLayout", "nextTokens", "submitUpload", "completeUpload", "getFile", "getFileByHash", "deleteFile"]));
     expect(Object.keys(StorageUnit.method)).toEqual(expect.arrayContaining(["write", "read"]));
+  });
+  // TS-01: the kvinstance stubs carry every KvNode call and the KvAdmin service.
+  it("names the KV node's calls", () => {
+    expect(Object.keys(KvNode.method).sort()).toEqual(["deletable", "forget", "get", "outcome", "params", "scan", "status", "stream", "write"]);
+    expect(KvAdmin.typeName).toBe("kvinstance.v1.KvAdmin");
+  });
+  // RM-02, TS-01: the SDK generates the layout, storage and kvinstance protos.
+  it("generates the layout, storage and kvinstance protos", async () => {
+    const pkg = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8"));
+    const paths = [...pkg.scripts.gen.matchAll(/--path \S+\/proto\/(\S+)/g)].map((m) => m[1]);
+    expect(paths).toEqual(["layout/v1/layout.proto", "storage/v1/storage.proto", "kvinstance/v1/instance.proto"]);
+    expect((await readdir(new URL("../src/gen", import.meta.url))).sort()).toEqual(["kvinstance", "layout", "storage"]);
   });
 });

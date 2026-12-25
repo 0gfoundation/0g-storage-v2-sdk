@@ -7,8 +7,6 @@
 package kvinstancev1
 
 import (
-	kvv1 "github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-common/proto/gen/kvv1"
-	layoutv1 "github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-common/proto/gen/layoutv1"
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
 	reflect "reflect"
@@ -23,184 +21,433 @@ const (
 	_ = protoimpl.EnforceVersion(protoimpl.MaxVersion - 20)
 )
 
-type StatusRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
+type OutcomeKind int32
 
-func (x *StatusRequest) Reset() {
-	*x = StatusRequest{}
-	mi := &file_kvinstance_v1_instance_proto_msgTypes[0]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
+const (
+	OutcomeKind_OUTCOME_KIND_UNSPECIFIED OutcomeKind = 0
+	OutcomeKind_OUTCOME_KIND_UNFOLLOWED  OutcomeKind = 1
+	OutcomeKind_OUTCOME_KIND_PENDING     OutcomeKind = 2
+	OutcomeKind_OUTCOME_KIND_NONE        OutcomeKind = 3
+	OutcomeKind_OUTCOME_KIND_COMMITTED   OutcomeKind = 4
+	OutcomeKind_OUTCOME_KIND_CONFLICT    OutcomeKind = 5
+	OutcomeKind_OUTCOME_KIND_DENIED      OutcomeKind = 6
+	OutcomeKind_OUTCOME_KIND_INVALID     OutcomeKind = 7
+)
 
-func (x *StatusRequest) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*StatusRequest) ProtoMessage() {}
-
-func (x *StatusRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_kvinstance_v1_instance_proto_msgTypes[0]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
+// Enum value maps for OutcomeKind.
+var (
+	OutcomeKind_name = map[int32]string{
+		0: "OUTCOME_KIND_UNSPECIFIED",
+		1: "OUTCOME_KIND_UNFOLLOWED",
+		2: "OUTCOME_KIND_PENDING",
+		3: "OUTCOME_KIND_NONE",
+		4: "OUTCOME_KIND_COMMITTED",
+		5: "OUTCOME_KIND_CONFLICT",
+		6: "OUTCOME_KIND_DENIED",
+		7: "OUTCOME_KIND_INVALID",
 	}
-	return mi.MessageOf(x)
+	OutcomeKind_value = map[string]int32{
+		"OUTCOME_KIND_UNSPECIFIED": 0,
+		"OUTCOME_KIND_UNFOLLOWED":  1,
+		"OUTCOME_KIND_PENDING":     2,
+		"OUTCOME_KIND_NONE":        3,
+		"OUTCOME_KIND_COMMITTED":   4,
+		"OUTCOME_KIND_CONFLICT":    5,
+		"OUTCOME_KIND_DENIED":      6,
+		"OUTCOME_KIND_INVALID":     7,
+	}
+)
+
+func (x OutcomeKind) Enum() *OutcomeKind {
+	p := new(OutcomeKind)
+	*p = x
+	return p
 }
 
-// Deprecated: Use StatusRequest.ProtoReflect.Descriptor instead.
-func (*StatusRequest) Descriptor() ([]byte, []int) {
+func (x OutcomeKind) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (OutcomeKind) Descriptor() protoreflect.EnumDescriptor {
+	return file_kvinstance_v1_instance_proto_enumTypes[0].Descriptor()
+}
+
+func (OutcomeKind) Type() protoreflect.EnumType {
+	return &file_kvinstance_v1_instance_proto_enumTypes[0]
+}
+
+func (x OutcomeKind) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use OutcomeKind.Descriptor instead.
+func (OutcomeKind) EnumDescriptor() ([]byte, []int) {
 	return file_kvinstance_v1_instance_proto_rawDescGZIP(), []int{0}
 }
 
-type StatusResponse struct {
-	state      protoimpl.MessageState `protogen:"open.v1"`
-	Applied    uint64                 `protobuf:"varint,1,opt,name=applied,proto3" json:"applied,omitempty"`
-	Halted     bool                   `protobuf:"varint,2,opt,name=halted,proto3" json:"halted,omitempty"`
-	HaltReason string                 `protobuf:"bytes,3,opt,name=halt_reason,json=haltReason,proto3" json:"halt_reason,omitempty"`
-	// operator is the address the instance commits as.
-	Operator      string `protobuf:"bytes,4,opt,name=operator,proto3" json:"operator,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
+// The replay rule's codes.
+type Reason int32
 
-func (x *StatusResponse) Reset() {
-	*x = StatusResponse{}
-	mi := &file_kvinstance_v1_instance_proto_msgTypes[1]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
+const (
+	Reason_REASON_UNSPECIFIED   Reason = 0
+	Reason_REASON_FORMAT        Reason = 1
+	Reason_REASON_STREAM_ID     Reason = 2
+	Reason_REASON_STREAM_EXISTS Reason = 3
+	Reason_REASON_OWNER_TARGET  Reason = 4
+	Reason_REASON_NOT_OWNER     Reason = 5
+	Reason_REASON_NO_WRITE      Reason = 6
+	Reason_REASON_NO_READ       Reason = 7
+	Reason_REASON_NO_ADMIN      Reason = 8
+)
 
-func (x *StatusResponse) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*StatusResponse) ProtoMessage() {}
-
-func (x *StatusResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_kvinstance_v1_instance_proto_msgTypes[1]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
+// Enum value maps for Reason.
+var (
+	Reason_name = map[int32]string{
+		0: "REASON_UNSPECIFIED",
+		1: "REASON_FORMAT",
+		2: "REASON_STREAM_ID",
+		3: "REASON_STREAM_EXISTS",
+		4: "REASON_OWNER_TARGET",
+		5: "REASON_NOT_OWNER",
+		6: "REASON_NO_WRITE",
+		7: "REASON_NO_READ",
+		8: "REASON_NO_ADMIN",
 	}
-	return mi.MessageOf(x)
+	Reason_value = map[string]int32{
+		"REASON_UNSPECIFIED":   0,
+		"REASON_FORMAT":        1,
+		"REASON_STREAM_ID":     2,
+		"REASON_STREAM_EXISTS": 3,
+		"REASON_OWNER_TARGET":  4,
+		"REASON_NOT_OWNER":     5,
+		"REASON_NO_WRITE":      6,
+		"REASON_NO_READ":       7,
+		"REASON_NO_ADMIN":      8,
+	}
+)
+
+func (x Reason) Enum() *Reason {
+	p := new(Reason)
+	*p = x
+	return p
 }
 
-// Deprecated: Use StatusResponse.ProtoReflect.Descriptor instead.
-func (*StatusResponse) Descriptor() ([]byte, []int) {
+func (x Reason) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (Reason) Descriptor() protoreflect.EnumDescriptor {
+	return file_kvinstance_v1_instance_proto_enumTypes[1].Descriptor()
+}
+
+func (Reason) Type() protoreflect.EnumType {
+	return &file_kvinstance_v1_instance_proto_enumTypes[1]
+}
+
+func (x Reason) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use Reason.Descriptor instead.
+func (Reason) EnumDescriptor() ([]byte, []int) {
 	return file_kvinstance_v1_instance_proto_rawDescGZIP(), []int{1}
 }
 
-func (x *StatusResponse) GetApplied() uint64 {
-	if x != nil {
-		return x.Applied
+type WriteVerdict int32
+
+const (
+	WriteVerdict_WRITE_VERDICT_UNSPECIFIED WriteVerdict = 0
+	WriteVerdict_WRITE_VERDICT_UPLOADED    WriteVerdict = 1
+	WriteVerdict_WRITE_VERDICT_CONFLICT    WriteVerdict = 2
+	WriteVerdict_WRITE_VERDICT_INVALID     WriteVerdict = 3
+	// Denied or a missing stream: one answer.
+	WriteVerdict_WRITE_VERDICT_REFUSED WriteVerdict = 4
+)
+
+// Enum value maps for WriteVerdict.
+var (
+	WriteVerdict_name = map[int32]string{
+		0: "WRITE_VERDICT_UNSPECIFIED",
+		1: "WRITE_VERDICT_UPLOADED",
+		2: "WRITE_VERDICT_CONFLICT",
+		3: "WRITE_VERDICT_INVALID",
+		4: "WRITE_VERDICT_REFUSED",
 	}
-	return 0
-}
-
-func (x *StatusResponse) GetHalted() bool {
-	if x != nil {
-		return x.Halted
+	WriteVerdict_value = map[string]int32{
+		"WRITE_VERDICT_UNSPECIFIED": 0,
+		"WRITE_VERDICT_UPLOADED":    1,
+		"WRITE_VERDICT_CONFLICT":    2,
+		"WRITE_VERDICT_INVALID":     3,
+		"WRITE_VERDICT_REFUSED":     4,
 	}
-	return false
+)
+
+func (x WriteVerdict) Enum() *WriteVerdict {
+	p := new(WriteVerdict)
+	*p = x
+	return p
 }
 
-func (x *StatusResponse) GetHaltReason() string {
-	if x != nil {
-		return x.HaltReason
-	}
-	return ""
+func (x WriteVerdict) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
 }
 
-func (x *StatusResponse) GetOperator() string {
-	if x != nil {
-		return x.Operator
-	}
-	return ""
+func (WriteVerdict) Descriptor() protoreflect.EnumDescriptor {
+	return file_kvinstance_v1_instance_proto_enumTypes[2].Descriptor()
 }
 
-type BeginRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	MinCommit     uint64                 `protobuf:"varint,1,opt,name=min_commit,json=minCommit,proto3" json:"min_commit,omitempty"`
-	Fresh         bool                   `protobuf:"varint,2,opt,name=fresh,proto3" json:"fresh,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+func (WriteVerdict) Type() protoreflect.EnumType {
+	return &file_kvinstance_v1_instance_proto_enumTypes[2]
 }
 
-func (x *BeginRequest) Reset() {
-	*x = BeginRequest{}
-	mi := &file_kvinstance_v1_instance_proto_msgTypes[2]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
+func (x WriteVerdict) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
 }
 
-func (x *BeginRequest) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*BeginRequest) ProtoMessage() {}
-
-func (x *BeginRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_kvinstance_v1_instance_proto_msgTypes[2]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use BeginRequest.ProtoReflect.Descriptor instead.
-func (*BeginRequest) Descriptor() ([]byte, []int) {
+// Deprecated: Use WriteVerdict.Descriptor instead.
+func (WriteVerdict) EnumDescriptor() ([]byte, []int) {
 	return file_kvinstance_v1_instance_proto_rawDescGZIP(), []int{2}
 }
 
-func (x *BeginRequest) GetMinCommit() uint64 {
-	if x != nil {
-		return x.MinCommit
-	}
-	return 0
-}
-
-func (x *BeginRequest) GetFresh() bool {
-	if x != nil {
-		return x.Fresh
-	}
-	return false
-}
-
-type BeginResponse struct {
+// signature is 65 bytes r‖s‖v: ZgKvRead or ZgKvOwner, by method.
+type Auth struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
-	Snapshot      uint64                 `protobuf:"varint,1,opt,name=snapshot,proto3" json:"snapshot,omitempty"`
+	IssuedAt      uint64                 `protobuf:"varint,1,opt,name=issued_at,json=issuedAt,proto3" json:"issued_at,omitempty"`
+	Signature     []byte                 `protobuf:"bytes,2,opt,name=signature,proto3" json:"signature,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
-func (x *BeginResponse) Reset() {
-	*x = BeginResponse{}
+func (x *Auth) Reset() {
+	*x = Auth{}
+	mi := &file_kvinstance_v1_instance_proto_msgTypes[0]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *Auth) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*Auth) ProtoMessage() {}
+
+func (x *Auth) ProtoReflect() protoreflect.Message {
+	mi := &file_kvinstance_v1_instance_proto_msgTypes[0]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use Auth.ProtoReflect.Descriptor instead.
+func (*Auth) Descriptor() ([]byte, []int) {
+	return file_kvinstance_v1_instance_proto_rawDescGZIP(), []int{0}
+}
+
+func (x *Auth) GetIssuedAt() uint64 {
+	if x != nil {
+		return x.IssuedAt
+	}
+	return 0
+}
+
+func (x *Auth) GetSignature() []byte {
+	if x != nil {
+		return x.Signature
+	}
+	return nil
+}
+
+// The client's relayer Upload statement; its label is always "zg-kv".
+type WriteHeader struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Owner         []byte                 `protobuf:"bytes,1,opt,name=owner,proto3" json:"owner,omitempty"`
+	DataHash      []byte                 `protobuf:"bytes,2,opt,name=data_hash,json=dataHash,proto3" json:"data_hash,omitempty"`
+	Size          uint64                 `protobuf:"varint,3,opt,name=size,proto3" json:"size,omitempty"`
+	SignedAt      uint64                 `protobuf:"varint,4,opt,name=signed_at,json=signedAt,proto3" json:"signed_at,omitempty"`
+	Signature     []byte                 `protobuf:"bytes,5,opt,name=signature,proto3" json:"signature,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *WriteHeader) Reset() {
+	*x = WriteHeader{}
+	mi := &file_kvinstance_v1_instance_proto_msgTypes[1]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *WriteHeader) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*WriteHeader) ProtoMessage() {}
+
+func (x *WriteHeader) ProtoReflect() protoreflect.Message {
+	mi := &file_kvinstance_v1_instance_proto_msgTypes[1]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use WriteHeader.ProtoReflect.Descriptor instead.
+func (*WriteHeader) Descriptor() ([]byte, []int) {
+	return file_kvinstance_v1_instance_proto_rawDescGZIP(), []int{1}
+}
+
+func (x *WriteHeader) GetOwner() []byte {
+	if x != nil {
+		return x.Owner
+	}
+	return nil
+}
+
+func (x *WriteHeader) GetDataHash() []byte {
+	if x != nil {
+		return x.DataHash
+	}
+	return nil
+}
+
+func (x *WriteHeader) GetSize() uint64 {
+	if x != nil {
+		return x.Size
+	}
+	return 0
+}
+
+func (x *WriteHeader) GetSignedAt() uint64 {
+	if x != nil {
+		return x.SignedAt
+	}
+	return 0
+}
+
+func (x *WriteHeader) GetSignature() []byte {
+	if x != nil {
+		return x.Signature
+	}
+	return nil
+}
+
+// The header first; data parts at most MaxPartSize each.
+type WritePart struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Types that are valid to be assigned to Part:
+	//
+	//	*WritePart_Header
+	//	*WritePart_Data
+	Part          isWritePart_Part `protobuf_oneof:"part"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *WritePart) Reset() {
+	*x = WritePart{}
+	mi := &file_kvinstance_v1_instance_proto_msgTypes[2]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *WritePart) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*WritePart) ProtoMessage() {}
+
+func (x *WritePart) ProtoReflect() protoreflect.Message {
+	mi := &file_kvinstance_v1_instance_proto_msgTypes[2]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use WritePart.ProtoReflect.Descriptor instead.
+func (*WritePart) Descriptor() ([]byte, []int) {
+	return file_kvinstance_v1_instance_proto_rawDescGZIP(), []int{2}
+}
+
+func (x *WritePart) GetPart() isWritePart_Part {
+	if x != nil {
+		return x.Part
+	}
+	return nil
+}
+
+func (x *WritePart) GetHeader() *WriteHeader {
+	if x != nil {
+		if x, ok := x.Part.(*WritePart_Header); ok {
+			return x.Header
+		}
+	}
+	return nil
+}
+
+func (x *WritePart) GetData() []byte {
+	if x != nil {
+		if x, ok := x.Part.(*WritePart_Data); ok {
+			return x.Data
+		}
+	}
+	return nil
+}
+
+type isWritePart_Part interface {
+	isWritePart_Part()
+}
+
+type WritePart_Header struct {
+	Header *WriteHeader `protobuf:"bytes,1,opt,name=header,proto3,oneof"`
+}
+
+type WritePart_Data struct {
+	Data []byte `protobuf:"bytes,2,opt,name=data,proto3,oneof"`
+}
+
+func (*WritePart_Header) isWritePart_Part() {}
+
+func (*WritePart_Data) isWritePart_Part() {}
+
+type WriteReply struct {
+	state   protoimpl.MessageState `protogen:"open.v1"`
+	Verdict WriteVerdict           `protobuf:"varint,1,opt,name=verdict,proto3,enum=kvinstance.v1.WriteVerdict" json:"verdict,omitempty"`
+	// UPLOADED: the record's version (file id − 1).
+	Position uint64 `protobuf:"varint,2,opt,name=position,proto3" json:"position,omitempty"`
+	// INVALID (and CONFLICT's index): set only as visibility allows.
+	Reason        Reason `protobuf:"varint,3,opt,name=reason,proto3,enum=kvinstance.v1.Reason" json:"reason,omitempty"`
+	EntryIndex    uint32 `protobuf:"varint,4,opt,name=entry_index,json=entryIndex,proto3" json:"entry_index,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *WriteReply) Reset() {
+	*x = WriteReply{}
 	mi := &file_kvinstance_v1_instance_proto_msgTypes[3]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
 
-func (x *BeginResponse) String() string {
+func (x *WriteReply) String() string {
 	return protoimpl.X.MessageStringOf(x)
 }
 
-func (*BeginResponse) ProtoMessage() {}
+func (*WriteReply) ProtoMessage() {}
 
-func (x *BeginResponse) ProtoReflect() protoreflect.Message {
+func (x *WriteReply) ProtoReflect() protoreflect.Message {
 	mi := &file_kvinstance_v1_instance_proto_msgTypes[3]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
@@ -212,24 +459,46 @@ func (x *BeginResponse) ProtoReflect() protoreflect.Message {
 	return mi.MessageOf(x)
 }
 
-// Deprecated: Use BeginResponse.ProtoReflect.Descriptor instead.
-func (*BeginResponse) Descriptor() ([]byte, []int) {
+// Deprecated: Use WriteReply.ProtoReflect.Descriptor instead.
+func (*WriteReply) Descriptor() ([]byte, []int) {
 	return file_kvinstance_v1_instance_proto_rawDescGZIP(), []int{3}
 }
 
-func (x *BeginResponse) GetSnapshot() uint64 {
+func (x *WriteReply) GetVerdict() WriteVerdict {
 	if x != nil {
-		return x.Snapshot
+		return x.Verdict
+	}
+	return WriteVerdict_WRITE_VERDICT_UNSPECIFIED
+}
+
+func (x *WriteReply) GetPosition() uint64 {
+	if x != nil {
+		return x.Position
 	}
 	return 0
 }
 
+func (x *WriteReply) GetReason() Reason {
+	if x != nil {
+		return x.Reason
+	}
+	return Reason_REASON_UNSPECIFIED
+}
+
+func (x *WriteReply) GetEntryIndex() uint32 {
+	if x != nil {
+		return x.EntryIndex
+	}
+	return 0
+}
+
+// at 0 reads at the stream's applied position.
 type GetRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Stream        []byte                 `protobuf:"bytes,1,opt,name=stream,proto3" json:"stream,omitempty"`
 	Key           []byte                 `protobuf:"bytes,2,opt,name=key,proto3" json:"key,omitempty"`
 	At            uint64                 `protobuf:"varint,3,opt,name=at,proto3" json:"at,omitempty"`
-	Fresh         bool                   `protobuf:"varint,4,opt,name=fresh,proto3" json:"fresh,omitempty"`
+	Auth          *Auth                  `protobuf:"bytes,4,opt,name=auth,proto3" json:"auth,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -285,21 +554,19 @@ func (x *GetRequest) GetAt() uint64 {
 	return 0
 }
 
-func (x *GetRequest) GetFresh() bool {
+func (x *GetRequest) GetAuth() *Auth {
 	if x != nil {
-		return x.Fresh
+		return x.Auth
 	}
-	return false
+	return nil
 }
 
-// GetPart is one message of a Get's reply. The first carries found, version
-// (the commit that last wrote the key), at (the commit the read reflects)
-// and size; later ones carry data only.
+// The first part carries the metadata; later parts data only.
 type GetPart struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Found         bool                   `protobuf:"varint,1,opt,name=found,proto3" json:"found,omitempty"`
 	Version       uint64                 `protobuf:"varint,2,opt,name=version,proto3" json:"version,omitempty"`
-	At            uint64                 `protobuf:"varint,3,opt,name=at,proto3" json:"at,omitempty"`
+	Applied       uint64                 `protobuf:"varint,3,opt,name=applied,proto3" json:"applied,omitempty"`
 	Size          uint64                 `protobuf:"varint,4,opt,name=size,proto3" json:"size,omitempty"`
 	Data          []byte                 `protobuf:"bytes,5,opt,name=data,proto3" json:"data,omitempty"`
 	unknownFields protoimpl.UnknownFields
@@ -350,9 +617,9 @@ func (x *GetPart) GetVersion() uint64 {
 	return 0
 }
 
-func (x *GetPart) GetAt() uint64 {
+func (x *GetPart) GetApplied() uint64 {
 	if x != nil {
-		return x.At
+		return x.Applied
 	}
 	return 0
 }
@@ -371,10 +638,6 @@ func (x *GetPart) GetData() []byte {
 	return nil
 }
 
-// ScanRequest reads [from, to) (an empty to: to the end), or the keys with
-// prefix instead, at most limit of them, last first when reverse. at is the
-// snapshot (0: the applied number), and cursor the previous page's, which
-// carries on at the same at.
 type ScanRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Stream        []byte                 `protobuf:"bytes,1,opt,name=stream,proto3" json:"stream,omitempty"`
@@ -385,6 +648,7 @@ type ScanRequest struct {
 	Reverse       bool                   `protobuf:"varint,6,opt,name=reverse,proto3" json:"reverse,omitempty"`
 	At            uint64                 `protobuf:"varint,7,opt,name=at,proto3" json:"at,omitempty"`
 	Cursor        []byte                 `protobuf:"bytes,8,opt,name=cursor,proto3" json:"cursor,omitempty"`
+	Auth          *Auth                  `protobuf:"bytes,9,opt,name=auth,proto3" json:"auth,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -475,15 +739,20 @@ func (x *ScanRequest) GetCursor() []byte {
 	return nil
 }
 
-// ScanEntry is one live key. value is set when inline; otherwise size is
-// the value's length, for a Get.
+func (x *ScanRequest) GetAuth() *Auth {
+	if x != nil {
+		return x.Auth
+	}
+	return nil
+}
+
 type ScanEntry struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Key           []byte                 `protobuf:"bytes,1,opt,name=key,proto3" json:"key,omitempty"`
 	Version       uint64                 `protobuf:"varint,2,opt,name=version,proto3" json:"version,omitempty"`
 	Size          uint64                 `protobuf:"varint,3,opt,name=size,proto3" json:"size,omitempty"`
 	Value         []byte                 `protobuf:"bytes,4,opt,name=value,proto3" json:"value,omitempty"`
-	Inline        bool                   `protobuf:"varint,5,opt,name=inline,proto3" json:"inline,omitempty"`
+	ValueOmitted  bool                   `protobuf:"varint,5,opt,name=value_omitted,json=valueOmitted,proto3" json:"value_omitted,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -546,37 +815,37 @@ func (x *ScanEntry) GetValue() []byte {
 	return nil
 }
 
-func (x *ScanEntry) GetInline() bool {
+func (x *ScanEntry) GetValueOmitted() bool {
 	if x != nil {
-		return x.Inline
+		return x.ValueOmitted
 	}
 	return false
 }
 
-// ScanResponse is one page: at is its snapshot, cursor empty at the end.
-type ScanResponse struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Entries       []*ScanEntry           `protobuf:"bytes,1,rep,name=entries,proto3" json:"entries,omitempty"`
-	At            uint64                 `protobuf:"varint,2,opt,name=at,proto3" json:"at,omitempty"`
-	Cursor        []byte                 `protobuf:"bytes,3,opt,name=cursor,proto3" json:"cursor,omitempty"`
+type ScanReply struct {
+	state   protoimpl.MessageState `protogen:"open.v1"`
+	Entries []*ScanEntry           `protobuf:"bytes,1,rep,name=entries,proto3" json:"entries,omitempty"`
+	Applied uint64                 `protobuf:"varint,2,opt,name=applied,proto3" json:"applied,omitempty"`
+	// Empty: done.
+	Cursor        []byte `protobuf:"bytes,3,opt,name=cursor,proto3" json:"cursor,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
-func (x *ScanResponse) Reset() {
-	*x = ScanResponse{}
+func (x *ScanReply) Reset() {
+	*x = ScanReply{}
 	mi := &file_kvinstance_v1_instance_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
 
-func (x *ScanResponse) String() string {
+func (x *ScanReply) String() string {
 	return protoimpl.X.MessageStringOf(x)
 }
 
-func (*ScanResponse) ProtoMessage() {}
+func (*ScanReply) ProtoMessage() {}
 
-func (x *ScanResponse) ProtoReflect() protoreflect.Message {
+func (x *ScanReply) ProtoReflect() protoreflect.Message {
 	mi := &file_kvinstance_v1_instance_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
@@ -588,57 +857,56 @@ func (x *ScanResponse) ProtoReflect() protoreflect.Message {
 	return mi.MessageOf(x)
 }
 
-// Deprecated: Use ScanResponse.ProtoReflect.Descriptor instead.
-func (*ScanResponse) Descriptor() ([]byte, []int) {
+// Deprecated: Use ScanReply.ProtoReflect.Descriptor instead.
+func (*ScanReply) Descriptor() ([]byte, []int) {
 	return file_kvinstance_v1_instance_proto_rawDescGZIP(), []int{8}
 }
 
-func (x *ScanResponse) GetEntries() []*ScanEntry {
+func (x *ScanReply) GetEntries() []*ScanEntry {
 	if x != nil {
 		return x.Entries
 	}
 	return nil
 }
 
-func (x *ScanResponse) GetAt() uint64 {
+func (x *ScanReply) GetApplied() uint64 {
 	if x != nil {
-		return x.At
+		return x.Applied
 	}
 	return 0
 }
 
-func (x *ScanResponse) GetCursor() []byte {
+func (x *ScanReply) GetCursor() []byte {
 	if x != nil {
 		return x.Cursor
 	}
 	return nil
 }
 
-// ReadSet is what a transaction read in one stream: its raw keys (the
-// instance hashes them), or the whole stream for a scan.
-type ReadSet struct {
+type OutcomeRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
-	Stream        []byte                 `protobuf:"bytes,1,opt,name=stream,proto3" json:"stream,omitempty"`
-	Keys          [][]byte               `protobuf:"bytes,2,rep,name=keys,proto3" json:"keys,omitempty"`
-	WholeStream   bool                   `protobuf:"varint,3,opt,name=whole_stream,json=wholeStream,proto3" json:"whole_stream,omitempty"`
+	Owner         []byte                 `protobuf:"bytes,1,opt,name=owner,proto3" json:"owner,omitempty"`
+	Stream        []byte                 `protobuf:"bytes,2,opt,name=stream,proto3" json:"stream,omitempty"`
+	Position      uint64                 `protobuf:"varint,3,opt,name=position,proto3" json:"position,omitempty"`
+	Auth          *Auth                  `protobuf:"bytes,4,opt,name=auth,proto3" json:"auth,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
-func (x *ReadSet) Reset() {
-	*x = ReadSet{}
+func (x *OutcomeRequest) Reset() {
+	*x = OutcomeRequest{}
 	mi := &file_kvinstance_v1_instance_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
 
-func (x *ReadSet) String() string {
+func (x *OutcomeRequest) String() string {
 	return protoimpl.X.MessageStringOf(x)
 }
 
-func (*ReadSet) ProtoMessage() {}
+func (*OutcomeRequest) ProtoMessage() {}
 
-func (x *ReadSet) ProtoReflect() protoreflect.Message {
+func (x *OutcomeRequest) ProtoReflect() protoreflect.Message {
 	mi := &file_kvinstance_v1_instance_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
@@ -650,65 +918,63 @@ func (x *ReadSet) ProtoReflect() protoreflect.Message {
 	return mi.MessageOf(x)
 }
 
-// Deprecated: Use ReadSet.ProtoReflect.Descriptor instead.
-func (*ReadSet) Descriptor() ([]byte, []int) {
+// Deprecated: Use OutcomeRequest.ProtoReflect.Descriptor instead.
+func (*OutcomeRequest) Descriptor() ([]byte, []int) {
 	return file_kvinstance_v1_instance_proto_rawDescGZIP(), []int{9}
 }
 
-func (x *ReadSet) GetStream() []byte {
+func (x *OutcomeRequest) GetOwner() []byte {
+	if x != nil {
+		return x.Owner
+	}
+	return nil
+}
+
+func (x *OutcomeRequest) GetStream() []byte {
 	if x != nil {
 		return x.Stream
 	}
 	return nil
 }
 
-func (x *ReadSet) GetKeys() [][]byte {
+func (x *OutcomeRequest) GetPosition() uint64 {
 	if x != nil {
-		return x.Keys
+		return x.Position
+	}
+	return 0
+}
+
+func (x *OutcomeRequest) GetAuth() *Auth {
+	if x != nil {
+		return x.Auth
 	}
 	return nil
 }
 
-func (x *ReadSet) GetWholeStream() bool {
-	if x != nil {
-		return x.WholeStream
-	}
-	return false
-}
-
-// CommitHeader opens a Commit: the snapshot read at and the reads. record,
-// when set, is an earlier attempt's record to resolve, and declaration the
-// hash its uploaded event carried. salt is 16 random bytes a client draws for
-// each Commit attempt. A guarded instance refuses a header whose salt is not
-// exactly 16 bytes INVALID_ARGUMENT, before the Commit takes a slot; an open
-// instance ignores it. A signed call binds the header's SHA-256, and the salt
-// keeps a logged statement from being matched by a header rebuilt from guesses
-// (kv-remote-access-design.md §4.2).
-type CommitHeader struct {
+type OutcomeReply struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
-	Snapshot      uint64                 `protobuf:"varint,1,opt,name=snapshot,proto3" json:"snapshot,omitempty"`
-	Reads         []*ReadSet             `protobuf:"bytes,2,rep,name=reads,proto3" json:"reads,omitempty"`
-	Record        uint64                 `protobuf:"varint,3,opt,name=record,proto3" json:"record,omitempty"`
-	Declaration   []byte                 `protobuf:"bytes,4,opt,name=declaration,proto3" json:"declaration,omitempty"`
-	Salt          []byte                 `protobuf:"bytes,5,opt,name=salt,proto3" json:"salt,omitempty"`
+	Kind          OutcomeKind            `protobuf:"varint,1,opt,name=kind,proto3,enum=kvinstance.v1.OutcomeKind" json:"kind,omitempty"`
+	Reason        Reason                 `protobuf:"varint,2,opt,name=reason,proto3,enum=kvinstance.v1.Reason" json:"reason,omitempty"`
+	EntryIndex    uint32                 `protobuf:"varint,3,opt,name=entry_index,json=entryIndex,proto3" json:"entry_index,omitempty"`
+	Applied       uint64                 `protobuf:"varint,4,opt,name=applied,proto3" json:"applied,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
-func (x *CommitHeader) Reset() {
-	*x = CommitHeader{}
+func (x *OutcomeReply) Reset() {
+	*x = OutcomeReply{}
 	mi := &file_kvinstance_v1_instance_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
 
-func (x *CommitHeader) String() string {
+func (x *OutcomeReply) String() string {
 	return protoimpl.X.MessageStringOf(x)
 }
 
-func (*CommitHeader) ProtoMessage() {}
+func (*OutcomeReply) ProtoMessage() {}
 
-func (x *CommitHeader) ProtoReflect() protoreflect.Message {
+func (x *OutcomeReply) ProtoReflect() protoreflect.Message {
 	mi := &file_kvinstance_v1_instance_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
@@ -720,72 +986,61 @@ func (x *CommitHeader) ProtoReflect() protoreflect.Message {
 	return mi.MessageOf(x)
 }
 
-// Deprecated: Use CommitHeader.ProtoReflect.Descriptor instead.
-func (*CommitHeader) Descriptor() ([]byte, []int) {
+// Deprecated: Use OutcomeReply.ProtoReflect.Descriptor instead.
+func (*OutcomeReply) Descriptor() ([]byte, []int) {
 	return file_kvinstance_v1_instance_proto_rawDescGZIP(), []int{10}
 }
 
-func (x *CommitHeader) GetSnapshot() uint64 {
+func (x *OutcomeReply) GetKind() OutcomeKind {
 	if x != nil {
-		return x.Snapshot
+		return x.Kind
+	}
+	return OutcomeKind_OUTCOME_KIND_UNSPECIFIED
+}
+
+func (x *OutcomeReply) GetReason() Reason {
+	if x != nil {
+		return x.Reason
+	}
+	return Reason_REASON_UNSPECIFIED
+}
+
+func (x *OutcomeReply) GetEntryIndex() uint32 {
+	if x != nil {
+		return x.EntryIndex
 	}
 	return 0
 }
 
-func (x *CommitHeader) GetReads() []*ReadSet {
+func (x *OutcomeReply) GetApplied() uint64 {
 	if x != nil {
-		return x.Reads
-	}
-	return nil
-}
-
-func (x *CommitHeader) GetRecord() uint64 {
-	if x != nil {
-		return x.Record
+		return x.Applied
 	}
 	return 0
 }
 
-func (x *CommitHeader) GetDeclaration() []byte {
-	if x != nil {
-		return x.Declaration
-	}
-	return nil
-}
-
-func (x *CommitHeader) GetSalt() []byte {
-	if x != nil {
-		return x.Salt
-	}
-	return nil
-}
-
-// CommitWrite is one write: a delete, or a put of size bytes that the
-// following data parts carry.
-type CommitWrite struct {
+type Right struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
-	Stream        []byte                 `protobuf:"bytes,1,opt,name=stream,proto3" json:"stream,omitempty"`
-	Key           []byte                 `protobuf:"bytes,2,opt,name=key,proto3" json:"key,omitempty"`
-	Delete        bool                   `protobuf:"varint,3,opt,name=delete,proto3" json:"delete,omitempty"`
-	Size          uint64                 `protobuf:"varint,4,opt,name=size,proto3" json:"size,omitempty"`
+	Account       []byte                 `protobuf:"bytes,1,opt,name=account,proto3" json:"account,omitempty"`
+	Bits          uint32                 `protobuf:"varint,2,opt,name=bits,proto3" json:"bits,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
-func (x *CommitWrite) Reset() {
-	*x = CommitWrite{}
+func (x *Right) Reset() {
+	*x = Right{}
 	mi := &file_kvinstance_v1_instance_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
 
-func (x *CommitWrite) String() string {
+func (x *Right) String() string {
 	return protoimpl.X.MessageStringOf(x)
 }
 
-func (*CommitWrite) ProtoMessage() {}
+func (*Right) ProtoMessage() {}
 
-func (x *CommitWrite) ProtoReflect() protoreflect.Message {
+func (x *Right) ProtoReflect() protoreflect.Message {
 	mi := &file_kvinstance_v1_instance_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
@@ -797,570 +1052,37 @@ func (x *CommitWrite) ProtoReflect() protoreflect.Message {
 	return mi.MessageOf(x)
 }
 
-// Deprecated: Use CommitWrite.ProtoReflect.Descriptor instead.
-func (*CommitWrite) Descriptor() ([]byte, []int) {
+// Deprecated: Use Right.ProtoReflect.Descriptor instead.
+func (*Right) Descriptor() ([]byte, []int) {
 	return file_kvinstance_v1_instance_proto_rawDescGZIP(), []int{11}
 }
 
-func (x *CommitWrite) GetStream() []byte {
+func (x *Right) GetAccount() []byte {
 	if x != nil {
-		return x.Stream
+		return x.Account
 	}
 	return nil
 }
 
-func (x *CommitWrite) GetKey() []byte {
+func (x *Right) GetBits() uint32 {
 	if x != nil {
-		return x.Key
-	}
-	return nil
-}
-
-func (x *CommitWrite) GetDelete() bool {
-	if x != nil {
-		return x.Delete
-	}
-	return false
-}
-
-func (x *CommitWrite) GetSize() uint64 {
-	if x != nil {
-		return x.Size
+		return x.Bits
 	}
 	return 0
 }
 
-// CommitPart is one message of a Commit: the header first, then each write
-// followed by its data, in pieces of at most 1 MiB, then end; after the
-// uploaded event, the ack.
-type CommitPart struct {
-	state protoimpl.MessageState `protogen:"open.v1"`
-	// Types that are valid to be assigned to Part:
-	//
-	//	*CommitPart_Header
-	//	*CommitPart_Write
-	//	*CommitPart_Data
-	//	*CommitPart_End
-	//	*CommitPart_Ack
-	Part          isCommitPart_Part `protobuf_oneof:"part"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *CommitPart) Reset() {
-	*x = CommitPart{}
-	mi := &file_kvinstance_v1_instance_proto_msgTypes[12]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *CommitPart) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*CommitPart) ProtoMessage() {}
-
-func (x *CommitPart) ProtoReflect() protoreflect.Message {
-	mi := &file_kvinstance_v1_instance_proto_msgTypes[12]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use CommitPart.ProtoReflect.Descriptor instead.
-func (*CommitPart) Descriptor() ([]byte, []int) {
-	return file_kvinstance_v1_instance_proto_rawDescGZIP(), []int{12}
-}
-
-func (x *CommitPart) GetPart() isCommitPart_Part {
-	if x != nil {
-		return x.Part
-	}
-	return nil
-}
-
-func (x *CommitPart) GetHeader() *CommitHeader {
-	if x != nil {
-		if x, ok := x.Part.(*CommitPart_Header); ok {
-			return x.Header
-		}
-	}
-	return nil
-}
-
-func (x *CommitPart) GetWrite() *CommitWrite {
-	if x != nil {
-		if x, ok := x.Part.(*CommitPart_Write); ok {
-			return x.Write
-		}
-	}
-	return nil
-}
-
-func (x *CommitPart) GetData() []byte {
-	if x != nil {
-		if x, ok := x.Part.(*CommitPart_Data); ok {
-			return x.Data
-		}
-	}
-	return nil
-}
-
-func (x *CommitPart) GetEnd() *CommitEnd {
-	if x != nil {
-		if x, ok := x.Part.(*CommitPart_End); ok {
-			return x.End
-		}
-	}
-	return nil
-}
-
-func (x *CommitPart) GetAck() *CommitAck {
-	if x != nil {
-		if x, ok := x.Part.(*CommitPart_Ack); ok {
-			return x.Ack
-		}
-	}
-	return nil
-}
-
-type isCommitPart_Part interface {
-	isCommitPart_Part()
-}
-
-type CommitPart_Header struct {
-	Header *CommitHeader `protobuf:"bytes,1,opt,name=header,proto3,oneof"`
-}
-
-type CommitPart_Write struct {
-	Write *CommitWrite `protobuf:"bytes,2,opt,name=write,proto3,oneof"`
-}
-
-type CommitPart_Data struct {
-	Data []byte `protobuf:"bytes,3,opt,name=data,proto3,oneof"`
-}
-
-type CommitPart_End struct {
-	// end: the writes are complete.
-	End *CommitEnd `protobuf:"bytes,4,opt,name=end,proto3,oneof"`
-}
-
-type CommitPart_Ack struct {
-	// ack: the caller holds the record uploaded named.
-	Ack *CommitAck `protobuf:"bytes,5,opt,name=ack,proto3,oneof"`
-}
-
-func (*CommitPart_Header) isCommitPart_Part() {}
-
-func (*CommitPart_Write) isCommitPart_Part() {}
-
-func (*CommitPart_Data) isCommitPart_Part() {}
-
-func (*CommitPart_End) isCommitPart_Part() {}
-
-func (*CommitPart_Ack) isCommitPart_Part() {}
-
-// CommitEnd ends a Commit's writes.
-type CommitEnd struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *CommitEnd) Reset() {
-	*x = CommitEnd{}
-	mi := &file_kvinstance_v1_instance_proto_msgTypes[13]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *CommitEnd) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*CommitEnd) ProtoMessage() {}
-
-func (x *CommitEnd) ProtoReflect() protoreflect.Message {
-	mi := &file_kvinstance_v1_instance_proto_msgTypes[13]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use CommitEnd.ProtoReflect.Descriptor instead.
-func (*CommitEnd) Descriptor() ([]byte, []int) {
-	return file_kvinstance_v1_instance_proto_rawDescGZIP(), []int{13}
-}
-
-// CommitAck acknowledges the uploaded event's record.
-type CommitAck struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Record        uint64                 `protobuf:"varint,1,opt,name=record,proto3" json:"record,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *CommitAck) Reset() {
-	*x = CommitAck{}
-	mi := &file_kvinstance_v1_instance_proto_msgTypes[14]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *CommitAck) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*CommitAck) ProtoMessage() {}
-
-func (x *CommitAck) ProtoReflect() protoreflect.Message {
-	mi := &file_kvinstance_v1_instance_proto_msgTypes[14]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use CommitAck.ProtoReflect.Descriptor instead.
-func (*CommitAck) Descriptor() ([]byte, []int) {
-	return file_kvinstance_v1_instance_proto_rawDescGZIP(), []int{14}
-}
-
-func (x *CommitAck) GetRecord() uint64 {
-	if x != nil {
-		return x.Record
-	}
-	return 0
-}
-
-// CommitEvent is one message of a Commit's reply: the uploaded event, then
-// the reply.
-type CommitEvent struct {
-	state protoimpl.MessageState `protogen:"open.v1"`
-	// Types that are valid to be assigned to Event:
-	//
-	//	*CommitEvent_Uploaded
-	//	*CommitEvent_Reply
-	Event         isCommitEvent_Event `protobuf_oneof:"event"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *CommitEvent) Reset() {
-	*x = CommitEvent{}
-	mi := &file_kvinstance_v1_instance_proto_msgTypes[15]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *CommitEvent) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*CommitEvent) ProtoMessage() {}
-
-func (x *CommitEvent) ProtoReflect() protoreflect.Message {
-	mi := &file_kvinstance_v1_instance_proto_msgTypes[15]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use CommitEvent.ProtoReflect.Descriptor instead.
-func (*CommitEvent) Descriptor() ([]byte, []int) {
-	return file_kvinstance_v1_instance_proto_rawDescGZIP(), []int{15}
-}
-
-func (x *CommitEvent) GetEvent() isCommitEvent_Event {
-	if x != nil {
-		return x.Event
-	}
-	return nil
-}
-
-func (x *CommitEvent) GetUploaded() *CommitUploaded {
-	if x != nil {
-		if x, ok := x.Event.(*CommitEvent_Uploaded); ok {
-			return x.Uploaded
-		}
-	}
-	return nil
-}
-
-func (x *CommitEvent) GetReply() *CommitReply {
-	if x != nil {
-		if x, ok := x.Event.(*CommitEvent_Reply); ok {
-			return x.Reply
-		}
-	}
-	return nil
-}
-
-type isCommitEvent_Event interface {
-	isCommitEvent_Event()
-}
-
-type CommitEvent_Uploaded struct {
-	Uploaded *CommitUploaded `protobuf:"bytes,1,opt,name=uploaded,proto3,oneof"`
-}
-
-type CommitEvent_Reply struct {
-	Reply *CommitReply `protobuf:"bytes,2,opt,name=reply,proto3,oneof"`
-}
-
-func (*CommitEvent_Uploaded) isCommitEvent_Event() {}
-
-func (*CommitEvent_Reply) isCommitEvent_Event() {}
-
-// CommitUploaded names the transaction's record: a caller whose call breaks
-// after it resolves with this record and declaration, the hash of the Commit
-// the instance declares, opaque to the caller.
-type CommitUploaded struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Record        uint64                 `protobuf:"varint,1,opt,name=record,proto3" json:"record,omitempty"`
-	Declaration   []byte                 `protobuf:"bytes,2,opt,name=declaration,proto3" json:"declaration,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *CommitUploaded) Reset() {
-	*x = CommitUploaded{}
-	mi := &file_kvinstance_v1_instance_proto_msgTypes[16]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *CommitUploaded) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*CommitUploaded) ProtoMessage() {}
-
-func (x *CommitUploaded) ProtoReflect() protoreflect.Message {
-	mi := &file_kvinstance_v1_instance_proto_msgTypes[16]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use CommitUploaded.ProtoReflect.Descriptor instead.
-func (*CommitUploaded) Descriptor() ([]byte, []int) {
-	return file_kvinstance_v1_instance_proto_rawDescGZIP(), []int{16}
-}
-
-func (x *CommitUploaded) GetRecord() uint64 {
-	if x != nil {
-		return x.Record
-	}
-	return 0
-}
-
-func (x *CommitUploaded) GetDeclaration() []byte {
-	if x != nil {
-		return x.Declaration
-	}
-	return nil
-}
-
-// CommitReply is the decision. commit is the commit number when committed
-// (the snapshot for a transaction that wrote nothing). On an abort,
-// conflict_commit, conflict_stream and conflict_key (a 16-byte key hash,
-// empty for a scanned or dropped stream) name the conflict, and detail the
-// reason. unknown: no answer came within the retry window; record is the
-// record to resolve with, and a commit shows up through replay either way.
-type CommitReply struct {
-	state          protoimpl.MessageState `protogen:"open.v1"`
-	Outcome        kvv1.Outcome           `protobuf:"varint,1,opt,name=outcome,proto3,enum=kv.v1.Outcome" json:"outcome,omitempty"`
-	Commit         uint64                 `protobuf:"varint,2,opt,name=commit,proto3" json:"commit,omitempty"`
-	ConflictCommit uint64                 `protobuf:"varint,3,opt,name=conflict_commit,json=conflictCommit,proto3" json:"conflict_commit,omitempty"`
-	ConflictStream []byte                 `protobuf:"bytes,4,opt,name=conflict_stream,json=conflictStream,proto3" json:"conflict_stream,omitempty"`
-	ConflictKey    []byte                 `protobuf:"bytes,5,opt,name=conflict_key,json=conflictKey,proto3" json:"conflict_key,omitempty"`
-	Detail         string                 `protobuf:"bytes,6,opt,name=detail,proto3" json:"detail,omitempty"`
-	Unknown        bool                   `protobuf:"varint,7,opt,name=unknown,proto3" json:"unknown,omitempty"`
-	Record         uint64                 `protobuf:"varint,8,opt,name=record,proto3" json:"record,omitempty"`
-	// refusal is a REFUSED reply's whole Refusal, the layout's
-	// (transactional-kv-design.md §13), retry false: its own REFUSED, or a
-	// definite refusal of the first Commit attempt that the instance settled by
-	// releasing the record; for an account refusal its account_reason,
-	// resets_at and console_url (storage-accounts-design.md §10.3, D9).
-	Refusal       *layoutv1.Refusal `protobuf:"bytes,9,opt,name=refusal,proto3" json:"refusal,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *CommitReply) Reset() {
-	*x = CommitReply{}
-	mi := &file_kvinstance_v1_instance_proto_msgTypes[17]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *CommitReply) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*CommitReply) ProtoMessage() {}
-
-func (x *CommitReply) ProtoReflect() protoreflect.Message {
-	mi := &file_kvinstance_v1_instance_proto_msgTypes[17]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use CommitReply.ProtoReflect.Descriptor instead.
-func (*CommitReply) Descriptor() ([]byte, []int) {
-	return file_kvinstance_v1_instance_proto_rawDescGZIP(), []int{17}
-}
-
-func (x *CommitReply) GetOutcome() kvv1.Outcome {
-	if x != nil {
-		return x.Outcome
-	}
-	return kvv1.Outcome(0)
-}
-
-func (x *CommitReply) GetCommit() uint64 {
-	if x != nil {
-		return x.Commit
-	}
-	return 0
-}
-
-func (x *CommitReply) GetConflictCommit() uint64 {
-	if x != nil {
-		return x.ConflictCommit
-	}
-	return 0
-}
-
-func (x *CommitReply) GetConflictStream() []byte {
-	if x != nil {
-		return x.ConflictStream
-	}
-	return nil
-}
-
-func (x *CommitReply) GetConflictKey() []byte {
-	if x != nil {
-		return x.ConflictKey
-	}
-	return nil
-}
-
-func (x *CommitReply) GetDetail() string {
-	if x != nil {
-		return x.Detail
-	}
-	return ""
-}
-
-func (x *CommitReply) GetUnknown() bool {
-	if x != nil {
-		return x.Unknown
-	}
-	return false
-}
-
-func (x *CommitReply) GetRecord() uint64 {
-	if x != nil {
-		return x.Record
-	}
-	return 0
-}
-
-func (x *CommitReply) GetRefusal() *layoutv1.Refusal {
-	if x != nil {
-		return x.Refusal
-	}
-	return nil
-}
-
-// CreateStreamRequest names a new stream of the operator's.
-type CreateStreamRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Name          string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *CreateStreamRequest) Reset() {
-	*x = CreateStreamRequest{}
-	mi := &file_kvinstance_v1_instance_proto_msgTypes[18]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *CreateStreamRequest) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*CreateStreamRequest) ProtoMessage() {}
-
-func (x *CreateStreamRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_kvinstance_v1_instance_proto_msgTypes[18]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use CreateStreamRequest.ProtoReflect.Descriptor instead.
-func (*CreateStreamRequest) Descriptor() ([]byte, []int) {
-	return file_kvinstance_v1_instance_proto_rawDescGZIP(), []int{18}
-}
-
-func (x *CreateStreamRequest) GetName() string {
-	if x != nil {
-		return x.Name
-	}
-	return ""
-}
-
-// StreamRequest names a stream by its 16-byte id.
 type StreamRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
-	Stream        []byte                 `protobuf:"bytes,1,opt,name=stream,proto3" json:"stream,omitempty"`
+	Owner         []byte                 `protobuf:"bytes,1,opt,name=owner,proto3" json:"owner,omitempty"`
+	Stream        []byte                 `protobuf:"bytes,2,opt,name=stream,proto3" json:"stream,omitempty"`
+	Auth          *Auth                  `protobuf:"bytes,3,opt,name=auth,proto3" json:"auth,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *StreamRequest) Reset() {
 	*x = StreamRequest{}
-	mi := &file_kvinstance_v1_instance_proto_msgTypes[19]
+	mi := &file_kvinstance_v1_instance_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1372,7 +1094,7 @@ func (x *StreamRequest) String() string {
 func (*StreamRequest) ProtoMessage() {}
 
 func (x *StreamRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_kvinstance_v1_instance_proto_msgTypes[19]
+	mi := &file_kvinstance_v1_instance_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1385,7 +1107,14 @@ func (x *StreamRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StreamRequest.ProtoReflect.Descriptor instead.
 func (*StreamRequest) Descriptor() ([]byte, []int) {
-	return file_kvinstance_v1_instance_proto_rawDescGZIP(), []int{19}
+	return file_kvinstance_v1_instance_proto_rawDescGZIP(), []int{12}
+}
+
+func (x *StreamRequest) GetOwner() []byte {
+	if x != nil {
+		return x.Owner
+	}
+	return nil
 }
 
 func (x *StreamRequest) GetStream() []byte {
@@ -1395,31 +1124,40 @@ func (x *StreamRequest) GetStream() []byte {
 	return nil
 }
 
-// MemberRequest changes the role of the principal principal_id in a stream,
-// on the operator's authority.
-type MemberRequest struct {
+func (x *StreamRequest) GetAuth() *Auth {
+	if x != nil {
+		return x.Auth
+	}
+	return nil
+}
+
+type StreamReply struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
-	Stream        []byte                 `protobuf:"bytes,1,opt,name=stream,proto3" json:"stream,omitempty"`
-	PrincipalId   string                 `protobuf:"bytes,2,opt,name=principal_id,json=principalId,proto3" json:"principal_id,omitempty"`
+	Exists        bool                   `protobuf:"varint,1,opt,name=exists,proto3" json:"exists,omitempty"`
+	CreatedAt     uint64                 `protobuf:"varint,2,opt,name=created_at,json=createdAt,proto3" json:"created_at,omitempty"`
+	Public        bool                   `protobuf:"varint,3,opt,name=public,proto3" json:"public,omitempty"`
+	Rights        []*Right               `protobuf:"bytes,4,rep,name=rights,proto3" json:"rights,omitempty"`
+	Applied       uint64                 `protobuf:"varint,5,opt,name=applied,proto3" json:"applied,omitempty"`
+	Halted        bool                   `protobuf:"varint,6,opt,name=halted,proto3" json:"halted,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
-func (x *MemberRequest) Reset() {
-	*x = MemberRequest{}
-	mi := &file_kvinstance_v1_instance_proto_msgTypes[20]
+func (x *StreamReply) Reset() {
+	*x = StreamReply{}
+	mi := &file_kvinstance_v1_instance_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
 
-func (x *MemberRequest) String() string {
+func (x *StreamReply) String() string {
 	return protoimpl.X.MessageStringOf(x)
 }
 
-func (*MemberRequest) ProtoMessage() {}
+func (*StreamReply) ProtoMessage() {}
 
-func (x *MemberRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_kvinstance_v1_instance_proto_msgTypes[20]
+func (x *StreamReply) ProtoReflect() protoreflect.Message {
+	mi := &file_kvinstance_v1_instance_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1430,118 +1168,523 @@ func (x *MemberRequest) ProtoReflect() protoreflect.Message {
 	return mi.MessageOf(x)
 }
 
-// Deprecated: Use MemberRequest.ProtoReflect.Descriptor instead.
-func (*MemberRequest) Descriptor() ([]byte, []int) {
-	return file_kvinstance_v1_instance_proto_rawDescGZIP(), []int{20}
+// Deprecated: Use StreamReply.ProtoReflect.Descriptor instead.
+func (*StreamReply) Descriptor() ([]byte, []int) {
+	return file_kvinstance_v1_instance_proto_rawDescGZIP(), []int{13}
 }
 
-func (x *MemberRequest) GetStream() []byte {
+func (x *StreamReply) GetExists() bool {
 	if x != nil {
-		return x.Stream
-	}
-	return nil
-}
-
-func (x *MemberRequest) GetPrincipalId() string {
-	if x != nil {
-		return x.PrincipalId
-	}
-	return ""
-}
-
-// WriterCapRequest sets or clears the cap of the writer principal_id in a
-// stream: max_record_bytes_per_day when capped, no cap otherwise.
-type WriterCapRequest struct {
-	state                protoimpl.MessageState `protogen:"open.v1"`
-	Stream               []byte                 `protobuf:"bytes,1,opt,name=stream,proto3" json:"stream,omitempty"`
-	PrincipalId          string                 `protobuf:"bytes,2,opt,name=principal_id,json=principalId,proto3" json:"principal_id,omitempty"`
-	Capped               bool                   `protobuf:"varint,3,opt,name=capped,proto3" json:"capped,omitempty"`
-	MaxRecordBytesPerDay uint64                 `protobuf:"varint,4,opt,name=max_record_bytes_per_day,json=maxRecordBytesPerDay,proto3" json:"max_record_bytes_per_day,omitempty"`
-	unknownFields        protoimpl.UnknownFields
-	sizeCache            protoimpl.SizeCache
-}
-
-func (x *WriterCapRequest) Reset() {
-	*x = WriterCapRequest{}
-	mi := &file_kvinstance_v1_instance_proto_msgTypes[21]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *WriterCapRequest) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*WriterCapRequest) ProtoMessage() {}
-
-func (x *WriterCapRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_kvinstance_v1_instance_proto_msgTypes[21]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use WriterCapRequest.ProtoReflect.Descriptor instead.
-func (*WriterCapRequest) Descriptor() ([]byte, []int) {
-	return file_kvinstance_v1_instance_proto_rawDescGZIP(), []int{21}
-}
-
-func (x *WriterCapRequest) GetStream() []byte {
-	if x != nil {
-		return x.Stream
-	}
-	return nil
-}
-
-func (x *WriterCapRequest) GetPrincipalId() string {
-	if x != nil {
-		return x.PrincipalId
-	}
-	return ""
-}
-
-func (x *WriterCapRequest) GetCapped() bool {
-	if x != nil {
-		return x.Capped
+		return x.Exists
 	}
 	return false
 }
 
-func (x *WriterCapRequest) GetMaxRecordBytesPerDay() uint64 {
+func (x *StreamReply) GetCreatedAt() uint64 {
 	if x != nil {
-		return x.MaxRecordBytesPerDay
+		return x.CreatedAt
 	}
 	return 0
 }
 
-// OfferRequest offers a stream to the account to_account.
-type OfferRequest struct {
+func (x *StreamReply) GetPublic() bool {
+	if x != nil {
+		return x.Public
+	}
+	return false
+}
+
+func (x *StreamReply) GetRights() []*Right {
+	if x != nil {
+		return x.Rights
+	}
+	return nil
+}
+
+func (x *StreamReply) GetApplied() uint64 {
+	if x != nil {
+		return x.Applied
+	}
+	return 0
+}
+
+func (x *StreamReply) GetHalted() bool {
+	if x != nil {
+		return x.Halted
+	}
+	return false
+}
+
+type StatusRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
-	Stream        []byte                 `protobuf:"bytes,1,opt,name=stream,proto3" json:"stream,omitempty"`
-	ToAccount     string                 `protobuf:"bytes,2,opt,name=to_account,json=toAccount,proto3" json:"to_account,omitempty"`
+	Owner         []byte                 `protobuf:"bytes,1,opt,name=owner,proto3" json:"owner,omitempty"`
+	Auth          *Auth                  `protobuf:"bytes,2,opt,name=auth,proto3" json:"auth,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
-func (x *OfferRequest) Reset() {
-	*x = OfferRequest{}
+func (x *StatusRequest) Reset() {
+	*x = StatusRequest{}
+	mi := &file_kvinstance_v1_instance_proto_msgTypes[14]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *StatusRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*StatusRequest) ProtoMessage() {}
+
+func (x *StatusRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_kvinstance_v1_instance_proto_msgTypes[14]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use StatusRequest.ProtoReflect.Descriptor instead.
+func (*StatusRequest) Descriptor() ([]byte, []int) {
+	return file_kvinstance_v1_instance_proto_rawDescGZIP(), []int{14}
+}
+
+func (x *StatusRequest) GetOwner() []byte {
+	if x != nil {
+		return x.Owner
+	}
+	return nil
+}
+
+func (x *StatusRequest) GetAuth() *Auth {
+	if x != nil {
+		return x.Auth
+	}
+	return nil
+}
+
+type HaltedStream struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Stream        []byte                 `protobuf:"bytes,1,opt,name=stream,proto3" json:"stream,omitempty"`
+	Position      uint64                 `protobuf:"varint,2,opt,name=position,proto3" json:"position,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *HaltedStream) Reset() {
+	*x = HaltedStream{}
+	mi := &file_kvinstance_v1_instance_proto_msgTypes[15]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *HaltedStream) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*HaltedStream) ProtoMessage() {}
+
+func (x *HaltedStream) ProtoReflect() protoreflect.Message {
+	mi := &file_kvinstance_v1_instance_proto_msgTypes[15]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use HaltedStream.ProtoReflect.Descriptor instead.
+func (*HaltedStream) Descriptor() ([]byte, []int) {
+	return file_kvinstance_v1_instance_proto_rawDescGZIP(), []int{15}
+}
+
+func (x *HaltedStream) GetStream() []byte {
+	if x != nil {
+		return x.Stream
+	}
+	return nil
+}
+
+func (x *HaltedStream) GetPosition() uint64 {
+	if x != nil {
+		return x.Position
+	}
+	return 0
+}
+
+type StatusReply struct {
+	state           protoimpl.MessageState `protogen:"open.v1"`
+	Applied         uint64                 `protobuf:"varint,1,opt,name=applied,proto3" json:"applied,omitempty"`
+	CompleteThrough uint64                 `protobuf:"varint,2,opt,name=complete_through,json=completeThrough,proto3" json:"complete_through,omitempty"`
+	// The first position of the unfinished row the walker waits on; unset: none.
+	WaitingOn *uint64         `protobuf:"varint,3,opt,name=waiting_on,json=waitingOn,proto3,oneof" json:"waiting_on,omitempty"`
+	Halted    []*HaltedStream `protobuf:"bytes,4,rep,name=halted,proto3" json:"halted,omitempty"`
+	// "": not halted.
+	OwnerHalt     string `protobuf:"bytes,5,opt,name=owner_halt,json=ownerHalt,proto3" json:"owner_halt,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *StatusReply) Reset() {
+	*x = StatusReply{}
+	mi := &file_kvinstance_v1_instance_proto_msgTypes[16]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *StatusReply) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*StatusReply) ProtoMessage() {}
+
+func (x *StatusReply) ProtoReflect() protoreflect.Message {
+	mi := &file_kvinstance_v1_instance_proto_msgTypes[16]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use StatusReply.ProtoReflect.Descriptor instead.
+func (*StatusReply) Descriptor() ([]byte, []int) {
+	return file_kvinstance_v1_instance_proto_rawDescGZIP(), []int{16}
+}
+
+func (x *StatusReply) GetApplied() uint64 {
+	if x != nil {
+		return x.Applied
+	}
+	return 0
+}
+
+func (x *StatusReply) GetCompleteThrough() uint64 {
+	if x != nil {
+		return x.CompleteThrough
+	}
+	return 0
+}
+
+func (x *StatusReply) GetWaitingOn() uint64 {
+	if x != nil && x.WaitingOn != nil {
+		return *x.WaitingOn
+	}
+	return 0
+}
+
+func (x *StatusReply) GetHalted() []*HaltedStream {
+	if x != nil {
+		return x.Halted
+	}
+	return nil
+}
+
+func (x *StatusReply) GetOwnerHalt() string {
+	if x != nil {
+		return x.OwnerHalt
+	}
+	return ""
+}
+
+type DeletableRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Owner         []byte                 `protobuf:"bytes,1,opt,name=owner,proto3" json:"owner,omitempty"`
+	FromPosition  uint64                 `protobuf:"varint,2,opt,name=from_position,json=fromPosition,proto3" json:"from_position,omitempty"`
+	Limit         uint32                 `protobuf:"varint,3,opt,name=limit,proto3" json:"limit,omitempty"`
+	Auth          *Auth                  `protobuf:"bytes,4,opt,name=auth,proto3" json:"auth,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DeletableRequest) Reset() {
+	*x = DeletableRequest{}
+	mi := &file_kvinstance_v1_instance_proto_msgTypes[17]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DeletableRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DeletableRequest) ProtoMessage() {}
+
+func (x *DeletableRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_kvinstance_v1_instance_proto_msgTypes[17]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DeletableRequest.ProtoReflect.Descriptor instead.
+func (*DeletableRequest) Descriptor() ([]byte, []int) {
+	return file_kvinstance_v1_instance_proto_rawDescGZIP(), []int{17}
+}
+
+func (x *DeletableRequest) GetOwner() []byte {
+	if x != nil {
+		return x.Owner
+	}
+	return nil
+}
+
+func (x *DeletableRequest) GetFromPosition() uint64 {
+	if x != nil {
+		return x.FromPosition
+	}
+	return 0
+}
+
+func (x *DeletableRequest) GetLimit() uint32 {
+	if x != nil {
+		return x.Limit
+	}
+	return 0
+}
+
+func (x *DeletableRequest) GetAuth() *Auth {
+	if x != nil {
+		return x.Auth
+	}
+	return nil
+}
+
+type DeletableEntry struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Position      uint64                 `protobuf:"varint,1,opt,name=position,proto3" json:"position,omitempty"`
+	DataHash      []byte                 `protobuf:"bytes,2,opt,name=data_hash,json=dataHash,proto3" json:"data_hash,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DeletableEntry) Reset() {
+	*x = DeletableEntry{}
+	mi := &file_kvinstance_v1_instance_proto_msgTypes[18]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DeletableEntry) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DeletableEntry) ProtoMessage() {}
+
+func (x *DeletableEntry) ProtoReflect() protoreflect.Message {
+	mi := &file_kvinstance_v1_instance_proto_msgTypes[18]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DeletableEntry.ProtoReflect.Descriptor instead.
+func (*DeletableEntry) Descriptor() ([]byte, []int) {
+	return file_kvinstance_v1_instance_proto_rawDescGZIP(), []int{18}
+}
+
+func (x *DeletableEntry) GetPosition() uint64 {
+	if x != nil {
+		return x.Position
+	}
+	return 0
+}
+
+func (x *DeletableEntry) GetDataHash() []byte {
+	if x != nil {
+		return x.DataHash
+	}
+	return nil
+}
+
+type DeletableReply struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Entries       []*DeletableEntry      `protobuf:"bytes,1,rep,name=entries,proto3" json:"entries,omitempty"`
+	More          bool                   `protobuf:"varint,2,opt,name=more,proto3" json:"more,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DeletableReply) Reset() {
+	*x = DeletableReply{}
+	mi := &file_kvinstance_v1_instance_proto_msgTypes[19]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DeletableReply) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DeletableReply) ProtoMessage() {}
+
+func (x *DeletableReply) ProtoReflect() protoreflect.Message {
+	mi := &file_kvinstance_v1_instance_proto_msgTypes[19]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DeletableReply.ProtoReflect.Descriptor instead.
+func (*DeletableReply) Descriptor() ([]byte, []int) {
+	return file_kvinstance_v1_instance_proto_rawDescGZIP(), []int{19}
+}
+
+func (x *DeletableReply) GetEntries() []*DeletableEntry {
+	if x != nil {
+		return x.Entries
+	}
+	return nil
+}
+
+func (x *DeletableReply) GetMore() bool {
+	if x != nil {
+		return x.More
+	}
+	return false
+}
+
+type ForgetRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Owner         []byte                 `protobuf:"bytes,1,opt,name=owner,proto3" json:"owner,omitempty"`
+	Positions     []uint64               `protobuf:"varint,2,rep,packed,name=positions,proto3" json:"positions,omitempty"`
+	Auth          *Auth                  `protobuf:"bytes,3,opt,name=auth,proto3" json:"auth,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ForgetRequest) Reset() {
+	*x = ForgetRequest{}
+	mi := &file_kvinstance_v1_instance_proto_msgTypes[20]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ForgetRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ForgetRequest) ProtoMessage() {}
+
+func (x *ForgetRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_kvinstance_v1_instance_proto_msgTypes[20]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ForgetRequest.ProtoReflect.Descriptor instead.
+func (*ForgetRequest) Descriptor() ([]byte, []int) {
+	return file_kvinstance_v1_instance_proto_rawDescGZIP(), []int{20}
+}
+
+func (x *ForgetRequest) GetOwner() []byte {
+	if x != nil {
+		return x.Owner
+	}
+	return nil
+}
+
+func (x *ForgetRequest) GetPositions() []uint64 {
+	if x != nil {
+		return x.Positions
+	}
+	return nil
+}
+
+func (x *ForgetRequest) GetAuth() *Auth {
+	if x != nil {
+		return x.Auth
+	}
+	return nil
+}
+
+type ForgetReply struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ForgetReply) Reset() {
+	*x = ForgetReply{}
+	mi := &file_kvinstance_v1_instance_proto_msgTypes[21]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ForgetReply) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ForgetReply) ProtoMessage() {}
+
+func (x *ForgetReply) ProtoReflect() protoreflect.Message {
+	mi := &file_kvinstance_v1_instance_proto_msgTypes[21]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ForgetReply.ProtoReflect.Descriptor instead.
+func (*ForgetReply) Descriptor() ([]byte, []int) {
+	return file_kvinstance_v1_instance_proto_rawDescGZIP(), []int{21}
+}
+
+type ParamsRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ParamsRequest) Reset() {
+	*x = ParamsRequest{}
 	mi := &file_kvinstance_v1_instance_proto_msgTypes[22]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
 
-func (x *OfferRequest) String() string {
+func (x *ParamsRequest) String() string {
 	return protoimpl.X.MessageStringOf(x)
 }
 
-func (*OfferRequest) ProtoMessage() {}
+func (*ParamsRequest) ProtoMessage() {}
 
-func (x *OfferRequest) ProtoReflect() protoreflect.Message {
+func (x *ParamsRequest) ProtoReflect() protoreflect.Message {
 	mi := &file_kvinstance_v1_instance_proto_msgTypes[22]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
@@ -1553,28 +1696,228 @@ func (x *OfferRequest) ProtoReflect() protoreflect.Message {
 	return mi.MessageOf(x)
 }
 
-// Deprecated: Use OfferRequest.ProtoReflect.Descriptor instead.
-func (*OfferRequest) Descriptor() ([]byte, []int) {
+// Deprecated: Use ParamsRequest.ProtoReflect.Descriptor instead.
+func (*ParamsRequest) Descriptor() ([]byte, []int) {
 	return file_kvinstance_v1_instance_proto_rawDescGZIP(), []int{22}
 }
 
-func (x *OfferRequest) GetStream() []byte {
+type ParamsReply struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// The layout's chunk size; 0: the node has not read the layout yet.
+	ChunkSize     uint64 `protobuf:"varint,1,opt,name=chunk_size,json=chunkSize,proto3" json:"chunk_size,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ParamsReply) Reset() {
+	*x = ParamsReply{}
+	mi := &file_kvinstance_v1_instance_proto_msgTypes[23]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ParamsReply) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ParamsReply) ProtoMessage() {}
+
+func (x *ParamsReply) ProtoReflect() protoreflect.Message {
+	mi := &file_kvinstance_v1_instance_proto_msgTypes[23]
 	if x != nil {
-		return x.Stream
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ParamsReply.ProtoReflect.Descriptor instead.
+func (*ParamsReply) Descriptor() ([]byte, []int) {
+	return file_kvinstance_v1_instance_proto_rawDescGZIP(), []int{23}
+}
+
+func (x *ParamsReply) GetChunkSize() uint64 {
+	if x != nil {
+		return x.ChunkSize
+	}
+	return 0
+}
+
+type FollowRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	Owner []byte                 `protobuf:"bytes,1,opt,name=owner,proto3" json:"owner,omitempty"`
+	// Stream names; empty: all.
+	Streams       []string `protobuf:"bytes,2,rep,name=streams,proto3" json:"streams,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *FollowRequest) Reset() {
+	*x = FollowRequest{}
+	mi := &file_kvinstance_v1_instance_proto_msgTypes[24]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *FollowRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*FollowRequest) ProtoMessage() {}
+
+func (x *FollowRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_kvinstance_v1_instance_proto_msgTypes[24]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use FollowRequest.ProtoReflect.Descriptor instead.
+func (*FollowRequest) Descriptor() ([]byte, []int) {
+	return file_kvinstance_v1_instance_proto_rawDescGZIP(), []int{24}
+}
+
+func (x *FollowRequest) GetOwner() []byte {
+	if x != nil {
+		return x.Owner
 	}
 	return nil
 }
 
-func (x *OfferRequest) GetToAccount() string {
+func (x *FollowRequest) GetStreams() []string {
 	if x != nil {
-		return x.ToAccount
+		return x.Streams
 	}
-	return ""
+	return nil
+}
+
+type FollowReply struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *FollowReply) Reset() {
+	*x = FollowReply{}
+	mi := &file_kvinstance_v1_instance_proto_msgTypes[25]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *FollowReply) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*FollowReply) ProtoMessage() {}
+
+func (x *FollowReply) ProtoReflect() protoreflect.Message {
+	mi := &file_kvinstance_v1_instance_proto_msgTypes[25]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use FollowReply.ProtoReflect.Descriptor instead.
+func (*FollowReply) Descriptor() ([]byte, []int) {
+	return file_kvinstance_v1_instance_proto_rawDescGZIP(), []int{25}
+}
+
+type UnfollowRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Owner         []byte                 `protobuf:"bytes,1,opt,name=owner,proto3" json:"owner,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *UnfollowRequest) Reset() {
+	*x = UnfollowRequest{}
+	mi := &file_kvinstance_v1_instance_proto_msgTypes[26]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *UnfollowRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*UnfollowRequest) ProtoMessage() {}
+
+func (x *UnfollowRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_kvinstance_v1_instance_proto_msgTypes[26]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use UnfollowRequest.ProtoReflect.Descriptor instead.
+func (*UnfollowRequest) Descriptor() ([]byte, []int) {
+	return file_kvinstance_v1_instance_proto_rawDescGZIP(), []int{26}
+}
+
+func (x *UnfollowRequest) GetOwner() []byte {
+	if x != nil {
+		return x.Owner
+	}
+	return nil
+}
+
+type UnfollowReply struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *UnfollowReply) Reset() {
+	*x = UnfollowReply{}
+	mi := &file_kvinstance_v1_instance_proto_msgTypes[27]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *UnfollowReply) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*UnfollowReply) ProtoMessage() {}
+
+func (x *UnfollowReply) ProtoReflect() protoreflect.Message {
+	mi := &file_kvinstance_v1_instance_proto_msgTypes[27]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use UnfollowReply.ProtoReflect.Descriptor instead.
+func (*UnfollowReply) Descriptor() ([]byte, []int) {
+	return file_kvinstance_v1_instance_proto_rawDescGZIP(), []int{27}
 }
 
 var File_kvinstance_v1_instance_proto protoreflect.FileDescriptor
 
-const file_kvinstance_v1_instance_proto_rawDesc = "\x0a\x1ckvinstance/v1/instance.proto\x12\x0dkvinstance.v1\x1a\x0ekv/v1/kv.proto\x1a\x16layout/v1/layout.proto\"\x0f\x0a\x0dStatusRequest\"\x7f\x0a\x0eStatusResponse\x12\x18\x0a\x07applied\x18\x01 \x01(\x04R\x07applied\x12\x16\x0a\x06halted\x18\x02 \x01(\x08R\x06halted\x12\x1f\x0a\x0bhalt_reason\x18\x03 \x01(\x09R\x0ahaltReason\x12\x1a\x0a\x08operator\x18\x04 \x01(\x09R\x08operator\"C\x0a\x0cBeginRequest\x12\x1d\x0a\x0amin_commit\x18\x01 \x01(\x04R\x09minCommit\x12\x14\x0a\x05fresh\x18\x02 \x01(\x08R\x05fresh\"+\x0a\x0dBeginResponse\x12\x1a\x0a\x08snapshot\x18\x01 \x01(\x04R\x08snapshot\"\\\x0a\x0aGetRequest\x12\x16\x0a\x06stream\x18\x01 \x01(\x0cR\x06stream\x12\x10\x0a\x03key\x18\x02 \x01(\x0cR\x03key\x12\x0e\x0a\x02at\x18\x03 \x01(\x04R\x02at\x12\x14\x0a\x05fresh\x18\x04 \x01(\x08R\x05fresh\"q\x0a\x07GetPart\x12\x14\x0a\x05found\x18\x01 \x01(\x08R\x05found\x12\x18\x0a\x07version\x18\x02 \x01(\x04R\x07version\x12\x0e\x0a\x02at\x18\x03 \x01(\x04R\x02at\x12\x12\x0a\x04size\x18\x04 \x01(\x04R\x04size\x12\x12\x0a\x04data\x18\x05 \x01(\x0cR\x04data\"\xb9\x01\x0a\x0bScanRequest\x12\x16\x0a\x06stream\x18\x01 \x01(\x0cR\x06stream\x12\x12\x0a\x04from\x18\x02 \x01(\x0cR\x04from\x12\x0e\x0a\x02to\x18\x03 \x01(\x0cR\x02to\x12\x16\x0a\x06prefix\x18\x04 \x01(\x0cR\x06prefix\x12\x14\x0a\x05limit\x18\x05 \x01(\x0dR\x05limit\x12\x18\x0a\x07reverse\x18\x06 \x01(\x08R\x07reverse\x12\x0e\x0a\x02at\x18\x07 \x01(\x04R\x02at\x12\x16\x0a\x06cursor\x18\x08 \x01(\x0cR\x06cursor\"y\x0a\x09ScanEntry\x12\x10\x0a\x03key\x18\x01 \x01(\x0cR\x03key\x12\x18\x0a\x07version\x18\x02 \x01(\x04R\x07version\x12\x12\x0a\x04size\x18\x03 \x01(\x04R\x04size\x12\x14\x0a\x05value\x18\x04 \x01(\x0cR\x05value\x12\x16\x0a\x06inline\x18\x05 \x01(\x08R\x06inline\"j\x0a\x0cScanResponse\x122\x0a\x07entries\x18\x01 \x03(\x0b2\x18.kvinstance.v1.ScanEntryR\x07entries\x12\x0e\x0a\x02at\x18\x02 \x01(\x04R\x02at\x12\x16\x0a\x06cursor\x18\x03 \x01(\x0cR\x06cursor\"X\x0a\x07ReadSet\x12\x16\x0a\x06stream\x18\x01 \x01(\x0cR\x06stream\x12\x12\x0a\x04keys\x18\x02 \x03(\x0cR\x04keys\x12!\x0a\x0cwhole_stream\x18\x03 \x01(\x08R\x0bwholeStream\"\xa6\x01\x0a\x0cCommitHeader\x12\x1a\x0a\x08snapshot\x18\x01 \x01(\x04R\x08snapshot\x12,\x0a\x05reads\x18\x02 \x03(\x0b2\x16.kvinstance.v1.ReadSetR\x05reads\x12\x16\x0a\x06record\x18\x03 \x01(\x04R\x06record\x12 \x0a\x0bdeclaration\x18\x04 \x01(\x0cR\x0bdeclaration\x12\x12\x0a\x04salt\x18\x05 \x01(\x0cR\x04salt\"c\x0a\x0bCommitWrite\x12\x16\x0a\x06stream\x18\x01 \x01(\x0cR\x06stream\x12\x10\x0a\x03key\x18\x02 \x01(\x0cR\x03key\x12\x16\x0a\x06delete\x18\x03 \x01(\x08R\x06delete\x12\x12\x0a\x04size\x18\x04 \x01(\x04R\x04size\"\xf1\x01\x0a\x0aCommitPart\x125\x0a\x06header\x18\x01 \x01(\x0b2\x1b.kvinstance.v1.CommitHeaderH\x00R\x06header\x122\x0a\x05write\x18\x02 \x01(\x0b2\x1a.kvinstance.v1.CommitWriteH\x00R\x05write\x12\x14\x0a\x04data\x18\x03 \x01(\x0cH\x00R\x04data\x12,\x0a\x03end\x18\x04 \x01(\x0b2\x18.kvinstance.v1.CommitEndH\x00R\x03end\x12,\x0a\x03ack\x18\x05 \x01(\x0b2\x18.kvinstance.v1.CommitAckH\x00R\x03ackB\x06\x0a\x04part\"\x0b\x0a\x09CommitEnd\"#\x0a\x09CommitAck\x12\x16\x0a\x06record\x18\x01 \x01(\x04R\x06record\"\x87\x01\x0a\x0bCommitEvent\x12;\x0a\x08uploaded\x18\x01 \x01(\x0b2\x1d.kvinstance.v1.CommitUploadedH\x00R\x08uploaded\x122\x0a\x05reply\x18\x02 \x01(\x0b2\x1a.kvinstance.v1.CommitReplyH\x00R\x05replyB\x07\x0a\x05event\"J\x0a\x0eCommitUploaded\x12\x16\x0a\x06record\x18\x01 \x01(\x04R\x06record\x12 \x0a\x0bdeclaration\x18\x02 \x01(\x0cR\x0bdeclaration\"\xbc\x02\x0a\x0bCommitReply\x12(\x0a\x07outcome\x18\x01 \x01(\x0e2\x0e.kv.v1.OutcomeR\x07outcome\x12\x16\x0a\x06commit\x18\x02 \x01(\x04R\x06commit\x12'\x0a\x0fconflict_commit\x18\x03 \x01(\x04R\x0econflictCommit\x12'\x0a\x0fconflict_stream\x18\x04 \x01(\x0cR\x0econflictStream\x12!\x0a\x0cconflict_key\x18\x05 \x01(\x0cR\x0bconflictKey\x12\x16\x0a\x06detail\x18\x06 \x01(\x09R\x06detail\x12\x18\x0a\x07unknown\x18\x07 \x01(\x08R\x07unknown\x12\x16\x0a\x06record\x18\x08 \x01(\x04R\x06record\x12,\x0a\x07refusal\x18\x09 \x01(\x0b2\x12.layout.v1.RefusalR\x07refusal\")\x0a\x13CreateStreamRequest\x12\x12\x0a\x04name\x18\x01 \x01(\x09R\x04name\"'\x0a\x0dStreamRequest\x12\x16\x0a\x06stream\x18\x01 \x01(\x0cR\x06stream\"J\x0a\x0dMemberRequest\x12\x16\x0a\x06stream\x18\x01 \x01(\x0cR\x06stream\x12!\x0a\x0cprincipal_id\x18\x02 \x01(\x09R\x0bprincipalId\"\x9d\x01\x0a\x10WriterCapRequest\x12\x16\x0a\x06stream\x18\x01 \x01(\x0cR\x06stream\x12!\x0a\x0cprincipal_id\x18\x02 \x01(\x09R\x0bprincipalId\x12\x16\x0a\x06capped\x18\x03 \x01(\x08R\x06capped\x126\x0a\x18max_record_bytes_per_day\x18\x04 \x01(\x04R\x14maxRecordBytesPerDay\"E\x0a\x0cOfferRequest\x12\x16\x0a\x06stream\x18\x01 \x01(\x0cR\x06stream\x12\x1d\x0a\x0ato_account\x18\x02 \x01(\x09R\x09toAccount2\xe9\x08\x0a\x08Instance\x12E\x0a\x06Status\x12\x1c.kvinstance.v1.StatusRequest\x1a\x1d.kvinstance.v1.StatusResponse\x12B\x0a\x05Begin\x12\x1b.kvinstance.v1.BeginRequest\x1a\x1c.kvinstance.v1.BeginResponse\x12:\x0a\x03Get\x12\x19.kvinstance.v1.GetRequest\x1a\x16.kvinstance.v1.GetPart0\x01\x12?\x0a\x04Scan\x12\x1a.kvinstance.v1.ScanRequest\x1a\x1b.kvinstance.v1.ScanResponse\x12C\x0a\x06Commit\x12\x19.kvinstance.v1.CommitPart\x1a\x1a.kvinstance.v1.CommitEvent(\x010\x01\x12E\x0a\x0cCreateStream\x12\".kvinstance.v1.CreateStreamRequest\x1a\x11.kv.v1.StreamInfo\x12<\x0a\x09GetStream\x12\x1c.kvinstance.v1.StreamRequest\x1a\x11.kv.v1.StreamInfo\x12=\x0a\x0aGrantAdmin\x12\x1c.kvinstance.v1.MemberRequest\x1a\x11.kv.v1.StreamInfo\x12@\x0a\x0dRenounceAdmin\x12\x1c.kvinstance.v1.StreamRequest\x1a\x11.kv.v1.StreamInfo\x12>\x0a\x0bGrantWriter\x12\x1c.kvinstance.v1.MemberRequest\x1a\x11.kv.v1.StreamInfo\x12?\x0a\x0cRevokeWriter\x12\x1c.kvinstance.v1.MemberRequest\x1a\x11.kv.v1.StreamInfo\x12B\x0a\x0cSetWriterCap\x12\x1f.kvinstance.v1.WriterCapRequest\x1a\x11.kv.v1.StreamInfo\x12>\x0a\x0bRevokeAdmin\x12\x1c.kvinstance.v1.MemberRequest\x1a\x11.kv.v1.StreamInfo\x12@\x0a\x0eOfferOwnership\x12\x1b.kvinstance.v1.OfferRequest\x1a\x11.kv.v1.StreamInfo\x12@\x0a\x0dWithdrawOffer\x12\x1c.kvinstance.v1.StreamRequest\x1a\x11.kv.v1.StreamInfo\x12B\x0a\x0fAcceptOwnership\x12\x1c.kvinstance.v1.StreamRequest\x1a\x11.kv.v1.StreamInfo\x12=\x0a\x0aDropStream\x12\x1c.kvinstance.v1.StreamRequest\x1a\x11.kv.v1.StreamInfoBaZ_github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-common/proto/gen/kvinstancev1;kvinstancev1b\x06proto3"
+const file_kvinstance_v1_instance_proto_rawDesc = "\x0a\x1ckvinstance/v1/instance.proto\x12\x0dkvinstance.v1\"A\x0a\x04Auth\x12\x1b\x0a\x09issued_at\x18\x01 \x01(\x04R\x08issuedAt\x12\x1c\x0a\x09signature\x18\x02 \x01(\x0cR\x09signature\"\x8f\x01\x0a\x0bWriteHeader\x12\x14\x0a\x05owner\x18\x01 \x01(\x0cR\x05owner\x12\x1b\x0a\x09data_hash\x18\x02 \x01(\x0cR\x08dataHash\x12\x12\x0a\x04size\x18\x03 \x01(\x04R\x04size\x12\x1b\x0a\x09signed_at\x18\x04 \x01(\x04R\x08signedAt\x12\x1c\x0a\x09signature\x18\x05 \x01(\x0cR\x09signature\"_\x0a\x09WritePart\x124\x0a\x06header\x18\x01 \x01(\x0b2\x1a.kvinstance.v1.WriteHeaderH\x00R\x06header\x12\x14\x0a\x04data\x18\x02 \x01(\x0cH\x00R\x04dataB\x06\x0a\x04part\"\xaf\x01\x0a\x0aWriteReply\x125\x0a\x07verdict\x18\x01 \x01(\x0e2\x1b.kvinstance.v1.WriteVerdictR\x07verdict\x12\x1a\x0a\x08position\x18\x02 \x01(\x04R\x08position\x12-\x0a\x06reason\x18\x03 \x01(\x0e2\x15.kvinstance.v1.ReasonR\x06reason\x12\x1f\x0a\x0bentry_index\x18\x04 \x01(\x0dR\x0aentryIndex\"o\x0a\x0aGetRequest\x12\x16\x0a\x06stream\x18\x01 \x01(\x0cR\x06stream\x12\x10\x0a\x03key\x18\x02 \x01(\x0cR\x03key\x12\x0e\x0a\x02at\x18\x03 \x01(\x04R\x02at\x12'\x0a\x04auth\x18\x04 \x01(\x0b2\x13.kvinstance.v1.AuthR\x04auth\"{\x0a\x07GetPart\x12\x14\x0a\x05found\x18\x01 \x01(\x08R\x05found\x12\x18\x0a\x07version\x18\x02 \x01(\x04R\x07version\x12\x18\x0a\x07applied\x18\x03 \x01(\x04R\x07applied\x12\x12\x0a\x04size\x18\x04 \x01(\x04R\x04size\x12\x12\x0a\x04data\x18\x05 \x01(\x0cR\x04data\"\xe2\x01\x0a\x0bScanRequest\x12\x16\x0a\x06stream\x18\x01 \x01(\x0cR\x06stream\x12\x12\x0a\x04from\x18\x02 \x01(\x0cR\x04from\x12\x0e\x0a\x02to\x18\x03 \x01(\x0cR\x02to\x12\x16\x0a\x06prefix\x18\x04 \x01(\x0cR\x06prefix\x12\x14\x0a\x05limit\x18\x05 \x01(\x0dR\x05limit\x12\x18\x0a\x07reverse\x18\x06 \x01(\x08R\x07reverse\x12\x0e\x0a\x02at\x18\x07 \x01(\x04R\x02at\x12\x16\x0a\x06cursor\x18\x08 \x01(\x0cR\x06cursor\x12'\x0a\x04auth\x18\x09 \x01(\x0b2\x13.kvinstance.v1.AuthR\x04auth\"\x86\x01\x0a\x09ScanEntry\x12\x10\x0a\x03key\x18\x01 \x01(\x0cR\x03key\x12\x18\x0a\x07version\x18\x02 \x01(\x04R\x07version\x12\x12\x0a\x04size\x18\x03 \x01(\x04R\x04size\x12\x14\x0a\x05value\x18\x04 \x01(\x0cR\x05value\x12#\x0a\x0dvalue_omitted\x18\x05 \x01(\x08R\x0cvalueOmitted\"q\x0a\x09ScanReply\x122\x0a\x07entries\x18\x01 \x03(\x0b2\x18.kvinstance.v1.ScanEntryR\x07entries\x12\x18\x0a\x07applied\x18\x02 \x01(\x04R\x07applied\x12\x16\x0a\x06cursor\x18\x03 \x01(\x0cR\x06cursor\"\x83\x01\x0a\x0eOutcomeRequest\x12\x14\x0a\x05owner\x18\x01 \x01(\x0cR\x05owner\x12\x16\x0a\x06stream\x18\x02 \x01(\x0cR\x06stream\x12\x1a\x0a\x08position\x18\x03 \x01(\x04R\x08position\x12'\x0a\x04auth\x18\x04 \x01(\x0b2\x13.kvinstance.v1.AuthR\x04auth\"\xa8\x01\x0a\x0cOutcomeReply\x12.\x0a\x04kind\x18\x01 \x01(\x0e2\x1a.kvinstance.v1.OutcomeKindR\x04kind\x12-\x0a\x06reason\x18\x02 \x01(\x0e2\x15.kvinstance.v1.ReasonR\x06reason\x12\x1f\x0a\x0bentry_index\x18\x03 \x01(\x0dR\x0aentryIndex\x12\x18\x0a\x07applied\x18\x04 \x01(\x04R\x07applied\"5\x0a\x05Right\x12\x18\x0a\x07account\x18\x01 \x01(\x0cR\x07account\x12\x12\x0a\x04bits\x18\x02 \x01(\x0dR\x04bits\"f\x0a\x0dStreamRequest\x12\x14\x0a\x05owner\x18\x01 \x01(\x0cR\x05owner\x12\x16\x0a\x06stream\x18\x02 \x01(\x0cR\x06stream\x12'\x0a\x04auth\x18\x03 \x01(\x0b2\x13.kvinstance.v1.AuthR\x04auth\"\xbc\x01\x0a\x0bStreamReply\x12\x16\x0a\x06exists\x18\x01 \x01(\x08R\x06exists\x12\x1d\x0a\x0acreated_at\x18\x02 \x01(\x04R\x09createdAt\x12\x16\x0a\x06public\x18\x03 \x01(\x08R\x06public\x12,\x0a\x06rights\x18\x04 \x03(\x0b2\x14.kvinstance.v1.RightR\x06rights\x12\x18\x0a\x07applied\x18\x05 \x01(\x04R\x07applied\x12\x16\x0a\x06halted\x18\x06 \x01(\x08R\x06halted\"N\x0a\x0dStatusRequest\x12\x14\x0a\x05owner\x18\x01 \x01(\x0cR\x05owner\x12'\x0a\x04auth\x18\x02 \x01(\x0b2\x13.kvinstance.v1.AuthR\x04auth\"B\x0a\x0cHaltedStream\x12\x16\x0a\x06stream\x18\x01 \x01(\x0cR\x06stream\x12\x1a\x0a\x08position\x18\x02 \x01(\x04R\x08position\"\xd9\x01\x0a\x0bStatusReply\x12\x18\x0a\x07applied\x18\x01 \x01(\x04R\x07applied\x12)\x0a\x10complete_through\x18\x02 \x01(\x04R\x0fcompleteThrough\x12\"\x0a\x0awaiting_on\x18\x03 \x01(\x04H\x00R\x09waitingOn\x88\x01\x01\x123\x0a\x06halted\x18\x04 \x03(\x0b2\x1b.kvinstance.v1.HaltedStreamR\x06halted\x12\x1d\x0a\x0aowner_halt\x18\x05 \x01(\x09R\x09ownerHaltB\x0d\x0a\x0b_waiting_on\"\x8c\x01\x0a\x10DeletableRequest\x12\x14\x0a\x05owner\x18\x01 \x01(\x0cR\x05owner\x12#\x0a\x0dfrom_position\x18\x02 \x01(\x04R\x0cfromPosition\x12\x14\x0a\x05limit\x18\x03 \x01(\x0dR\x05limit\x12'\x0a\x04auth\x18\x04 \x01(\x0b2\x13.kvinstance.v1.AuthR\x04auth\"I\x0a\x0eDeletableEntry\x12\x1a\x0a\x08position\x18\x01 \x01(\x04R\x08position\x12\x1b\x0a\x09data_hash\x18\x02 \x01(\x0cR\x08dataHash\"]\x0a\x0eDeletableReply\x127\x0a\x07entries\x18\x01 \x03(\x0b2\x1d.kvinstance.v1.DeletableEntryR\x07entries\x12\x12\x0a\x04more\x18\x02 \x01(\x08R\x04more\"l\x0a\x0dForgetRequest\x12\x14\x0a\x05owner\x18\x01 \x01(\x0cR\x05owner\x12\x1c\x0a\x09positions\x18\x02 \x03(\x04R\x09positions\x12'\x0a\x04auth\x18\x03 \x01(\x0b2\x13.kvinstance.v1.AuthR\x04auth\"\x0d\x0a\x0bForgetReply\"\x0f\x0a\x0dParamsRequest\",\x0a\x0bParamsReply\x12\x1d\x0a\x0achunk_size\x18\x01 \x01(\x04R\x09chunkSize\"?\x0a\x0dFollowRequest\x12\x14\x0a\x05owner\x18\x01 \x01(\x0cR\x05owner\x12\x18\x0a\x07streams\x18\x02 \x03(\x09R\x07streams\"\x0d\x0a\x0bFollowReply\"'\x0a\x0fUnfollowRequest\x12\x14\x0a\x05owner\x18\x01 \x01(\x0cR\x05owner\"\x0f\x0a\x0dUnfollowReply*\xe3\x01\x0a\x0bOutcomeKind\x12\x1c\x0a\x18OUTCOME_KIND_UNSPECIFIED\x10\x00\x12\x1b\x0a\x17OUTCOME_KIND_UNFOLLOWED\x10\x01\x12\x18\x0a\x14OUTCOME_KIND_PENDING\x10\x02\x12\x15\x0a\x11OUTCOME_KIND_NONE\x10\x03\x12\x1a\x0a\x16OUTCOME_KIND_COMMITTED\x10\x04\x12\x19\x0a\x15OUTCOME_KIND_CONFLICT\x10\x05\x12\x17\x0a\x13OUTCOME_KIND_DENIED\x10\x06\x12\x18\x0a\x14OUTCOME_KIND_INVALID\x10\x07*\xd0\x01\x0a\x06Reason\x12\x16\x0a\x12REASON_UNSPECIFIED\x10\x00\x12\x11\x0a\x0dREASON_FORMAT\x10\x01\x12\x14\x0a\x10REASON_STREAM_ID\x10\x02\x12\x18\x0a\x14REASON_STREAM_EXISTS\x10\x03\x12\x17\x0a\x13REASON_OWNER_TARGET\x10\x04\x12\x14\x0a\x10REASON_NOT_OWNER\x10\x05\x12\x13\x0a\x0fREASON_NO_WRITE\x10\x06\x12\x12\x0a\x0eREASON_NO_READ\x10\x07\x12\x13\x0a\x0fREASON_NO_ADMIN\x10\x08*\x9b\x01\x0a\x0cWriteVerdict\x12\x1d\x0a\x19WRITE_VERDICT_UNSPECIFIED\x10\x00\x12\x1a\x0a\x16WRITE_VERDICT_UPLOADED\x10\x01\x12\x1a\x0a\x16WRITE_VERDICT_CONFLICT\x10\x02\x12\x19\x0a\x15WRITE_VERDICT_INVALID\x10\x03\x12\x19\x0a\x15WRITE_VERDICT_REFUSED\x10\x042\xe6\x04\x0a\x06KvNode\x12>\x0a\x05Write\x12\x18.kvinstance.v1.WritePart\x1a\x19.kvinstance.v1.WriteReply(\x01\x12:\x0a\x03Get\x12\x19.kvinstance.v1.GetRequest\x1a\x16.kvinstance.v1.GetPart0\x01\x12<\x0a\x04Scan\x12\x1a.kvinstance.v1.ScanRequest\x1a\x18.kvinstance.v1.ScanReply\x12E\x0a\x07Outcome\x12\x1d.kvinstance.v1.OutcomeRequest\x1a\x1b.kvinstance.v1.OutcomeReply\x12B\x0a\x06Stream\x12\x1c.kvinstance.v1.StreamRequest\x1a\x1a.kvinstance.v1.StreamReply\x12B\x0a\x06Status\x12\x1c.kvinstance.v1.StatusRequest\x1a\x1a.kvinstance.v1.StatusReply\x12K\x0a\x09Deletable\x12\x1f.kvinstance.v1.DeletableRequest\x1a\x1d.kvinstance.v1.DeletableReply\x12B\x0a\x06Forget\x12\x1c.kvinstance.v1.ForgetRequest\x1a\x1a.kvinstance.v1.ForgetReply\x12B\x0a\x06Params\x12\x1c.kvinstance.v1.ParamsRequest\x1a\x1a.kvinstance.v1.ParamsReply2\x97\x01\x0a\x07KvAdmin\x12B\x0a\x06Follow\x12\x1c.kvinstance.v1.FollowRequest\x1a\x1a.kvinstance.v1.FollowReply\x12H\x0a\x08Unfollow\x12\x1e.kvinstance.v1.UnfollowRequest\x1a\x1c.kvinstance.v1.UnfollowReplyBaZ_github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-common/proto/gen/kvinstancev1;kvinstancev1b\x06proto3"
 
 var (
 	file_kvinstance_v1_instance_proto_rawDescOnce sync.Once
@@ -1588,85 +1931,85 @@ func file_kvinstance_v1_instance_proto_rawDescGZIP() []byte {
 	return file_kvinstance_v1_instance_proto_rawDescData
 }
 
-var file_kvinstance_v1_instance_proto_msgTypes = make([]protoimpl.MessageInfo, 23)
+var file_kvinstance_v1_instance_proto_enumTypes = make([]protoimpl.EnumInfo, 3)
+var file_kvinstance_v1_instance_proto_msgTypes = make([]protoimpl.MessageInfo, 28)
 var file_kvinstance_v1_instance_proto_goTypes = []any{
-	(*StatusRequest)(nil),       // 0: kvinstance.v1.StatusRequest
-	(*StatusResponse)(nil),      // 1: kvinstance.v1.StatusResponse
-	(*BeginRequest)(nil),        // 2: kvinstance.v1.BeginRequest
-	(*BeginResponse)(nil),       // 3: kvinstance.v1.BeginResponse
-	(*GetRequest)(nil),          // 4: kvinstance.v1.GetRequest
-	(*GetPart)(nil),             // 5: kvinstance.v1.GetPart
-	(*ScanRequest)(nil),         // 6: kvinstance.v1.ScanRequest
-	(*ScanEntry)(nil),           // 7: kvinstance.v1.ScanEntry
-	(*ScanResponse)(nil),        // 8: kvinstance.v1.ScanResponse
-	(*ReadSet)(nil),             // 9: kvinstance.v1.ReadSet
-	(*CommitHeader)(nil),        // 10: kvinstance.v1.CommitHeader
-	(*CommitWrite)(nil),         // 11: kvinstance.v1.CommitWrite
-	(*CommitPart)(nil),          // 12: kvinstance.v1.CommitPart
-	(*CommitEnd)(nil),           // 13: kvinstance.v1.CommitEnd
-	(*CommitAck)(nil),           // 14: kvinstance.v1.CommitAck
-	(*CommitEvent)(nil),         // 15: kvinstance.v1.CommitEvent
-	(*CommitUploaded)(nil),      // 16: kvinstance.v1.CommitUploaded
-	(*CommitReply)(nil),         // 17: kvinstance.v1.CommitReply
-	(*CreateStreamRequest)(nil), // 18: kvinstance.v1.CreateStreamRequest
-	(*StreamRequest)(nil),       // 19: kvinstance.v1.StreamRequest
-	(*MemberRequest)(nil),       // 20: kvinstance.v1.MemberRequest
-	(*WriterCapRequest)(nil),    // 21: kvinstance.v1.WriterCapRequest
-	(*OfferRequest)(nil),        // 22: kvinstance.v1.OfferRequest
-	(kvv1.Outcome)(0),           // 23: kv.v1.Outcome
-	(*layoutv1.Refusal)(nil),    // 24: layout.v1.Refusal
-	(*kvv1.StreamInfo)(nil),     // 25: kv.v1.StreamInfo
+	(OutcomeKind)(0),         // 0: kvinstance.v1.OutcomeKind
+	(Reason)(0),              // 1: kvinstance.v1.Reason
+	(WriteVerdict)(0),        // 2: kvinstance.v1.WriteVerdict
+	(*Auth)(nil),             // 3: kvinstance.v1.Auth
+	(*WriteHeader)(nil),      // 4: kvinstance.v1.WriteHeader
+	(*WritePart)(nil),        // 5: kvinstance.v1.WritePart
+	(*WriteReply)(nil),       // 6: kvinstance.v1.WriteReply
+	(*GetRequest)(nil),       // 7: kvinstance.v1.GetRequest
+	(*GetPart)(nil),          // 8: kvinstance.v1.GetPart
+	(*ScanRequest)(nil),      // 9: kvinstance.v1.ScanRequest
+	(*ScanEntry)(nil),        // 10: kvinstance.v1.ScanEntry
+	(*ScanReply)(nil),        // 11: kvinstance.v1.ScanReply
+	(*OutcomeRequest)(nil),   // 12: kvinstance.v1.OutcomeRequest
+	(*OutcomeReply)(nil),     // 13: kvinstance.v1.OutcomeReply
+	(*Right)(nil),            // 14: kvinstance.v1.Right
+	(*StreamRequest)(nil),    // 15: kvinstance.v1.StreamRequest
+	(*StreamReply)(nil),      // 16: kvinstance.v1.StreamReply
+	(*StatusRequest)(nil),    // 17: kvinstance.v1.StatusRequest
+	(*HaltedStream)(nil),     // 18: kvinstance.v1.HaltedStream
+	(*StatusReply)(nil),      // 19: kvinstance.v1.StatusReply
+	(*DeletableRequest)(nil), // 20: kvinstance.v1.DeletableRequest
+	(*DeletableEntry)(nil),   // 21: kvinstance.v1.DeletableEntry
+	(*DeletableReply)(nil),   // 22: kvinstance.v1.DeletableReply
+	(*ForgetRequest)(nil),    // 23: kvinstance.v1.ForgetRequest
+	(*ForgetReply)(nil),      // 24: kvinstance.v1.ForgetReply
+	(*ParamsRequest)(nil),    // 25: kvinstance.v1.ParamsRequest
+	(*ParamsReply)(nil),      // 26: kvinstance.v1.ParamsReply
+	(*FollowRequest)(nil),    // 27: kvinstance.v1.FollowRequest
+	(*FollowReply)(nil),      // 28: kvinstance.v1.FollowReply
+	(*UnfollowRequest)(nil),  // 29: kvinstance.v1.UnfollowRequest
+	(*UnfollowReply)(nil),    // 30: kvinstance.v1.UnfollowReply
 }
 var file_kvinstance_v1_instance_proto_depIdxs = []int32{
-	7,  // 0: kvinstance.v1.ScanResponse.entries:type_name -> kvinstance.v1.ScanEntry
-	9,  // 1: kvinstance.v1.CommitHeader.reads:type_name -> kvinstance.v1.ReadSet
-	10, // 2: kvinstance.v1.CommitPart.header:type_name -> kvinstance.v1.CommitHeader
-	11, // 3: kvinstance.v1.CommitPart.write:type_name -> kvinstance.v1.CommitWrite
-	13, // 4: kvinstance.v1.CommitPart.end:type_name -> kvinstance.v1.CommitEnd
-	14, // 5: kvinstance.v1.CommitPart.ack:type_name -> kvinstance.v1.CommitAck
-	16, // 6: kvinstance.v1.CommitEvent.uploaded:type_name -> kvinstance.v1.CommitUploaded
-	17, // 7: kvinstance.v1.CommitEvent.reply:type_name -> kvinstance.v1.CommitReply
-	23, // 8: kvinstance.v1.CommitReply.outcome:type_name -> kv.v1.Outcome
-	24, // 9: kvinstance.v1.CommitReply.refusal:type_name -> layout.v1.Refusal
-	0,  // 10: kvinstance.v1.Instance.Status:input_type -> kvinstance.v1.StatusRequest
-	2,  // 11: kvinstance.v1.Instance.Begin:input_type -> kvinstance.v1.BeginRequest
-	4,  // 12: kvinstance.v1.Instance.Get:input_type -> kvinstance.v1.GetRequest
-	6,  // 13: kvinstance.v1.Instance.Scan:input_type -> kvinstance.v1.ScanRequest
-	12, // 14: kvinstance.v1.Instance.Commit:input_type -> kvinstance.v1.CommitPart
-	18, // 15: kvinstance.v1.Instance.CreateStream:input_type -> kvinstance.v1.CreateStreamRequest
-	19, // 16: kvinstance.v1.Instance.GetStream:input_type -> kvinstance.v1.StreamRequest
-	20, // 17: kvinstance.v1.Instance.GrantAdmin:input_type -> kvinstance.v1.MemberRequest
-	19, // 18: kvinstance.v1.Instance.RenounceAdmin:input_type -> kvinstance.v1.StreamRequest
-	20, // 19: kvinstance.v1.Instance.GrantWriter:input_type -> kvinstance.v1.MemberRequest
-	20, // 20: kvinstance.v1.Instance.RevokeWriter:input_type -> kvinstance.v1.MemberRequest
-	21, // 21: kvinstance.v1.Instance.SetWriterCap:input_type -> kvinstance.v1.WriterCapRequest
-	20, // 22: kvinstance.v1.Instance.RevokeAdmin:input_type -> kvinstance.v1.MemberRequest
-	22, // 23: kvinstance.v1.Instance.OfferOwnership:input_type -> kvinstance.v1.OfferRequest
-	19, // 24: kvinstance.v1.Instance.WithdrawOffer:input_type -> kvinstance.v1.StreamRequest
-	19, // 25: kvinstance.v1.Instance.AcceptOwnership:input_type -> kvinstance.v1.StreamRequest
-	19, // 26: kvinstance.v1.Instance.DropStream:input_type -> kvinstance.v1.StreamRequest
-	1,  // 27: kvinstance.v1.Instance.Status:output_type -> kvinstance.v1.StatusResponse
-	3,  // 28: kvinstance.v1.Instance.Begin:output_type -> kvinstance.v1.BeginResponse
-	5,  // 29: kvinstance.v1.Instance.Get:output_type -> kvinstance.v1.GetPart
-	8,  // 30: kvinstance.v1.Instance.Scan:output_type -> kvinstance.v1.ScanResponse
-	15, // 31: kvinstance.v1.Instance.Commit:output_type -> kvinstance.v1.CommitEvent
-	25, // 32: kvinstance.v1.Instance.CreateStream:output_type -> kv.v1.StreamInfo
-	25, // 33: kvinstance.v1.Instance.GetStream:output_type -> kv.v1.StreamInfo
-	25, // 34: kvinstance.v1.Instance.GrantAdmin:output_type -> kv.v1.StreamInfo
-	25, // 35: kvinstance.v1.Instance.RenounceAdmin:output_type -> kv.v1.StreamInfo
-	25, // 36: kvinstance.v1.Instance.GrantWriter:output_type -> kv.v1.StreamInfo
-	25, // 37: kvinstance.v1.Instance.RevokeWriter:output_type -> kv.v1.StreamInfo
-	25, // 38: kvinstance.v1.Instance.SetWriterCap:output_type -> kv.v1.StreamInfo
-	25, // 39: kvinstance.v1.Instance.RevokeAdmin:output_type -> kv.v1.StreamInfo
-	25, // 40: kvinstance.v1.Instance.OfferOwnership:output_type -> kv.v1.StreamInfo
-	25, // 41: kvinstance.v1.Instance.WithdrawOffer:output_type -> kv.v1.StreamInfo
-	25, // 42: kvinstance.v1.Instance.AcceptOwnership:output_type -> kv.v1.StreamInfo
-	25, // 43: kvinstance.v1.Instance.DropStream:output_type -> kv.v1.StreamInfo
-	27, // [27:44] is the sub-list for method output_type
-	10, // [10:27] is the sub-list for method input_type
-	10, // [10:10] is the sub-list for extension type_name
-	10, // [10:10] is the sub-list for extension extendee
-	0,  // [0:10] is the sub-list for field type_name
+	4,  // 0: kvinstance.v1.WritePart.header:type_name -> kvinstance.v1.WriteHeader
+	2,  // 1: kvinstance.v1.WriteReply.verdict:type_name -> kvinstance.v1.WriteVerdict
+	1,  // 2: kvinstance.v1.WriteReply.reason:type_name -> kvinstance.v1.Reason
+	3,  // 3: kvinstance.v1.GetRequest.auth:type_name -> kvinstance.v1.Auth
+	3,  // 4: kvinstance.v1.ScanRequest.auth:type_name -> kvinstance.v1.Auth
+	10, // 5: kvinstance.v1.ScanReply.entries:type_name -> kvinstance.v1.ScanEntry
+	3,  // 6: kvinstance.v1.OutcomeRequest.auth:type_name -> kvinstance.v1.Auth
+	0,  // 7: kvinstance.v1.OutcomeReply.kind:type_name -> kvinstance.v1.OutcomeKind
+	1,  // 8: kvinstance.v1.OutcomeReply.reason:type_name -> kvinstance.v1.Reason
+	3,  // 9: kvinstance.v1.StreamRequest.auth:type_name -> kvinstance.v1.Auth
+	14, // 10: kvinstance.v1.StreamReply.rights:type_name -> kvinstance.v1.Right
+	3,  // 11: kvinstance.v1.StatusRequest.auth:type_name -> kvinstance.v1.Auth
+	18, // 12: kvinstance.v1.StatusReply.halted:type_name -> kvinstance.v1.HaltedStream
+	3,  // 13: kvinstance.v1.DeletableRequest.auth:type_name -> kvinstance.v1.Auth
+	21, // 14: kvinstance.v1.DeletableReply.entries:type_name -> kvinstance.v1.DeletableEntry
+	3,  // 15: kvinstance.v1.ForgetRequest.auth:type_name -> kvinstance.v1.Auth
+	5,  // 16: kvinstance.v1.KvNode.Write:input_type -> kvinstance.v1.WritePart
+	7,  // 17: kvinstance.v1.KvNode.Get:input_type -> kvinstance.v1.GetRequest
+	9,  // 18: kvinstance.v1.KvNode.Scan:input_type -> kvinstance.v1.ScanRequest
+	12, // 19: kvinstance.v1.KvNode.Outcome:input_type -> kvinstance.v1.OutcomeRequest
+	15, // 20: kvinstance.v1.KvNode.Stream:input_type -> kvinstance.v1.StreamRequest
+	17, // 21: kvinstance.v1.KvNode.Status:input_type -> kvinstance.v1.StatusRequest
+	20, // 22: kvinstance.v1.KvNode.Deletable:input_type -> kvinstance.v1.DeletableRequest
+	23, // 23: kvinstance.v1.KvNode.Forget:input_type -> kvinstance.v1.ForgetRequest
+	25, // 24: kvinstance.v1.KvNode.Params:input_type -> kvinstance.v1.ParamsRequest
+	27, // 25: kvinstance.v1.KvAdmin.Follow:input_type -> kvinstance.v1.FollowRequest
+	29, // 26: kvinstance.v1.KvAdmin.Unfollow:input_type -> kvinstance.v1.UnfollowRequest
+	6,  // 27: kvinstance.v1.KvNode.Write:output_type -> kvinstance.v1.WriteReply
+	8,  // 28: kvinstance.v1.KvNode.Get:output_type -> kvinstance.v1.GetPart
+	11, // 29: kvinstance.v1.KvNode.Scan:output_type -> kvinstance.v1.ScanReply
+	13, // 30: kvinstance.v1.KvNode.Outcome:output_type -> kvinstance.v1.OutcomeReply
+	16, // 31: kvinstance.v1.KvNode.Stream:output_type -> kvinstance.v1.StreamReply
+	19, // 32: kvinstance.v1.KvNode.Status:output_type -> kvinstance.v1.StatusReply
+	22, // 33: kvinstance.v1.KvNode.Deletable:output_type -> kvinstance.v1.DeletableReply
+	24, // 34: kvinstance.v1.KvNode.Forget:output_type -> kvinstance.v1.ForgetReply
+	26, // 35: kvinstance.v1.KvNode.Params:output_type -> kvinstance.v1.ParamsReply
+	28, // 36: kvinstance.v1.KvAdmin.Follow:output_type -> kvinstance.v1.FollowReply
+	30, // 37: kvinstance.v1.KvAdmin.Unfollow:output_type -> kvinstance.v1.UnfollowReply
+	27, // [27:38] is the sub-list for method output_type
+	16, // [16:27] is the sub-list for method input_type
+	16, // [16:16] is the sub-list for extension type_name
+	16, // [16:16] is the sub-list for extension extendee
+	0,  // [0:16] is the sub-list for field type_name
 }
 
 func init() { file_kvinstance_v1_instance_proto_init() }
@@ -1674,29 +2017,24 @@ func file_kvinstance_v1_instance_proto_init() {
 	if File_kvinstance_v1_instance_proto != nil {
 		return
 	}
-	file_kvinstance_v1_instance_proto_msgTypes[12].OneofWrappers = []any{
-		(*CommitPart_Header)(nil),
-		(*CommitPart_Write)(nil),
-		(*CommitPart_Data)(nil),
-		(*CommitPart_End)(nil),
-		(*CommitPart_Ack)(nil),
+	file_kvinstance_v1_instance_proto_msgTypes[2].OneofWrappers = []any{
+		(*WritePart_Header)(nil),
+		(*WritePart_Data)(nil),
 	}
-	file_kvinstance_v1_instance_proto_msgTypes[15].OneofWrappers = []any{
-		(*CommitEvent_Uploaded)(nil),
-		(*CommitEvent_Reply)(nil),
-	}
+	file_kvinstance_v1_instance_proto_msgTypes[16].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_kvinstance_v1_instance_proto_rawDesc), len(file_kvinstance_v1_instance_proto_rawDesc)),
-			NumEnums:      0,
-			NumMessages:   23,
+			NumEnums:      3,
+			NumMessages:   28,
 			NumExtensions: 0,
-			NumServices:   1,
+			NumServices:   2,
 		},
 		GoTypes:           file_kvinstance_v1_instance_proto_goTypes,
 		DependencyIndexes: file_kvinstance_v1_instance_proto_depIdxs,
+		EnumInfos:         file_kvinstance_v1_instance_proto_enumTypes,
 		MessageInfos:      file_kvinstance_v1_instance_proto_msgTypes,
 	}.Build()
 	File_kvinstance_v1_instance_proto = out.File

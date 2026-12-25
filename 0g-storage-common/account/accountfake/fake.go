@@ -118,7 +118,7 @@ type Config struct {
 // 30 s, a serving verdict nothing asks for kept 86400 s), with storage
 // registered as spec §8.1, §10.3 and §16 require, not as
 // config.example.toml's example storage entry: no keys, which a test lists;
-// the flags upload, delete, hot, kv, read and publish, on;
+// the flags upload, delete, hot, read and publish, on;
 // hot_tickets_per_minute, a rate in tickets up to 6000; no quantity (storage
 // has no stored-bytes quota, spec S16); the SKUs storage (tib-hours, recurring) and hot (gib);
 // allowance_share 1.0; max_item_micros 100000000; and max_window_secs 86400,
@@ -131,7 +131,7 @@ func DefaultConfig() Config {
 	flag := func(name string) Limit { return Limit{Name: name, Kind: "flag"} }
 	return Config{
 		Product: "storage",
-		Limits: []Limit{flag("upload"), flag("delete"), flag("hot"), flag("kv"), flag("read"), flag("publish"),
+		Limits: []Limit{flag("upload"), flag("delete"), flag("hot"), flag("read"), flag("publish"),
 			{Name: "hot_tickets_per_minute", Kind: "rate", Unit: "tickets", Ceiling: 6000}},
 		SKUs:              []SKU{{Name: "storage", Unit: "tib-hours", Recurring: true}, {Name: "hot", Unit: "gib"}},
 		AllowanceShare:    1.0,
