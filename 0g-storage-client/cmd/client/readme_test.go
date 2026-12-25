@@ -124,11 +124,41 @@ func TestTheGuideSharesAndPublishes(t *testing.T) {
 	}
 }
 
-// TestTheInstallLinesNameOneRelease pins Install to a single release: the
-// archive, the source checkout and the library's go get name one version.
+// TestTheGuideTeachesLabelsAndUploadGrants pins the client README to
+// labels and upload grants: upload -owner and -label, the label on
+// file-status and delete with the file id it expects, list showing
+// unlabelled files only, the grant verbs and uploads, their refusals, and
+// the relayclient calls behind them.
+func TestTheGuideTeachesLabelsAndUploadGrants(t *testing.T) {
+	b, err := os.ReadFile("../../README.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	guide := strings.Join(strings.Fields(string(b)), " ")
+	for _, want := range []string{
+		"## Labels and upload grants",
+		"./client upload -user-key writer.key -file report.pdf -owner <account id> -label inbox",
+		"./client file-status -user-key user.key -hash <hash> -label inbox",
+		"./client delete -user-key user.key -hash <hash> -label inbox -expect-file-id 12",
+		"./client grant -user-key user.key -grantee <account id> -label inbox -daily-cap 1073741824",
+		"./client revoke -user-key user.key -grantee <account id> -label inbox",
+		"./client grants -user-key user.key", "./client uploads -user-key user.key -label inbox",
+		"unlabelled files only", "an owner or admin", "NO_UPLOAD_GRANT", "UPLOAD_GRANT_CAP",
+		"`UploadFileAs(ctx, r, size, transfer.As{Owner, Label})`", "`DeleteFile(ctx, label, dataHash, expectedFileID)`",
+		"`GrantUpload(ctx, grantee, label, dailyByteCap)`", "`RevokeUpload(ctx, grantee, label)`",
+		"`ListUploadGrants(ctx)`", "`ListUploads(ctx, label, from, limit)`",
+	} {
+		if !strings.Contains(guide, want) {
+			t.Errorf("the guide never says %q", want)
+		}
+	}
+}
+
+// RM-04: TestTheInstallLinesNameOneRelease pins Install to a single release:
+// the archive, the source checkout and the library's go get name one version.
 // go get takes the library's packages, transfer, relayclient and register,
-// which records every go.sum entry their imports need. The version is the
-// release go.mod names, so Install moves with each release.
+// which records every go.sum entry their imports need. The version is the one
+// go.mod requires 0g-storage-common at, so Install moves with each release.
 func TestTheInstallLinesNameOneRelease(t *testing.T) {
 	b, err := os.ReadFile("../../README.md")
 	if err != nil {
@@ -156,7 +186,7 @@ func TestTheInstallLinesNameOneRelease(t *testing.T) {
 		t.Errorf("Install names more than one release: %v", versions)
 	}
 	if want := releaseOfSiblings(t); len(versions) == 1 && versions[want] == "" {
-		t.Errorf("Install names %v, but the release is %s, the version go.mod requires 0g-storage-kv at", versions, want)
+		t.Errorf("Install names %v, but the release is %s, the version go.mod requires 0g-storage-common at", versions, want)
 	}
 }
 
@@ -198,16 +228,16 @@ const publicModules = "github.com/0gfoundation/0g-storage-v2-sdk/"
 var libraryPackages = []string{"transfer", "relayclient", "register"}
 
 // releaseOfSiblings is the release the module takes its siblings at: the
-// version its go.mod requires 0g-storage-kv at.
+// version its go.mod requires 0g-storage-common at.
 func releaseOfSiblings(t *testing.T) string {
 	t.Helper()
 	b, err := os.ReadFile("../../go.mod")
 	if err != nil {
 		t.Fatal(err)
 	}
-	m := regexp.MustCompile(`\n\t\S+/0g-storage-kv (v\S+)\n`).FindSubmatch(b)
+	m := regexp.MustCompile(`\n\t\S+/0g-storage-common (v\S+)\n`).FindSubmatch(b)
 	if m == nil {
-		t.Fatal("go.mod never requires 0g-storage-kv")
+		t.Fatal("go.mod never requires 0g-storage-common")
 	}
 	return string(m[1])
 }

@@ -1,13 +1,13 @@
 import { StorageError, UsageError } from "../errors.js";
-import { Instance } from "../gen/kvinstance/v1/instance_pb.js";
-import type { KvCallOptions, KvClient } from "./client.js";
-import { KV_MAX_SCAN_LIMIT, bytesOf, streamBytes, type Bytes } from "./keys.js";
+import type { ScanReply } from "../gen/kvinstance/v1/instance_pb.js";
+import type { KvCallOptions, KvValue } from "./client.js";
+import { bytesOf, type Bytes } from "./keys.js";
+import { KV_MAX_SCAN_LIMIT } from "./limits.js";
 
-// KvScanOptions bound a scan: [from, to) (no to: to the end) or the keys
-// with prefix; at most limit keys in all (0, the default: every one), last
-// first when reverse; at commit at (0: the instance's applied number), or
-// synced to the layout's last first when fresh; pageSize keys per request
-// (0, or above KV_MAX_SCAN_LIMIT: that limit).
+// KvScanOptions pick a scan's range ([from, to), or the keys with prefix),
+// order, size (limit entries in all; 0 or absent: no limit) and position
+// (at; 0 or absent: the stream's applied position, read from the first
+// page).
 export interface KvScanOptions extends KvCallOptions {
   from?: Bytes;
   to?: Bytes;
@@ -15,138 +15,79 @@ export interface KvScanOptions extends KvCallOptions {
   limit?: number;
   reverse?: boolean;
   at?: bigint;
-  fresh?: boolean;
-  pageSize?: number;
 }
 
-// KvEntry is one live key of a scan. value is set when inline; otherwise
-// KvIterator.value reads it at the scan's commit.
+// KvEntry is a key's value at the scan's position; version is the position
+// of the record that wrote it.
 export interface KvEntry {
   key: Uint8Array;
+  value: Uint8Array;
   version: bigint;
-  size: bigint;
-  value: Uint8Array | undefined;
-  inline: boolean;
 }
 
-// readerWrite is a transaction's own write from a source, which cannot be
-// read back without consuming it.
-export const readerWrite = () => new StorageError("kv: the transaction wrote this key from a source");
+// ScanPage is one page's ask: the range, at most limit entries, from cursor
+// (empty: the start), at `at`.
+export interface ScanPage {
+  from: Uint8Array;
+  to: Uint8Array;
+  prefix: Uint8Array;
+  limit: number;
+  reverse: boolean;
+  at: bigint;
+  cursor: Uint8Array;
+}
 
-// KvIterator walks a scan's keys, page by page, all at the first page's
-// commit, so later commits never show in it; once.
+// KvIterator walks a scan page by page, once. Every page after the first,
+// and every value a page leaves out, is asked at the first page's applied
+// position, so the scan reads one state. Nothing is asked until the first
+// entry is.
 export class KvIterator implements AsyncIterable<KvEntry> {
-  private commit: bigint;
+  #at: bigint | undefined;
   private readonly entries: AsyncGenerator<KvEntry>;
-  // The client is #private, out of every log of the iterator.
-  readonly #client: KvClient;
 
-  constructor(
-    client: KvClient,
-    private readonly stream: Uint8Array,
-    at: bigint,
-    entries: (it: KvIterator) => AsyncGenerator<KvEntry>,
-    private readonly options: KvCallOptions = {},
-  ) {
-    this.#client = client;
-    this.commit = at;
-    this.entries = entries(this);
+  // page asks the node one page; get reads a value a page left out.
+  constructor(o: KvScanOptions, page: (p: ScanPage) => Promise<ScanReply>, get: (key: Uint8Array, at: bigint) => Promise<KvValue>) {
+    const limit = o.limit ?? 0;
+    if (!(Number.isSafeInteger(limit) && limit >= 0)) throw new UsageError(`a scan's limit is a whole number, 0 or more (0: no limit), got ${limit}`);
+    this.entries = this.walk(o, limit, page, get);
   }
 
-  // at is the commit the scan reads, known once the first page arrived.
-  get at(): bigint {
-    return this.commit;
-  }
-
-  set at(n: bigint) {
-    this.commit = n;
-  }
-
-  // value is entry's value: inline, or read at the scan's commit.
-  async value(entry: KvEntry): Promise<Uint8Array> {
-    if (entry.inline && entry.value) return entry.value;
-    if (entry.version === 0n) throw readerWrite();
-    return (await this.#client.get(this.stream, entry.key, { at: this.commit, ...this.options })).value ?? new Uint8Array();
+  // at is the position every page was read at: the `at` given, or the
+  // first page's applied; known once the first page arrived. A later page's
+  // applied may be higher, but the scan did not read there.
+  get at(): bigint | undefined {
+    return this.#at;
   }
 
   [Symbol.asyncIterator](): AsyncIterator<KvEntry> {
     return this.entries;
   }
-}
 
-export const count = (name: string, n: number | undefined): number => {
-  if (n !== undefined && !(Number.isSafeInteger(n) && n >= 0)) throw new UsageError(`${name} must be a whole number, not negative, got ${n}`);
-  return n ?? 0;
-};
-
-// scanPages is the entries of stream's live keys, fetched a page at a time
-// at the iterator's commit, each page asking for at most what the limit
-// leaves.
-export async function* scanPages(c: KvClient, stream: Uint8Array, o: KvScanOptions, it: KvIterator): AsyncGenerator<KvEntry> {
-  const limit = count("limit", o.limit);
-  const pageSize = count("pageSize", o.pageSize);
-  const req = { stream: streamBytes(stream), from: bytesOf(o.from ?? ""), to: bytesOf(o.to ?? ""), prefix: bytesOf(o.prefix ?? ""), reverse: o.reverse ?? false };
-  const call = o.signal ? { signal: o.signal } : {};
-  if (o.fresh) it.at = (await c.unary(Instance.method.begin, { fresh: true }, call)).snapshot;
-  let cursor: Uint8Array = new Uint8Array();
-  for (let n = 0; limit === 0 || n < limit; ) {
-    let page = pageSize;
-    if (limit > 0 && (page === 0 || page > limit - n)) page = limit - n;
-    if (page <= 0 || page > KV_MAX_SCAN_LIMIT) page = KV_MAX_SCAN_LIMIT;
-    const r = await c.unary(Instance.method.scan, { ...req, limit: page, at: it.at, cursor }, call);
-    it.at = r.at;
-    for (const e of r.entries) {
-      if (limit > 0 && n >= limit) return;
-      n++;
-      yield { key: e.key, version: e.version, size: e.size, inline: e.inline, value: e.inline ? e.value : undefined };
+  // walk yields the entries, each page asking min(what limit leaves,
+  // KV_MAX_SCAN_LIMIT) from the last page's cursor.
+  private async *walk(o: KvScanOptions, limit: number, page: (p: ScanPage) => Promise<ScanReply>, get: (key: Uint8Array, at: bigint) => Promise<KvValue>): AsyncGenerator<KvEntry> {
+    const range = { from: bytesOf(o.from ?? ""), to: bytesOf(o.to ?? ""), prefix: bytesOf(o.prefix ?? ""), reverse: o.reverse ?? false };
+    let at = o.at ?? 0n;
+    let cursor: Uint8Array = new Uint8Array();
+    for (let n = 0, first = true; ; first = false) {
+      const ask = limit > 0 ? Math.min(limit - n, KV_MAX_SCAN_LIMIT) : KV_MAX_SCAN_LIMIT;
+      const r = await page({ ...range, limit: ask, at, cursor });
+      if (first && at === 0n) at = r.applied;
+      this.#at = at;
+      for (const e of r.entries) {
+        if (limit > 0 && n === limit) return;
+        n++;
+        yield { key: e.key, value: e.valueOmitted ? await omitted(get, e.key, at) : e.value, version: e.version };
+      }
+      if (r.cursor.length === 0 || (limit > 0 && n === limit)) return;
+      cursor = r.cursor;
     }
-    if (r.cursor.length === 0) return;
-    cursor = r.cursor;
   }
 }
 
-// LocalWrite is one of a transaction's buffered writes in a scan's range.
-export interface LocalWrite {
-  entry: KvEntry;
-  del: boolean;
-}
-
-// inRange is whether key falls in o's range or prefix. An empty field is
-// none, as on the wire, where proto3 cannot tell it from an unset one: the
-// instance scans the same range.
-export function inRange(key: Uint8Array, o: KvScanOptions): boolean {
-  const prefix = bytesOf(o.prefix ?? "");
-  if (prefix.length > 0) return Buffer.from(key).subarray(0, prefix.length).equals(prefix);
-  const from = bytesOf(o.from ?? "");
-  const to = bytesOf(o.to ?? "");
-  return (from.length === 0 || Buffer.compare(key, from) >= 0) && (to.length === 0 || Buffer.compare(key, to) < 0);
-}
-
-// mergeScan yields the snapshot's keys (remote, paged) and a transaction's
-// buffered writes (local, sorted in the scan's order) in the scan's order,
-// at most limit (0: all); a buffered write replaces or removes the
-// snapshot's key of the same name.
-export async function* mergeScan(local: LocalWrite[], remote: AsyncIterable<KvEntry> | undefined, reverse: boolean, limit: number): AsyncGenerator<KvEntry> {
-  const order = (a: Uint8Array, b: Uint8Array) => Buffer.compare(a, b) * (reverse ? -1 : 1);
-  const r = remote?.[Symbol.asyncIterator]();
-  let held: KvEntry | undefined;
-  for (let n = 0; limit === 0 || n < limit; ) {
-    if (!held && r) {
-      const x = await r.next();
-      if (!x.done) held = x.value;
-    }
-    const w = local[0];
-    if (!w && !held) return;
-    if (w && (!held || order(w.entry.key, held.key) <= 0)) {
-      local.shift();
-      if (held && order(w.entry.key, held.key) === 0) held = undefined; // the buffered write replaces or removes it
-      if (w.del) continue;
-      n++;
-      yield w.entry;
-      continue;
-    }
-    n++;
-    yield held!;
-    held = undefined;
-  }
+// omitted reads a value a page left out, by a get at the scan's position.
+async function omitted(get: (key: Uint8Array, at: bigint) => Promise<KvValue>, key: Uint8Array, at: bigint): Promise<Uint8Array> {
+  const v = await get(key, at);
+  if (!v.found || !v.value) throw new StorageError(`kv: the scanned key ${Buffer.from(key).toString("hex")} is not found at ${at}`);
+  return v.value;
 }

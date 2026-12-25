@@ -3,10 +3,11 @@
 // and how they spell their values. File ids and positions are decimal
 // strings, since JavaScript numbers stop at 2^53; sizes, chunk indexes and
 // counts are numbers, bounded by the limits; data hashes are 64 lower-case
-// hex digits, as the clients print them; chunk hashes and write permissions
-// are base64, padded (a []byte's JSON). The relayer writes these bodies and
-// the Go client reads them, each through this package, so the two cannot
-// drift apart; the TS SDK mirrors them in src/relayer.ts.
+// hex digits, as the clients print them, and labels lower-case hex; chunk
+// hashes and write permissions are base64, padded (a []byte's JSON). The
+// relayer writes these bodies and the Go client reads them, each through
+// this package, so the two cannot drift apart; the TS SDK mirrors them in
+// src/relayer.ts.
 package relaywire
 
 import (
@@ -20,9 +21,12 @@ import (
 	"strings"
 
 	"github.com/ethereum/go-ethereum/common"
+
+	"github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-common/layout"
 )
 
-// Decimal is a file id or a position: a decimal string on the wire.
+// Decimal is a file id, a position or a grant's byte count: a decimal
+// string on the wire.
 type Decimal uint64
 
 func (d Decimal) MarshalJSON() ([]byte, error) {
@@ -80,6 +84,39 @@ func (h *Hash) UnmarshalJSON(b []byte) error {
 		return err
 	}
 	*h = Hash(got)
+	return nil
+}
+
+// Label is an upload's label: lower-case hex digits on the wire, without 0x,
+// in bodies and query strings alike; "" is no label.
+type Label []byte
+
+// ParseLabel reads a label as the API spells it: lower-case hex digits
+// alone, of at most layout.MaxLabelSize bytes. Only that spelling is read,
+// so a label has one spelling a statement and a request can both carry.
+func ParseLabel(s string) ([]byte, error) {
+	b, err := hex.DecodeString(s)
+	if err != nil || strings.ToLower(s) != s || len(b) > layout.MaxLabelSize {
+		return nil, fmt.Errorf("%q is not a label: want at most %d bytes as lower-case hex digits, without 0x", s, layout.MaxLabelSize)
+	}
+	return b, nil
+}
+
+// String is l as the API spells it.
+func (l Label) String() string { return hex.EncodeToString(l) }
+
+func (l Label) MarshalJSON() ([]byte, error) { return json.Marshal(l.String()) }
+
+func (l *Label) UnmarshalJSON(b []byte) error {
+	var s string
+	if err := json.Unmarshal(b, &s); err != nil {
+		return fmt.Errorf("%s is not a label: want a string of lower-case hex digits", b)
+	}
+	got, err := ParseLabel(s)
+	if err != nil {
+		return err
+	}
+	*l = got
 	return nil
 }
 

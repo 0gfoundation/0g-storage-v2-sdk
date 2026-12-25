@@ -73,8 +73,8 @@ func (c *Client) Close() error {
 // connections of the nodes it no longer names. A long-running server calls it
 // periodically: the Client's other methods place positions from the layout it
 // holds, read when it holds none and again when a node reports a newer epoch,
-// so they make no GetLayout call of their own. Only UploadFile and
-// UploadRecord read it first, as a process sending one file needs.
+// so they make no GetLayout call of their own. Only UploadFile reads it
+// first, as a process sending one file needs.
 func (c *Client) Refresh(ctx context.Context) error {
 	if err := c.pool.checkOpen(); err != nil {
 		return err

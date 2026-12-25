@@ -24,15 +24,16 @@ describe("loopbackHost", () => {
   });
 });
 
+// TS-08: the KV node's address, host:port.
 describe("parseDialAddress", () => {
   it.each([
     ["kv.example.com:7600", "kv.example.com", 7600],
     ["127.0.0.1:1", "127.0.0.1", 1],
     ["[::1]:65535", "[::1]", 65535],
   ] as const)("reads %j", (addr, host, port) => {
-    expect(parseDialAddress("address", addr)).toEqual({ host, port });
+    expect(parseDialAddress("node", addr)).toEqual({ host, port });
   });
   it.each(["kv.example.com", ":7600", "kv.example.com:0", "kv.example.com:65536", "https://kv.example.com:7600", "kv.example.com:7600/", "::1:7600", "[fe80::1%eth0]:7600", "a b:1", ""])("refuses %j, naming the option", (addr) => {
-    expect(() => parseDialAddress("address", addr)).toThrow(/^address /);
+    expect(() => parseDialAddress("node", addr)).toThrow(/^node /);
   });
 });

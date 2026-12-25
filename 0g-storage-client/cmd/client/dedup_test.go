@@ -84,7 +84,7 @@ func dedupUpload(t *testing.T, content []byte, path string, after afterUpload) (
 		t.Fatal(err)
 	}
 	defer c.Close()
-	code = runUploadFile(context.Background(), c, "0xabc", f, int64(len(content)), path, after)
+	code = runUploadFile(context.Background(), c, "0xabc", f, int64(len(content)), transfer.As{}, path, after)
 	os.Stdout = stdout
 	w.Close()
 	out, err := io.ReadAll(r)

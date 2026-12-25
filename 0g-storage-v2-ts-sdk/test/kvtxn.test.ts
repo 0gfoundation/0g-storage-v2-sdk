@@ -1,246 +1,199 @@
-import { Readable } from "node:stream";
-import { Code } from "@connectrpc/connect";
 import { afterEach, describe, expect, it } from "vitest";
-import { RefusedError, StorageError } from "../src/errors.js";
-import { Outcome } from "../src/gen/kv/v1/kv_pb.js";
-import { RefusalReason } from "../src/gen/layout/v1/layout_pb.js";
-import { KvAbortError, KvLevelError, KvTxnDoneError, KvUnknownOutcomeError } from "../src/kv/errors.js";
-import { keyHash } from "./support/kvstore.js";
-import { kvRig, type Rig } from "./support/kvrig.js";
-import { hex } from "./support/vectors.js";
+import { UsageError } from "../src/errors.js";
+import type { GetRequest, ScanRequest } from "../src/gen/kvinstance/v1/instance_pb.js";
+import { kvKeySigner } from "../src/kv/auth.js";
+import { KvClient } from "../src/kv/client.js";
+import { KV_BLIND, KV_RIGHTS } from "../src/kv/limits.js";
+import { encodeRecord } from "../src/kv/record.js";
+import { __setNonce, newTxn } from "../src/kv/txn.js";
+import { FakeKvNode, type KvHandlers } from "./support/kvnode.js";
 
-let rig: Rig;
-afterEach(async () => { await rig.close(); });
+const signer = kvKeySigner("11".repeat(32));
+const OWNER = "01938a8e-0000-7000-8000-00000000000a";
+const W = "01938a8e-0000-7000-8000-00000000000b";
+const te = new TextEncoder();
+const closers: (() => unknown)[] = [];
+afterEach(async () => { for (const c of closers.splice(0).reverse()) await c(); });
 
-const enc = (s: string) => new TextEncoder().encode(s);
-const text = (b: Uint8Array | undefined) => (b === undefined ? undefined : new TextDecoder().decode(b));
-async function* chunks(...parts: string[]) { for (const p of parts) yield enc(p); }
-
-async function withStream() {
-  rig = await kvRig({ level: "write" });
-  return rig.fake.store.create("s").stream;
+// client is a KvClient of a fake node answering h, and the fake.
+async function client(h: KvHandlers): Promise<{ c: KvClient; node: FakeKvNode }> {
+  const node = new FakeKvNode(h);
+  await node.start();
+  closers.push(() => node.close());
+  const c = await KvClient.connect({ node: node.endpoint, signer, insecureTransport: true });
+  closers.push(() => c.close());
+  return { c, node };
 }
 
-describe("a KV transaction", () => {
-  it("reads at its snapshot, sees its own writes, and commits them in one call", async () => {
-    const s = await withStream();
-    rig.fake.store.put(s, "a", "1");
-    const t = await rig.client.begin();
-    expect(t.snapshot).toBe(1n);
-    expect(text((await t.get(s, "a")).value)).toBe("1");
-    t.put(s, "b", "2");
-    t.delete(s, "a");
-    expect(text((await t.get(s, "b")).value)).toBe("2");
-    expect(await t.get(s, "a")).toEqual({ found: false, version: 0n, at: 1n, value: undefined });
-    expect(await t.commit()).toBe(2n);
-    expect(text((await rig.client.get(s, "b")).value)).toBe("2");
-    expect((await rig.client.get(s, "a")).found).toBe(false);
-    const h = rig.fake.headers[0]!;
-    expect(h.snapshot).toBe(1n);
-    expect(h.reads.map((r) => [hex(r.stream), r.keys.map(text), r.wholeStream])).toEqual([[hex(s), ["a"], false]]);
+// fixNonce makes every record's nonce {1, 0, …} until the test ends.
+function fixNonce(): Uint8Array {
+  const n = new Uint8Array(16);
+  n[0] = 1;
+  closers.push(__setNonce(() => n.slice()));
+  return n;
+}
+
+// A node holding k = "v0" (version 40) and nothing else, at applied 90.
+const getK = (req: GetRequest) => {
+  const found = Buffer.from(req.key).toString() === "k";
+  return [{ found, version: found ? 40n : 0n, applied: 90n, size: found ? 2n : 0n, data: found ? te.encode("v0") : new Uint8Array() }];
+};
+
+// TS-12: as GO-12's transaction rows.
+describe("a transaction's record", () => {
+  it("takes its snapshot from the first read, reads a missing key, dedups reads, keeps the last write, reads its writes", async () => {
+    const nonce = fixNonce();
+    const { c, node } = await client({ get: getK });
+    const s = c.stream(OWNER, "s");
+    const tx = newTxn(c, s);
+    expect(await tx.get("k")).toEqual({ found: true, version: 40n, applied: 90n, value: te.encode("v0") });
+    await tx.get("k");
+    expect((await tx.get("k2")).found).toBe(false);
+    tx.put("k", "a");
+    tx.put("k", "b");
+    expect(await tx.get("k")).toEqual({ found: true, version: 0n, applied: 0n, value: te.encode("b") });
+    expect((node.calls("get") as GetRequest[]).map((r) => r.at)).toEqual([0n, 90n, 90n]);
+    expect(tx.record()).toEqual({
+      nonce, stream: s.id, snapshot: 90n,
+      reads: [te.encode("k"), te.encode("k2")],
+      writes: [{ kind: "put", key: te.encode("k"), value: te.encode("b") }],
+      ops: [],
+    });
   });
 
-  it("commits a transaction that wrote nothing at its snapshot, with no upload", async () => {
-    const s = await withStream();
-    rig.fake.store.put(s, "a", "1");
-    const t = await rig.client.begin();
-    await t.get(s, "a");
-    expect(await t.commit()).toBe(1n);
-    expect(rig.fake.records.size).toBe(0);
+  it.each([["the lower last", "a"], ["the lower first", "b"]])("takes the lowest applied of first reads made together, %s", async (_, slow) => {
+    const applied: Record<string, bigint> = { a: 90n, b: 95n };
+    const get = async (req: GetRequest) => {
+      const k = Buffer.from(req.key).toString();
+      if (k === slow) await new Promise((r) => setTimeout(r, 50));
+      return [{ found: false, version: 0n, applied: applied[k]!, size: 0n, data: new Uint8Array() }];
+    };
+    const { c, node } = await client({ get });
+    const tx = newTxn(c, c.stream(OWNER, "s"));
+    await Promise.all([tx.get("a"), tx.get("b")]);
+    expect((node.calls("get") as GetRequest[]).map((r) => r.at)).toEqual([0n, 0n]);
+    tx.put("z", "1");
+    expect(tx.record()?.snapshot).toBe(90n);
   });
 
-  it("draws a fresh 16-byte salt for each Commit", async () => {
-    const s = await withStream();
-    for (let i = 0; i < 2; i++) {
-      const t = await rig.client.begin();
-      t.put(s, "k", String(i));
-      await t.commit();
-    }
-    const [a, b] = rig.fake.headers.map((h) => h.salt);
-    expect([a!.length, b!.length]).toEqual([16, 16]);
-    expect(hex(a!)).not.toBe(hex(b!));
+  it("answers a buffered delete as not found, with no node call", async () => {
+    const { c, node } = await client({ get: getK });
+    const tx = newTxn(c, c.stream(OWNER, "s"));
+    tx.delete("k");
+    expect(await tx.get("k")).toEqual({ found: false, version: 0n, applied: 0n, value: undefined });
+    expect(node.calls("get")).toHaveLength(0);
+    expect(tx.record()?.writes).toEqual([{ kind: "delete", key: te.encode("k") }]);
   });
 
-  it("writes a value from a source of the size it names, and fails one shorter or longer before any upload", async () => {
-    const s = await withStream();
-    const t = await rig.client.begin();
-    t.putStream(s, "big", chunks("ab", "cde"), 5);
-    await expect(t.get(s, "big")).rejects.toThrow(/source/);
-    await t.commit();
-    expect(text((await rig.client.get(s, "big")).value)).toBe("abcde");
-    const short = await rig.client.begin();
-    short.putStream(s, "k", chunks("ab"), 3n);
-    await expect(short.commit()).rejects.toThrow(/ended 1 bytes short/);
-    const long = await rig.client.begin();
-    long.putStream(s, "k", chunks("abcd"), 3n);
-    await expect(long.commit()).rejects.toThrow(/more than its size, 3 bytes/);
-    expect(rig.fake.records.size).toBe(1);
-    expect((await rig.client.get(s, "k")).found).toBe(false);
+  it("is blind when it read nothing, its grants and revokes beside its writes", async () => {
+    const nonce = fixNonce();
+    const { c } = await client({});
+    const s = c.stream(OWNER, "s");
+    const tx = newTxn(c, s);
+    tx.put("a", "0");
+    tx.delete("b");
+    tx.put("a", "1");
+    tx.grant(W, KV_RIGHTS.read | KV_RIGHTS.write);
+    tx.revoke(W, KV_RIGHTS.admin);
+    expect(tx.record()).toEqual({
+      nonce, stream: s.id, snapshot: KV_BLIND, reads: [],
+      writes: [{ kind: "put", key: te.encode("a"), value: te.encode("1") }, { kind: "delete", key: te.encode("b") }],
+      ops: [{ op: "grant", account: W, rights: 3 }, { op: "revoke", account: W, rights: 4 }],
+    });
   });
 
-  it("is spent once its Commit returned", async () => {
-    const s = await withStream();
-    const t = await rig.client.begin();
-    t.put(s, "k", "v");
-    await t.commit();
-    expect(() => t.put(s, "k", "w")).toThrow(KvTxnDoneError);
-    await expect(t.commit()).rejects.toThrow(KvTxnDoneError);
-    await expect(t.get(s, "k")).rejects.toThrow(KvTxnDoneError);
+  it("has no record when it only reads", async () => {
+    const { c } = await client({ get: getK });
+    const tx = newTxn(c, c.stream(OWNER, "s"));
+    await tx.get("k");
+    expect(tx.record()).toBeUndefined();
   });
 
-  it("aborts as the layout decides: a conflict names its commit, stream and key; a refusal its reason", async () => {
-    const s = await withStream();
-    const t = await rig.client.begin();
-    await t.get(s, "k");
-    rig.fake.store.put(s, "k", "theirs");
-    t.put(s, "j", "mine");
-    const c = await t.commit().catch((e: unknown) => e) as KvAbortError;
-    expect(c).toBeInstanceOf(KvAbortError);
-    expect([c.outcome, c.commit, hex(c.stream), hex(c.key)]).toEqual(["CONFLICT", 1n, hex(s), hex(keyHash(enc("k")))]);
-    rig.fake.script.push({ outcome: Outcome.REFUSED, reason: RefusalReason.NOT_A_WRITER });
-    const r = await rig.client.begin();
-    r.put(s, "j", "mine");
-    const e = await r.commit().catch((x: unknown) => x) as KvAbortError;
-    expect([e.outcome, e.refusal?.reason, e.detail]).toEqual(["REFUSED", "NOT_A_WRITER", "scripted"]);
-  });
-
-  it("reports an unknown outcome naming its record, which resolve answers", async () => {
-    const s = await withStream();
-    rig.fake.script.push({ unknown: true });
-    const t = await rig.client.begin();
-    t.put(s, "k", "v");
-    const u = await t.commit().catch((e: unknown) => e) as KvUnknownOutcomeError;
-    expect(u).toBeInstanceOf(KvUnknownOutcomeError);
-    expect(u.record).toBe(1n);
-    expect(await u.resolve()).toBe(1n);
-    expect(text((await rig.client.get(s, "k")).value)).toBe("v");
-    // A known outcome leaves nothing to resolve.
-    await expect(t.resolve()).rejects.toThrow(/no unknown outcome/);
-    const last = rig.fake.headers.at(-1)!;
-    expect([last.record, last.declaration]).toEqual([1n, new Uint8Array([7])]);
-  });
-
-  it("reports a call that broke after its upload as an unknown outcome, and a resolve that finds none as unknown again", async () => {
-    const s = await withStream();
-    rig.fake.script.push({ breakAfterUploaded: true });
-    const t = await rig.client.begin();
-    t.put(s, "k", "v");
-    const u = await t.commit().catch((e: unknown) => e) as KvUnknownOutcomeError;
-    expect(u).toBeInstanceOf(KvUnknownOutcomeError);
-    const again = await u.resolve().catch((e: unknown) => e) as KvUnknownOutcomeError;
-    expect(again).toBeInstanceOf(KvUnknownOutcomeError);
-    expect(again.record).toBe(u.record);
-  });
-
-  it("has no outcome to resolve before an unknown one", async () => {
-    await withStream();
-    const t = await rig.client.begin();
-    await expect(t.resolve()).rejects.toThrow(/no unknown outcome/);
+  it("keeps its own copy of the bytes it was given", async () => {
+    const { c } = await client({});
+    const tx = newTxn(c, c.stream(OWNER, "s"));
+    const k = te.encode("k");
+    const v = te.encode("v");
+    tx.put(k, v);
+    k[0] = 0;
+    v[0] = 0;
+    expect(tx.record()?.writes).toEqual([{ kind: "put", key: te.encode("k"), value: te.encode("v") }]);
   });
 });
 
-describe("a KV transaction's Scan", () => {
-  const keys = async (it: AsyncIterable<{ key: Uint8Array; value: Uint8Array | undefined }>) => {
-    const out: string[] = [];
-    for await (const e of it) out.push(`${text(e.key)}=${text(e.value) ?? "?"}`);
-    return out;
-  };
-
-  it("merges its own writes over the snapshot's keys, and reads the whole stream", async () => {
-    const s = await withStream();
-    for (const k of ["a", "b", "c", "d"]) rig.fake.store.put(s, k, k);
-    const t = await rig.client.begin();
-    t.put(s, "b", "B");
-    t.put(s, "bb", "new");
-    t.delete(s, "c");
-    t.put(s, "z", "outside");
-    expect(await keys(t.scan(s, { to: "e" }))).toEqual(["a=a", "b=B", "bb=new", "d=d"]);
-    expect(await keys(t.scan(s, { reverse: true, limit: 3 }))).toEqual(["z=outside", "d=d", "bb=new"]);
-    expect(await keys(t.scan(s, { prefix: "b" }))).toEqual(["b=B", "bb=new"]);
-    // A limit reads no further than it needs, even past buffered deletes.
-    expect(await keys(t.scan(s, { limit: 2 }))).toEqual(["a=a", "b=B"]);
-    rig.fake.store.put(s, "e", "theirs");
-    await expect(t.commit()).rejects.toMatchObject({ outcome: "CONFLICT" });
-    expect(rig.fake.headers.at(-1)!.reads.map((r) => r.wholeStream)).toEqual([true]);
+// TS-12: a transaction's scan is one page at its snapshot, its keys reads.
+describe("a transaction's scan", () => {
+  const scan = (req: ScanRequest) => ({
+    entries: [{ key: te.encode("a"), value: te.encode("1"), version: 5n, size: 1n }, { key: te.encode("k"), value: te.encode("v0"), version: 40n, size: 2n }],
+    applied: req.at === 0n ? 90n : req.at,
   });
 
-  it("scans its writes alone at commit 0, and cannot read back a source write", async () => {
-    rig = await kvRig({ level: "write" });
-    const s = rig.fake.store.create("s").stream;
-    const t = await rig.client.begin();
-    expect(t.snapshot).toBe(0n);
-    t.putStream(s, "src", [new TextEncoder().encode("abc")], 3);
-    const it = t.scan(s);
-    const all = [];
-    for await (const e of it) all.push(e);
-    expect(all.map((e) => [text(e.key), e.inline, e.size])).toEqual([["src", false, 3n]]);
-    await expect(it.value(all[0]!)).rejects.toThrow(/source/);
-    expect(rig.fake.methods().filter((m) => m === "Scan")).toEqual([]);
+  it("reads at the snapshot and joins its keys to the reads, once each", async () => {
+    const { c, node } = await client({ get: getK, scan });
+    const tx = newTxn(c, c.stream(OWNER, "s"));
+    await tx.get("k");
+    const es = await tx.scan({ from: "a", limit: 2 });
+    expect(es.map((e) => Buffer.from(e.key).toString())).toEqual(["a", "k"]);
+    const [req] = node.calls("scan") as ScanRequest[];
+    expect([req!.at, req!.limit]).toEqual([90n, 2]);
+    tx.put("z", "1");
+    expect(tx.record()?.reads).toEqual([te.encode("k"), te.encode("a")]);
   });
 
-  it("is spent once its Commit returned", async () => {
-    const s = await withStream();
-    const t = await rig.client.begin();
-    await t.commit();
-    await expect(keys(t.scan(s))).rejects.toThrow(KvTxnDoneError);
+  it("fixes the snapshot when it is the first read", async () => {
+    const { c, node } = await client({ get: getK, scan });
+    const tx = newTxn(c, c.stream(OWNER, "s"));
+    await tx.scan({ limit: 10 });
+    await tx.get("k2");
+    expect((node.calls("scan") as ScanRequest[])[0]!.at).toBe(0n);
+    expect((node.calls("get") as GetRequest[])[0]!.at).toBe(90n);
+    tx.put("z", "1");
+    expect(tx.record()?.snapshot).toBe(90n);
+  });
+
+  it("takes the snapshot a scan the node pages read at: its first page's applied, not a later page's", async () => {
+    const paged = (req: ScanRequest) => Buffer.from(req.cursor).toString() === ""
+      ? { entries: [{ key: te.encode("a"), value: te.encode("1"), version: 5n, size: 1n }], applied: 90n, cursor: te.encode("c1") }
+      : { entries: [{ key: te.encode("b"), value: te.encode("2"), version: 6n, size: 1n }], applied: 95n };
+    const { c, node } = await client({ scan: paged });
+    const tx = newTxn(c, c.stream(OWNER, "s"));
+    expect((await tx.scan({ limit: 10 })).map((e) => Buffer.from(e.key).toString())).toEqual(["a", "b"]);
+    expect((node.calls("scan") as ScanRequest[]).map((r) => r.at)).toEqual([0n, 90n]);
+    tx.put("z", "1");
+    expect(tx.record()?.snapshot).toBe(90n);
+  });
+
+  it.each([0, 1001, 1.5])("refuses limit %s before any call", async (limit) => {
+    const { c, node } = await client({ scan });
+    const tx = newTxn(c, c.stream(OWNER, "s"));
+    await expect(tx.scan({ limit })).rejects.toThrow(UsageError);
+    expect(node.calls("scan")).toHaveLength(0);
   });
 });
 
-// A value far above the HTTP/2 window is still being sent when the Commit
-// fails: the failure is the call's, with its class and code, never the
-// source's (kv-remote-access-design.md §10, §5.3).
-describe("a Commit that fails while its source is still being sent", () => {
-  const CHUNK = 256 * 1024;
-  const N = 16;
-  const big = () => Array.from({ length: N }, (_, i) => new Uint8Array(CHUNK).fill(i));
-
-  it("is a read-level key's KvLevelError, from any kind of source, and the source is closed", async () => {
-    rig = await kvRig({ level: "read" });
-    const s = rig.fake.store.create("s").stream;
-    let closed = false;
-    const gen = async function* () { try { for (const c of big()) yield c; } finally { closed = true; } };
-    for (const src of [gen(), big(), Readable.from(big())]) {
-      const t = await rig.client.begin();
-      t.putStream(s, "k", src as AsyncIterable<Uint8Array>, N * CHUNK);
-      await expect(t.commit()).rejects.toSatisfy((e) => e instanceof KvLevelError && e.level === "read" && e.needs === "write");
-    }
-    expect(closed).toBe(true);
-  });
-
-  it("is a stale statement's RefusedError, which sets the clock", async () => {
-    let skew = 0;
-    rig = await kvRig({ level: "write", nowMs: () => Date.now() + skew });
-    const s = rig.fake.store.create("s").stream;
-    const t = await rig.client.begin();
-    skew = 600_000;
-    t.putStream(s, "k", big(), N * CHUNK);
-    await expect(t.commit()).rejects.toSatisfy((e) => e instanceof RefusedError && e.reason === "AUTHORIZATION_EXPIRED");
-    const before = rig.fake.methods().length;
-    await rig.client.status();
-    expect(rig.fake.methods().slice(before)).toEqual(["Status"]);
-  });
-
-  it("is the caller's abort as a Canceled call, never the source failing", async () => {
-    rig = await kvRig({ level: "write" });
-    const s = rig.fake.store.create("s").stream;
-    const t = await rig.client.begin();
-    let release!: () => void;
-    rig.fake.holdCommit = new Promise((r) => { release = r; });
+// TS-12: the transaction's signal aborts its reads in flight.
+describe("signal", () => {
+  it.each(["get", "scan"] as const)("aborts a %s in flight", async (method) => {
+    const never = () => new Promise<never>(() => {});
+    const { c, node } = await client({ get: never, scan: never });
     const ac = new AbortController();
-    setTimeout(() => ac.abort(new Error("caller gave up")), 100);
-    t.putStream(s, "k", big(), N * CHUNK);
-    const err = await t.commit({ signal: ac.signal }).catch((e: unknown) => e) as StorageError;
-    release();
-    expect(err).toBeInstanceOf(StorageError);
-    expect(err.message).not.toContain("the value of");
-    expect(err.code).toBe(Code.Canceled);
+    const tx = newTxn(c, c.stream(OWNER, "s"), ac.signal);
+    const call = method === "get" ? tx.get("k") : tx.scan({ limit: 1 });
+    await expect.poll(() => node.calls(method).length).toBe(1);
+    ac.abort();
+    await expect(call).rejects.toThrow();
   });
+});
 
-  it("is the source's own error when the source fails", async () => {
-    rig = await kvRig({ level: "write" });
-    const s = rig.fake.store.create("s").stream;
-    const t = await rig.client.begin();
-    t.putStream(s, "k", (async function* () { yield enc("a"); throw new Error("disk read"); })(), 2);
-    await expect(t.commit()).rejects.toThrow('kv: the value of "k" failed: disk read');
+// TS-12: as GO-13, the nonce is random.
+describe("the nonce", () => {
+  it("is all two records of the same put differ in", async () => {
+    const { c } = await client({});
+    const tx = newTxn(c, c.stream(OWNER, "s"));
+    tx.put("k", "v");
+    const a = encodeRecord(tx.record()!);
+    const b = encodeRecord(tx.record()!);
+    for (let i = 0; i < a.length; i++) if (i < 8 || i >= 24) expect(a[i], `byte ${i}`).toBe(b[i]);
+    expect(Buffer.from(a.subarray(8, 24)).equals(Buffer.from(b.subarray(8, 24)))).toBe(false);
   });
 });

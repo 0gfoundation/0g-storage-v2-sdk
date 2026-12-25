@@ -373,7 +373,7 @@ func TestFakeVerdictEventsFollowEveryChange(t *testing.T) {
 			w.report(t, it)
 			return it.EventID
 		}, func(_ *testing.T, w world, id string) { w.f.Release(id) }, []string{"verdict no_funds"}},
-		{"a limit", nil, func(_ *testing.T, w world, _ string) { w.f.SetLimit(LevelKey, w.k, "kv", 0) }, []string{"key"}},
+		{"a limit", nil, func(_ *testing.T, w world, _ string) { w.f.SetLimit(LevelKey, w.k, "hot", 0) }, []string{"key"}},
 		{"a role", nil, func(_ *testing.T, w world, _ string) { w.f.SetRole(w.p, "member") }, []string{"principal"}},
 	} {
 		w := newWorld(t)
@@ -732,7 +732,7 @@ func TestFakeRestorePutsEveryThingBack(t *testing.T) {
 // copies it.
 func TestFakeSnapshotsShareNothing(t *testing.T) {
 	w := newWorld(t)
-	w.f.SetLimit(LevelKey, w.k, "kv", 0)
+	w.f.SetLimit(LevelKey, w.k, "hot", 0)
 	w.f.Hold(newEventID())
 	w.f.Reject(newEventID(), account.ReasonBadItem)
 	w.f.SetBudget(LevelKey, w.k, 1, 0)

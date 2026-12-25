@@ -162,7 +162,7 @@ func TestRedirectRefused(t *testing.T) {
 	url, n := script(t, func(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, target+r.URL.Path, http.StatusTemporaryRedirect)
 	})
-	_, err := client(t, url).Part(context.Background(), 4, make([]byte, 32), 1, 0, []byte("cap"), []byte("abcd"))
+	_, err := client(t, url).Part(context.Background(), transfer.As{}, 4, make([]byte, 32), 1, 0, []byte("cap"), []byte("abcd"))
 	var e *Error
 	if !errors.As(err, &e) || e.Status != http.StatusTemporaryRedirect || e.Transient() || !strings.Contains(e.Message, target) {
 		t.Fatalf("Part = %v, want the 307 refused, naming where it pointed", err)
@@ -412,7 +412,7 @@ func TestDomainMismatchRefusedBeforeSigning(t *testing.T) {
 	if _, err := c.Delete(ctx, make([]byte, 32)); !errors.Is(err, ErrDomainMismatch) {
 		t.Fatalf("Delete = %v, want ErrDomainMismatch", err)
 	}
-	if _, err := c.Begin(ctx, 0, make([]byte, 32), nil, false, nil); !errors.Is(err, ErrDomainMismatch) {
+	if _, err := c.Begin(ctx, transfer.As{}, 0, make([]byte, 32), nil, false, nil); !errors.Is(err, ErrDomainMismatch) {
 		t.Fatalf("Begin = %v, want ErrDomainMismatch", err)
 	}
 	if got := calls(f); got != "info" {
@@ -474,5 +474,59 @@ func TestRelayfakeServesNoFreeDownload(t *testing.T) {
 	}
 	if got := f.Calls(); slices.Contains(got, "download") || slices.Contains(got, "file info") {
 		t.Fatalf("calls %v; want neither a download nor a file info served", got)
+	}
+}
+
+// A 404 on a delete is no such file only when it is the relayer's NotFound
+// refusal: a proxy's plain-text 404 is an error, never done, so a caller
+// does not forget a file that was never deleted.
+func TestDeleteOnlyTheRelayersNotFoundIsNoSuchFile(t *testing.T) {
+	for body, noFile := range map[string]bool{
+		"404 page not found": false,
+		`{"code":"NotFound","reason":"FILE_NOT_FOUND","message":"no such file","retry":false}`: true,
+	} {
+		url, _ := scriptSigned(t, func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(body))
+		})
+		c := client(t, url)
+		ctx := context.Background()
+		if _, err := c.Delete(ctx, make([]byte, 32)); err == nil || errors.Is(err, transfer.ErrNoSuchFile) != noFile {
+			t.Errorf("Delete answered %q = %v; want an error, ErrNoSuchFile %v", body, err, noFile)
+		}
+		if err := c.DeleteLabelled(ctx, []byte("zg-kv"), make([]byte, 32), 0); (err == nil) != noFile || errors.Is(err, transfer.ErrNoSuchFile) {
+			t.Errorf("DeleteLabelled answered %q = %v; want nil %v, never ErrNoSuchFile", body, err, noFile)
+		}
+	}
+}
+
+// LB-30: DeleteLabelled deletes the key's file under the label, signed over
+// it, when its id is the one expected; another id expected, or no such file,
+// answers 404, which is done: nil, the file left alone.
+func TestDeleteLabelledTreatsNotFoundAsDone(t *testing.T) {
+	f := relayfake.New(t)
+	c := client(t, f.URL())
+	ctx := context.Background()
+	data := []byte("abcdefghij")
+	id, err := c.UploadLabelled(ctx, "", []byte("zg-kv"), bytes.NewReader(data), int64(len(data)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := f.Upload(id).DataHash
+	if err := c.DeleteLabelled(ctx, []byte("zg-kv"), h[:], 42); err != nil || f.Upload(id).Deleted {
+		t.Fatalf("DeleteLabelled expecting file 42 = %v, deleted %v; want nil and the file kept", err, f.Upload(id).Deleted)
+	}
+	if err := c.DeleteLabelled(ctx, []byte("zg-kv"), h[:], id); err != nil || !f.Upload(id).Deleted {
+		t.Fatalf("DeleteLabelled expecting file %d = %v, deleted %v; want it deleted", id, err, f.Upload(id).Deleted)
+	}
+	if err := c.DeleteLabelled(ctx, []byte("zg-kv"), make([]byte, 32), 0); err != nil {
+		t.Fatalf("DeleteLabelled of no file = %v, want nil", err)
+	}
+	keyless, err := New(f.URL(), nil, relayfake.Domain, fast)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := keyless.DeleteLabelled(ctx, []byte("zg-kv"), h[:], id); !errors.Is(err, errNoKey) {
+		t.Fatalf("DeleteLabelled without a key = %v, want errNoKey", err)
 	}
 }

@@ -45,6 +45,12 @@ const (
 	LayoutService_VerifyFile_FullMethodName           = "/layout.v1.LayoutService/VerifyFile"
 	LayoutService_SetFileVisibility_FullMethodName    = "/layout.v1.LayoutService/SetFileVisibility"
 	LayoutService_EndReadGrants_FullMethodName        = "/layout.v1.LayoutService/EndReadGrants"
+	LayoutService_GrantUpload_FullMethodName          = "/layout.v1.LayoutService/GrantUpload"
+	LayoutService_RevokeUpload_FullMethodName         = "/layout.v1.LayoutService/RevokeUpload"
+	LayoutService_ListUploadGrants_FullMethodName     = "/layout.v1.LayoutService/ListUploadGrants"
+	LayoutService_ListUploads_FullMethodName          = "/layout.v1.LayoutService/ListUploads"
+	LayoutService_SettleUpload_FullMethodName         = "/layout.v1.LayoutService/SettleUpload"
+	LayoutService_DropHoleUploads_FullMethodName      = "/layout.v1.LayoutService/DropHoleUploads"
 )
 
 // LayoutServiceClient is the client API for LayoutService service.
@@ -63,8 +69,8 @@ const (
 // address (for an existing file, its registered owner), or, from a caller
 // whose user-context binding recovers to an address on the [auth] relayers
 // list, the billed user's signed statement in authorization
-// (relayer-design.md §3): a relayer carries what the user signed and is
-// refused every KV call. AuthorizeHotDownload is relayer-gated
+// (relayer-design.md §3): a relayer carries what the user signed.
+// AuthorizeHotDownload is relayer-gated
 // (private-reads-design.md §13.1): it comes from a listed relayer alone,
 // carrying the reader's HotDownload statement, or none for an anonymous
 // reader, whose client address the relayer names in zg-client-ip; the
@@ -81,7 +87,11 @@ const (
 // EndReadGrants change who may read a user's file, so they require a
 // user-context binding that controls user (private-reads-design.md §13.1),
 // or from a relayer the user's Publish, PublishObject, Unpublish or
-// EndReadGrants statement.
+// EndReadGrants statement. GrantUpload, RevokeUpload and ListUploadGrants
+// act on the account of user's key, so they require a user-context binding
+// that controls user, or from a relayer the user's GrantUpload, RevokeUpload
+// or ListUploadGrants statement; their handlers admit only the account's
+// owner or admin keys.
 // AnnounceNode is gated by its own handler: the node's cert binding must
 // recover to the announced provider's on-chain operator. So is
 // ReportHotUsage: the hot node's binding must recover to a key on the
@@ -90,10 +100,6 @@ const (
 // signer is the one the request names, unproven, still resolved through the
 // account service, the operator-gated calls pass unchecked, and a read-gated
 // call passes with no binding.
-//
-// The transactional-KV calls are a separate service, kv.v1.KVService
-// (kv/v1/kv.proto), which the layout serves beside this one; only the kv block
-// of SubmitUploadRequest lives here, since a KV record is uploaded as a file is.
 type LayoutServiceClient interface {
 	// GetLayout returns the current epoch layout including segments and routing.
 	GetLayout(ctx context.Context, in *GetLayoutRequest, opts ...grpc.CallOption) (*GetLayoutResponse, error)
@@ -107,8 +113,8 @@ type LayoutServiceClient interface {
 	// GetFile returns metadata and status for a previously submitted file: to
 	// a key with storage.read on, its own account's file (metadata, status,
 	// upload times and chunk hashes, no positions); to a listed relayer, its
-	// upload metadata (relayer-design.md §3.5); NotFound to anyone else, and
-	// for a KV record (private-reads-design.md §4.6, §8.5). Read-gated.
+	// upload metadata (relayer-design.md §3.5); NotFound to anyone else
+	// (private-reads-design.md §4.6). Read-gated.
 	GetFile(ctx context.Context, in *GetFileRequest, opts ...grpc.CallOption) (*GetFileResponse, error)
 	// GetFileByHash finds AVAILABLE files by data hash, the chunk hashes once:
 	// to a key with storage.read on, its own account's copy (the file id
@@ -118,8 +124,8 @@ type LayoutServiceClient interface {
 	GetFileByHash(ctx context.Context, in *GetFileByHashRequest, opts ...grpc.CallOption) (*GetFileByHashResponse, error)
 	// ListFiles lists the AVAILABLE files of user's account, newest first:
 	// descending file id, which grows in submission order (a file's id is its
-	// reservation's first position plus one). Neither pending uploads nor KV
-	// records are listed. User-gated: the caller's binding, or the List statement a relayer
+	// reservation's first position plus one). Pending uploads are not listed.
+	// User-gated: the caller's binding, or the List statement a relayer
 	// carries, must recover to user (storage-accounts-design.md §6).
 	ListFiles(ctx context.Context, in *ListFilesRequest, opts ...grpc.CallOption) (*ListFilesResponse, error)
 	// DeleteFile deletes the caller's account's file with a data hash, whichever
@@ -219,11 +225,9 @@ type LayoutServiceClient interface {
 	// GetReadTickets answers read tickets for a file's copy: at most
 	// MaxTicketsPerCopy (32), the range holding position first, then the next
 	// in position order (private-reads-design.md §10.3, §13.1). It answers a
-	// hot node under rule 5 and a kv-flagged key under the KV rule; a key that
-	// resolves with storage.kv off and is no hot node's gets the account
-	// refusal limit_kv, decided before any lookup, and anyone else NotFound. A
-	// position in none of the file's ranges is InvalidArgument, decided after
-	// the rule. Read-gated (§4.6).
+	// hot node under rule 5, and anyone else NotFound. A position in none of
+	// the file's ranges is InvalidArgument, decided after the rule. Read-gated
+	// (§4.6).
 	GetReadTickets(ctx context.Context, in *GetReadTicketsRequest, opts ...grpc.CallOption) (*GetReadTicketsResponse, error)
 	// VerifyFile reads, from one provider's node with the layout's own binding,
 	// each chunk of a file that provider holds and checks it against the
@@ -238,6 +242,36 @@ type LayoutServiceClient interface {
 	// before it grants nothing for the file (private-reads-design.md §6.4).
 	// User-gated.
 	EndReadGrants(ctx context.Context, in *EndReadGrantsRequest, opts ...grpc.CallOption) (*EndReadGrantsResponse, error)
+	// GrantUpload lets the grantee account's keys upload files of one label
+	// that user's account owns and pays for, up to daily_byte_cap bytes a UTC
+	// day. User-gated; the account's owner or admin keys alone.
+	GrantUpload(ctx context.Context, in *GrantUploadRequest, opts ...grpc.CallOption) (*GrantUploadResponse, error)
+	// RevokeUpload ends a grant: no new upload is admitted under it, while
+	// the uploads already admitted finish. Gated as GrantUpload.
+	RevokeUpload(ctx context.Context, in *RevokeUploadRequest, opts ...grpc.CallOption) (*RevokeUploadResponse, error)
+	// ListUploadGrants pages the grants user's account has made, by grantee
+	// then label. Gated as GrantUpload.
+	ListUploadGrants(ctx context.Context, in *ListUploadGrantsRequest, opts ...grpc.CallOption) (*ListUploadGrantsResponse, error)
+	// ListUploads pages one owner's uploads of one label in first-position
+	// order, unfinished ones included, every one below the answer's
+	// complete_through committed. A listed log reader calls it for any owner,
+	// for its configured labels; an owner's keys for their own account, direct
+	// or through a relayer.
+	ListUploads(ctx context.Context, in *ListUploadsRequest, opts ...grpc.CallOption) (*ListUploadsResponse, error)
+	// SettleUpload asks the layout to decide an unfinished upload's fate once
+	// it is old enough: it probes the upload's positions and makes the upload
+	// available if every chunk is provably in place, else releases it for
+	// good. Only the layout decides; the first of CompleteUpload, a settle and
+	// a reclaim to commit wins, and available is final. A listed log reader
+	// calls it for an upload of its configured labels, or the key that began
+	// the upload for its own labelled upload; direct only, never through a
+	// relayer.
+	SettleUpload(ctx context.Context, in *SettleUploadRequest, opts ...grpc.CallOption) (*SettleUploadResponse, error)
+	// DropHoleUploads pages labelled available files by file id and deletes,
+	// as their owner's delete does, each one a restore brought back over a
+	// hole: a position some replica answers HOLE, or every replica EMPTY. A
+	// file it cannot probe is left and reported. Operator-gated.
+	DropHoleUploads(ctx context.Context, in *DropHoleUploadsRequest, opts ...grpc.CallOption) (*DropHoleUploadsResponse, error)
 }
 
 type layoutServiceClient struct {
@@ -508,6 +542,66 @@ func (c *layoutServiceClient) EndReadGrants(ctx context.Context, in *EndReadGran
 	return out, nil
 }
 
+func (c *layoutServiceClient) GrantUpload(ctx context.Context, in *GrantUploadRequest, opts ...grpc.CallOption) (*GrantUploadResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(GrantUploadResponse)
+	err := c.cc.Invoke(ctx, LayoutService_GrantUpload_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *layoutServiceClient) RevokeUpload(ctx context.Context, in *RevokeUploadRequest, opts ...grpc.CallOption) (*RevokeUploadResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(RevokeUploadResponse)
+	err := c.cc.Invoke(ctx, LayoutService_RevokeUpload_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *layoutServiceClient) ListUploadGrants(ctx context.Context, in *ListUploadGrantsRequest, opts ...grpc.CallOption) (*ListUploadGrantsResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ListUploadGrantsResponse)
+	err := c.cc.Invoke(ctx, LayoutService_ListUploadGrants_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *layoutServiceClient) ListUploads(ctx context.Context, in *ListUploadsRequest, opts ...grpc.CallOption) (*ListUploadsResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ListUploadsResponse)
+	err := c.cc.Invoke(ctx, LayoutService_ListUploads_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *layoutServiceClient) SettleUpload(ctx context.Context, in *SettleUploadRequest, opts ...grpc.CallOption) (*SettleUploadResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(SettleUploadResponse)
+	err := c.cc.Invoke(ctx, LayoutService_SettleUpload_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *layoutServiceClient) DropHoleUploads(ctx context.Context, in *DropHoleUploadsRequest, opts ...grpc.CallOption) (*DropHoleUploadsResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(DropHoleUploadsResponse)
+	err := c.cc.Invoke(ctx, LayoutService_DropHoleUploads_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // LayoutServiceServer is the server API for LayoutService service.
 // All implementations must embed UnimplementedLayoutServiceServer
 // for forward compatibility.
@@ -524,8 +618,8 @@ func (c *layoutServiceClient) EndReadGrants(ctx context.Context, in *EndReadGran
 // address (for an existing file, its registered owner), or, from a caller
 // whose user-context binding recovers to an address on the [auth] relayers
 // list, the billed user's signed statement in authorization
-// (relayer-design.md §3): a relayer carries what the user signed and is
-// refused every KV call. AuthorizeHotDownload is relayer-gated
+// (relayer-design.md §3): a relayer carries what the user signed.
+// AuthorizeHotDownload is relayer-gated
 // (private-reads-design.md §13.1): it comes from a listed relayer alone,
 // carrying the reader's HotDownload statement, or none for an anonymous
 // reader, whose client address the relayer names in zg-client-ip; the
@@ -542,7 +636,11 @@ func (c *layoutServiceClient) EndReadGrants(ctx context.Context, in *EndReadGran
 // EndReadGrants change who may read a user's file, so they require a
 // user-context binding that controls user (private-reads-design.md §13.1),
 // or from a relayer the user's Publish, PublishObject, Unpublish or
-// EndReadGrants statement.
+// EndReadGrants statement. GrantUpload, RevokeUpload and ListUploadGrants
+// act on the account of user's key, so they require a user-context binding
+// that controls user, or from a relayer the user's GrantUpload, RevokeUpload
+// or ListUploadGrants statement; their handlers admit only the account's
+// owner or admin keys.
 // AnnounceNode is gated by its own handler: the node's cert binding must
 // recover to the announced provider's on-chain operator. So is
 // ReportHotUsage: the hot node's binding must recover to a key on the
@@ -551,10 +649,6 @@ func (c *layoutServiceClient) EndReadGrants(ctx context.Context, in *EndReadGran
 // signer is the one the request names, unproven, still resolved through the
 // account service, the operator-gated calls pass unchecked, and a read-gated
 // call passes with no binding.
-//
-// The transactional-KV calls are a separate service, kv.v1.KVService
-// (kv/v1/kv.proto), which the layout serves beside this one; only the kv block
-// of SubmitUploadRequest lives here, since a KV record is uploaded as a file is.
 type LayoutServiceServer interface {
 	// GetLayout returns the current epoch layout including segments and routing.
 	GetLayout(context.Context, *GetLayoutRequest) (*GetLayoutResponse, error)
@@ -568,8 +662,8 @@ type LayoutServiceServer interface {
 	// GetFile returns metadata and status for a previously submitted file: to
 	// a key with storage.read on, its own account's file (metadata, status,
 	// upload times and chunk hashes, no positions); to a listed relayer, its
-	// upload metadata (relayer-design.md §3.5); NotFound to anyone else, and
-	// for a KV record (private-reads-design.md §4.6, §8.5). Read-gated.
+	// upload metadata (relayer-design.md §3.5); NotFound to anyone else
+	// (private-reads-design.md §4.6). Read-gated.
 	GetFile(context.Context, *GetFileRequest) (*GetFileResponse, error)
 	// GetFileByHash finds AVAILABLE files by data hash, the chunk hashes once:
 	// to a key with storage.read on, its own account's copy (the file id
@@ -579,8 +673,8 @@ type LayoutServiceServer interface {
 	GetFileByHash(context.Context, *GetFileByHashRequest) (*GetFileByHashResponse, error)
 	// ListFiles lists the AVAILABLE files of user's account, newest first:
 	// descending file id, which grows in submission order (a file's id is its
-	// reservation's first position plus one). Neither pending uploads nor KV
-	// records are listed. User-gated: the caller's binding, or the List statement a relayer
+	// reservation's first position plus one). Pending uploads are not listed.
+	// User-gated: the caller's binding, or the List statement a relayer
 	// carries, must recover to user (storage-accounts-design.md §6).
 	ListFiles(context.Context, *ListFilesRequest) (*ListFilesResponse, error)
 	// DeleteFile deletes the caller's account's file with a data hash, whichever
@@ -680,11 +774,9 @@ type LayoutServiceServer interface {
 	// GetReadTickets answers read tickets for a file's copy: at most
 	// MaxTicketsPerCopy (32), the range holding position first, then the next
 	// in position order (private-reads-design.md §10.3, §13.1). It answers a
-	// hot node under rule 5 and a kv-flagged key under the KV rule; a key that
-	// resolves with storage.kv off and is no hot node's gets the account
-	// refusal limit_kv, decided before any lookup, and anyone else NotFound. A
-	// position in none of the file's ranges is InvalidArgument, decided after
-	// the rule. Read-gated (§4.6).
+	// hot node under rule 5, and anyone else NotFound. A position in none of
+	// the file's ranges is InvalidArgument, decided after the rule. Read-gated
+	// (§4.6).
 	GetReadTickets(context.Context, *GetReadTicketsRequest) (*GetReadTicketsResponse, error)
 	// VerifyFile reads, from one provider's node with the layout's own binding,
 	// each chunk of a file that provider holds and checks it against the
@@ -699,6 +791,36 @@ type LayoutServiceServer interface {
 	// before it grants nothing for the file (private-reads-design.md §6.4).
 	// User-gated.
 	EndReadGrants(context.Context, *EndReadGrantsRequest) (*EndReadGrantsResponse, error)
+	// GrantUpload lets the grantee account's keys upload files of one label
+	// that user's account owns and pays for, up to daily_byte_cap bytes a UTC
+	// day. User-gated; the account's owner or admin keys alone.
+	GrantUpload(context.Context, *GrantUploadRequest) (*GrantUploadResponse, error)
+	// RevokeUpload ends a grant: no new upload is admitted under it, while
+	// the uploads already admitted finish. Gated as GrantUpload.
+	RevokeUpload(context.Context, *RevokeUploadRequest) (*RevokeUploadResponse, error)
+	// ListUploadGrants pages the grants user's account has made, by grantee
+	// then label. Gated as GrantUpload.
+	ListUploadGrants(context.Context, *ListUploadGrantsRequest) (*ListUploadGrantsResponse, error)
+	// ListUploads pages one owner's uploads of one label in first-position
+	// order, unfinished ones included, every one below the answer's
+	// complete_through committed. A listed log reader calls it for any owner,
+	// for its configured labels; an owner's keys for their own account, direct
+	// or through a relayer.
+	ListUploads(context.Context, *ListUploadsRequest) (*ListUploadsResponse, error)
+	// SettleUpload asks the layout to decide an unfinished upload's fate once
+	// it is old enough: it probes the upload's positions and makes the upload
+	// available if every chunk is provably in place, else releases it for
+	// good. Only the layout decides; the first of CompleteUpload, a settle and
+	// a reclaim to commit wins, and available is final. A listed log reader
+	// calls it for an upload of its configured labels, or the key that began
+	// the upload for its own labelled upload; direct only, never through a
+	// relayer.
+	SettleUpload(context.Context, *SettleUploadRequest) (*SettleUploadResponse, error)
+	// DropHoleUploads pages labelled available files by file id and deletes,
+	// as their owner's delete does, each one a restore brought back over a
+	// hole: a position some replica answers HOLE, or every replica EMPTY. A
+	// file it cannot probe is left and reported. Operator-gated.
+	DropHoleUploads(context.Context, *DropHoleUploadsRequest) (*DropHoleUploadsResponse, error)
 	mustEmbedUnimplementedLayoutServiceServer()
 }
 
@@ -786,6 +908,24 @@ func (UnimplementedLayoutServiceServer) SetFileVisibility(context.Context, *SetF
 }
 func (UnimplementedLayoutServiceServer) EndReadGrants(context.Context, *EndReadGrantsRequest) (*EndReadGrantsResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method EndReadGrants not implemented")
+}
+func (UnimplementedLayoutServiceServer) GrantUpload(context.Context, *GrantUploadRequest) (*GrantUploadResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method GrantUpload not implemented")
+}
+func (UnimplementedLayoutServiceServer) RevokeUpload(context.Context, *RevokeUploadRequest) (*RevokeUploadResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method RevokeUpload not implemented")
+}
+func (UnimplementedLayoutServiceServer) ListUploadGrants(context.Context, *ListUploadGrantsRequest) (*ListUploadGrantsResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ListUploadGrants not implemented")
+}
+func (UnimplementedLayoutServiceServer) ListUploads(context.Context, *ListUploadsRequest) (*ListUploadsResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ListUploads not implemented")
+}
+func (UnimplementedLayoutServiceServer) SettleUpload(context.Context, *SettleUploadRequest) (*SettleUploadResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method SettleUpload not implemented")
+}
+func (UnimplementedLayoutServiceServer) DropHoleUploads(context.Context, *DropHoleUploadsRequest) (*DropHoleUploadsResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method DropHoleUploads not implemented")
 }
 func (UnimplementedLayoutServiceServer) mustEmbedUnimplementedLayoutServiceServer() {}
 func (UnimplementedLayoutServiceServer) testEmbeddedByValue()                       {}
@@ -1276,6 +1416,114 @@ func _LayoutService_EndReadGrants_Handler(srv interface{}, ctx context.Context, 
 	return interceptor(ctx, in, info, handler)
 }
 
+func _LayoutService_GrantUpload_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GrantUploadRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(LayoutServiceServer).GrantUpload(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: LayoutService_GrantUpload_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(LayoutServiceServer).GrantUpload(ctx, req.(*GrantUploadRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _LayoutService_RevokeUpload_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(RevokeUploadRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(LayoutServiceServer).RevokeUpload(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: LayoutService_RevokeUpload_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(LayoutServiceServer).RevokeUpload(ctx, req.(*RevokeUploadRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _LayoutService_ListUploadGrants_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ListUploadGrantsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(LayoutServiceServer).ListUploadGrants(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: LayoutService_ListUploadGrants_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(LayoutServiceServer).ListUploadGrants(ctx, req.(*ListUploadGrantsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _LayoutService_ListUploads_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ListUploadsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(LayoutServiceServer).ListUploads(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: LayoutService_ListUploads_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(LayoutServiceServer).ListUploads(ctx, req.(*ListUploadsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _LayoutService_SettleUpload_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(SettleUploadRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(LayoutServiceServer).SettleUpload(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: LayoutService_SettleUpload_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(LayoutServiceServer).SettleUpload(ctx, req.(*SettleUploadRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _LayoutService_DropHoleUploads_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(DropHoleUploadsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(LayoutServiceServer).DropHoleUploads(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: LayoutService_DropHoleUploads_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(LayoutServiceServer).DropHoleUploads(ctx, req.(*DropHoleUploadsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // LayoutService_ServiceDesc is the grpc.ServiceDesc for LayoutService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -1386,6 +1634,30 @@ var LayoutService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "EndReadGrants",
 			Handler:    _LayoutService_EndReadGrants_Handler,
+		},
+		{
+			MethodName: "GrantUpload",
+			Handler:    _LayoutService_GrantUpload_Handler,
+		},
+		{
+			MethodName: "RevokeUpload",
+			Handler:    _LayoutService_RevokeUpload_Handler,
+		},
+		{
+			MethodName: "ListUploadGrants",
+			Handler:    _LayoutService_ListUploadGrants_Handler,
+		},
+		{
+			MethodName: "ListUploads",
+			Handler:    _LayoutService_ListUploads_Handler,
+		},
+		{
+			MethodName: "SettleUpload",
+			Handler:    _LayoutService_SettleUpload_Handler,
+		},
+		{
+			MethodName: "DropHoleUploads",
+			Handler:    _LayoutService_DropHoleUploads_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

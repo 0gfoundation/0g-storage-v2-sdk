@@ -6,7 +6,6 @@ import (
 	"strings"
 	"testing"
 
-	kvinstancev1 "github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-common/proto/gen/kvinstancev1"
 	"github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-kv/internal/kvexample"
 )
 
@@ -23,61 +22,49 @@ func kvload(t *testing.T, args ...string) (int, string, string) {
 func mustKvload(t *testing.T, args ...string) string {
 	t.Helper()
 	code, out, errOut := kvload(t, args...)
-	if code != 0 {
+	if code != exitOK {
 		t.Fatalf("kvload %s: exit %d\n%s%s", strings.Join(args, " "), code, out, errOut)
 	}
 	return out
 }
 
-// operator is the instance's operator, as its Status names it.
-func operator(t *testing.T, i *kvexample.Instance) string {
-	t.Helper()
-	st, err := kvinstancev1.NewInstanceClient(i.Conn()).Status(context.Background(), &kvinstancev1.StatusRequest{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	return st.GetOperator()
-}
+// owner10 is kvtest's account 10 as -owner takes it.
+var owner10 = kvexample.Account(10).String()
 
-// A missing or malformed flag, or an unknown command, is a usage error,
-// exit 2, naming what is wrong.
-func TestUsageErrors(t *testing.T) {
+// GO-38: no command, an unknown one, a missing flag, a key on the command
+// line and a readable key file are usage errors, exit 2, before any call;
+// no message shows the key. A -relayer that is not a relayer's root URL, or
+// plaintext to a host that is not loopback, is one too.
+func TestUsage(t *testing.T) {
+	t.Setenv(keyEnv, "")
+	code, _, errOut := kvload(t)
+	if code != exitUsage || !strings.Contains(errOut, "create|put|get|outcome|status|cleanup|version") {
+		t.Errorf("kvload: exit %d, %q; want 2 listing the commands", code, errOut)
+	}
+	k := kvexample.Key(10)
 	for _, c := range []struct {
 		args []string
 		says string
 	}{
-		{nil, "usage"},
 		{[]string{"nope"}, "nope"},
-		{[]string{"create-stream"}, "-name"},
-		{[]string{"create-stream", "-insecure", "-instance", "a:1,b:2", "-name", "x"}, "-instance"},
-		{[]string{"grant", "-stream", "00"}, "-stream"},
-		{[]string{"grant", "-stream", strings.Repeat("ab", 16), "-writer", "bob"}, "-writer"},
-		{[]string{"grant", "-stream", strings.Repeat("ab", 16), "-writer", "0x" + strings.Repeat("ab", 20)}, "-writer"},
-		{[]string{"cap", "-stream", strings.Repeat("ab", 16), "-writer", "bob", "-clear"}, "-writer"},
-		{[]string{"put", "-stream", strings.Repeat("ab", 16)}, "-key"},
-		{[]string{"get", "-stream", strings.Repeat("ab", 16), "-key", "k", "-bogus"}, "bogus"},
-		{[]string{"bank", "-stream", strings.Repeat("ab", 16), "-accounts", "1"}, "-accounts"},
-		{[]string{"bank", "-stream", strings.Repeat("ab", 16), "-initial", "0"}, "-initial"},
-		{[]string{"counter", "-stream", strings.Repeat("ab", 16), "-workers", "0"}, "-workers"},
+		{[]string{"put", "-insecure", "-name", "s", "-k", "k"}, "-owner"},
+		{[]string{"put", "-insecure", "-owner", "nope", "-name", "s", "-k", "k"}, "-owner"},
+		{[]string{"put", "-insecure", "-owner", owner10, "-k", "k"}, "-name"},
+		{[]string{"get", "-insecure", "-owner", owner10, "-name", "s"}, "-k"},
+		{[]string{"outcome", "-insecure", "-owner", owner10, "-name", "s"}, "-position"},
+		{[]string{"cleanup", "-insecure", "-owner", owner10}, "-relayer"},
+		{[]string{"cleanup", "-insecure", "-owner", owner10, "-relayer", "relayer.example"}, "-relayer"},
+		{[]string{"cleanup", "-insecure", "-owner", owner10, "-relayer", "http://relayer.example"}, "-relayer"},
+		{[]string{"cleanup", "-insecure", "-owner", owner10, "-relayer", "https://relayer.example/v1"}, "-relayer"},
+		{[]string{"cleanup", "-insecure", "-owner", owner10, "-relayer", "https://relayer.example/?x=1"}, "-relayer"},
+		{[]string{"cleanup", "-insecure", "-owner", owner10, "-relayer", "https://relayer.example/#x"}, "-relayer"},
+		{[]string{"cleanup", "-insecure", "-owner", owner10, "-relayer", "https://u:p@relayer.example"}, "-relayer"},
+		{[]string{"status", "-insecure", "-owner", owner10, "-key", keyHex(k)}, "leaked"},
+		{[]string{"status", "-insecure", "-owner", owner10, "-key", keyFile(t, k, 0o644)}, "chmod 600"},
 	} {
 		code, _, errOut := kvload(t, c.args...)
-		if code != 2 || !strings.Contains(errOut, c.says) {
-			t.Errorf("kvload %v: exit %d, %q; want 2 naming %s", c.args, code, errOut, c.says)
-		}
-	}
-}
-
-// A stream id is 32 hex digits, with or without 0x.
-func TestParseStream(t *testing.T) {
-	want := [16]byte{0xab, 15: 0xcd}
-	for _, s := range []string{"ab0000000000000000000000000000cd", "0xab0000000000000000000000000000cd"} {
-		if got, err := parseStream(s); err != nil || got != want {
-			t.Errorf("parseStream(%q) = %x, %v; want %x", s, got, err, want)
-		}
-	}
-	for _, s := range []string{"", "ab", "0x" + strings.Repeat("zz", 16), strings.Repeat("ab", 17)} {
-		if _, err := parseStream(s); err == nil {
-			t.Errorf("parseStream(%q) passed", s)
+		if code != exitUsage || !strings.Contains(errOut, c.says) || strings.Contains(errOut, keyHex(k)[2:]) {
+			t.Errorf("kvload %v: exit %d, %q; want 2 naming %s, never the key", c.args, code, errOut, c.says)
 		}
 	}
 }

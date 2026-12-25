@@ -3,16 +3,20 @@
 //
 // Usage:
 //
-//	client upload      -file <path> -user-key <path> [-object] [-public] [-manifest <path>] [-relayer <url>]
+//	client upload      -file <path> -user-key <path> [-owner <account id>] [-label <text>] [-object] [-public] [-manifest <path>] [-relayer <url>]
 //	client download    (-hash <hex> | -object <id>) [-user-key <path>] [-grant <grant>] [-owner <account id>] [-relayer <url>] -out <path>
 //	client hash        -file <path>
-//	client file-status (-file <id> | -hash <hex>) -user-key <path>
-//	client delete      (-hash <hex> | -object <id>) -user-key <path> [-relayer <url>]
+//	client file-status (-file <id> | -hash <hex> [-label <text>]) -user-key <path>
+//	client delete      (-hash <hex> [-label <text>] [-expect-file-id <id>] | -object <id>) -user-key <path> [-relayer <url>]
 //	client list        [-user-key <path>] [-limit <n>] [-before <id>] [-relayer <url>]
 //	client share       -hash <hex> [-object] [-expires <duration>] -user-key <path> [-relayer <url>]
 //	client publish     -hash <hex> [-object] -user-key <path> [-relayer <url>]
 //	client unpublish   -hash <hex> -user-key <path> [-relayer <url>]
 //	client end-links   -hash <hex> -user-key <path> [-relayer <url>]
+//	client grant       -grantee <account id> [-label <text>] [-daily-cap <bytes>] -user-key <path> [-relayer <url>]
+//	client revoke      -grantee <account id> [-label <text>] -user-key <path> [-relayer <url>]
+//	client grants      -user-key <path> [-relayer <url>]
+//	client uploads     -label <text> [-from <position>] [-limit <n>] -user-key <path> [-relayer <url>]
 //	client address     -user-key <path>
 //	client balance     -user-key <path> [-console <url>] [-relayer <url>]
 //	client register    (-email <address> | -wallet-key <path> | -mgmt-key <path>) [-account <id>] [-principal <id>] (-user-key <path> | -wallet-as-key) [-name <name>]
@@ -54,11 +58,16 @@
 // stored as an object instead: ordinary files, its pieces, and one more,
 // its piece list, whose data hash is the object id upload prints; download
 // -object and delete -object read and delete it by that id, and it writes
-// no manifest. With -relayer, upload, delete, list, balance, publish,
-// unpublish and end-links go through a relayer over HTTPS instead: an
-// upload sends each byte once, and the relayer writes the replicas; every
-// request that changes state is signed with the user key under -chain-id
-// and -payouts.
+// no manifest. grant lets another account's keys upload files, under a
+// label, that the key's account owns and pays for (upload -owner names
+// it), capped at a daily byte count or not; revoke ends a grant, and grants
+// lists the account's. uploads prints a page of the account's uploads under
+// a label, in position order, unfinished ones included, and where the page
+// is complete through. With -relayer, upload, delete, list, balance,
+// publish, unpublish, end-links, grant, revoke, grants and uploads go
+// through a relayer over HTTPS instead: an upload sends each byte once, and the
+// relayer writes the replicas; every request that changes state is signed
+// with the user key under -chain-id and -payouts.
 // download always goes through one. address prints the address a user key
 // controls, by which the key is registered in its account. balance prints
 // the standing of the user key's account, from the layout or, with
@@ -118,6 +127,7 @@ import (
 	"github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-client/relayclient"
 	"github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-client/transfer"
 	"github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-common/datahash"
+	"github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-common/layout"
 	"github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-common/placement"
 	layoutv1 "github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-common/proto/gen/layoutv1"
 	"github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-common/relayauth"
@@ -159,6 +169,14 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return runUnpublish(args[1:], stdout, stderr)
 	case "end-links":
 		return runEndLinks(args[1:], stdout, stderr)
+	case "grant":
+		return runGrant(args[1:], stdout, stderr)
+	case "revoke":
+		return runRevoke(args[1:], stdout, stderr)
+	case "grants":
+		return runGrants(args[1:], stdout, stderr)
+	case "uploads":
+		return runUploads(args[1:], stdout, stderr)
 	case "address":
 		return runAddress(args[1:], stdout, stderr)
 	case "balance":
@@ -183,16 +201,20 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 
 func usage(w io.Writer) {
 	fmt.Fprint(w, `Usage:
-  client upload      -file <path> -user-key <path> [-object] [-public] [-manifest <path>] [-relayer <url>]
+  client upload      -file <path> -user-key <path> [-owner <account id>] [-label <text>] [-object] [-public] [-manifest <path>] [-relayer <url>]
   client download    (-hash <hex> | -object <id>) [-user-key <path>] [-grant <grant>] [-owner <account id>] [-relayer <url>] -out <path>
   client hash        -file <path>
-  client file-status (-file <id> | -hash <hex>) -user-key <path>
-  client delete      (-hash <hex> | -object <id>) -user-key <path> [-relayer <url>]
+  client file-status (-file <id> | -hash <hex> [-label <text>]) -user-key <path>
+  client delete      (-hash <hex> [-label <text>] [-expect-file-id <id>] | -object <id>) -user-key <path> [-relayer <url>]
   client list        [-user-key <path>] [-limit <n>] [-before <id>] [-relayer <url>]
   client share       -hash <hex> [-object] [-expires <duration>] -user-key <path> [-relayer <url>]
   client publish     -hash <hex> [-object] -user-key <path> [-relayer <url>]
   client unpublish   -hash <hex> -user-key <path> [-relayer <url>]
   client end-links   -hash <hex> -user-key <path> [-relayer <url>]
+  client grant       -grantee <account id> [-label <text>] [-daily-cap <bytes>] -user-key <path> [-relayer <url>]
+  client revoke      -grantee <account id> [-label <text>] -user-key <path> [-relayer <url>]
+  client grants      -user-key <path> [-relayer <url>]
+  client uploads     -label <text> [-from <position>] [-limit <n>] -user-key <path> [-relayer <url>]
   client address     -user-key <path>
   client balance     -user-key <path> [-console <url>] [-relayer <url>]
   client register    (-email <address> | -wallet-key <path> | -mgmt-key <path>) [-account <id>] [-principal <id>] (-user-key <path> | -wallet-as-key) [-name <name>]
@@ -214,7 +236,7 @@ Transport (every verb that dials the layout, secure by default):
   -insecure-transport       dial the layout service and nodes over plaintext,
                             skipping verification (dev only)
 
-Relayer (upload, download, delete, list, balance, share, publish, unpublish, end-links):
+Relayer (upload, download, delete, list, balance, share, publish, unpublish, end-links, grant, revoke, grants, uploads):
   -relayer <url>            go through this relayer: https://host, or http:// for
                             a loopback host; empty is the direct path, which
                             download and share have not (default: the
@@ -428,9 +450,10 @@ func isInlineSecret(v string) bool {
 
 // runUpload implements:
 //
-//	client upload -file <path> -user-key <path> [-object] [-public] [-manifest <path>] [-relayer <url>]
+//	client upload -file <path> -user-key <path> [-owner <account id>] [-label <text>] [-object] [-public] [-manifest <path>] [-relayer <url>]
 //
-// Every upload is billed to the user key's account and goes through
+// Every upload is billed to the user key's account, or to -owner's, which
+// needs that account's upload grant, and goes through
 // transfer.UploadFile's dedup/resume-aware path; see runUploadFile. With
 // -relayer it goes through the relayer instead; see runRelayedUpload. A file
 // bigger than one piece, or any file with -object, is stored as an object
@@ -438,7 +461,9 @@ func isInlineSecret(v string) bool {
 // -public, what it stored is then published on the same path, as publish
 // does (private-reads-design.md §12.4): a publish that fails leaves the file
 // stored and private, exit 1, and the same upload run again dedups and
-// publishes it. It returns the process exit code for usage errors; later
+// publishes it. With -owner or -label the file is one file, never an object,
+// under that label: objects and publishing address unlabelled files of the
+// key's own account alone, so neither -object nor -public goes with them. It returns the process exit code for usage errors; later
 // failures of a direct upload of a file exit through log.Fatalf, or fatal
 // for a refused request, which adds what to do about an account refusal.
 func runUpload(args []string, stdout, stderr io.Writer) int {
@@ -450,12 +475,25 @@ func runUpload(args []string, stdout, stderr io.Writer) int {
 	asked := fs.Bool("object", false, "store the file as an object, pieces named by a piece list, whatever its size; a file bigger than one piece always is one")
 	userKey := fs.String("user-key", "", "path to a 0600 file holding the hex secp256k1 private key whose account the upload is billed to (or CLIENT_USER_KEY). Never pass a key inline — argv is world-readable")
 	public := fs.Bool("public", false, "once the upload is stored, make it public, billed to the account (as an object when it is stored as one), as client publish does")
+	owner := fs.String("owner", "", "the account id the file is for and billed to (default: the user key's own account); another account's needs its upload grant")
+	labelText := fs.String("label", "", labelUsage+": a labelled file is a file of its own beside an unlabelled one of the same content")
 	df := addDataPathFlags(fs)
 	fs.Parse(args)
 
-	const usageLine = "usage: client upload -file <path> -user-key <path> [-object] [-public] [-manifest <path>] [-relayer <url>]"
+	const usageLine = "usage: client upload -file <path> -user-key <path> [-owner <account id>] [-label <text>] [-object] [-public] [-manifest <path>] [-relayer <url>]"
 	if *filePath == "" {
 		fmt.Fprintln(stderr, usageLine)
+		return 2
+	}
+	label, err := labelFlag(*labelText)
+	if err != nil {
+		fmt.Fprintf(stderr, "client upload: %v\n%s\n", err, usageLine)
+		return 2
+	}
+	as := transfer.As{Owner: *owner, Label: label}
+	labelled := as.Owner != "" || as.Label != nil
+	if labelled && (*asked || *public) {
+		fmt.Fprintln(stderr, "client upload: -owner and -label make one file of that owner's under that label: not with -object or -public\n"+usageLine)
 		return 2
 	}
 	if *asked && *manifestPath != "" {
@@ -500,6 +538,7 @@ func runUpload(args []string, stdout, stderr io.Writer) int {
 			}, stdout, stderr)
 		}
 		obj, err := asObject(ctx, rc, st.Size(), *asked)
+		obj = obj && !labelled
 		switch {
 		case otherDomain(stderr, "upload", err):
 			return 2
@@ -510,7 +549,7 @@ func runUpload(args []string, stdout, stderr io.Writer) int {
 		case obj:
 			return runObjectUpload(ctx, rc, f, st.Size(), unwritten, stdout, stderr, after)
 		}
-		return runRelayedUpload(ctx, rc, f, st.Size(), *manifestPath, stdout, stderr, after)
+		return runRelayedUpload(ctx, rc, f, st.Size(), as, *manifestPath, stdout, stderr, after)
 	}
 
 	opts := transportOptions(tf)
@@ -537,13 +576,28 @@ func runUpload(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		fatal("upload", err)
 	}
-	if obj {
+	if obj && !labelled {
 		return runObjectUpload(ctx, c.Files(user), f, st.Size(), unwritten, stdout, stderr, after)
 	}
-	return runUploadFile(ctx, c, user, f, st.Size(), *manifestPath, after)
+	return runUploadFile(ctx, c, user, f, st.Size(), as, *manifestPath, after)
 }
 
-// runUploadFile drives the upload path (transfer.UploadFile) and prints
+// labelUsage describes a -label flag: CLI labels are text.
+var labelUsage = fmt.Sprintf("the file's label, UTF-8 text of at most %d bytes", layout.MaxLabelSize)
+
+// labelFlag is a -label flag's text as the label's bytes, nil for none; a
+// label longer than layout.MaxLabelSize bytes is an error.
+func labelFlag(text string) ([]byte, error) {
+	if len(text) > layout.MaxLabelSize {
+		return nil, fmt.Errorf("-label is at most %d bytes, not %d", layout.MaxLabelSize, len(text))
+	}
+	if text == "" {
+		return nil, nil
+	}
+	return []byte(text), nil
+}
+
+// runUploadFile drives the upload path (transfer.UploadFileAs, for as) and prints
 // its one-line outcome. The manifest is saved to manifestPath whenever
 // UploadFile produced one, including the ErrNotAvailable case, so a manual
 // retry has the file's chunking and hashes on hand. A dedup hit saves the
@@ -551,8 +605,8 @@ func runUpload(args []string, stdout, stderr io.Writer) int {
 // hit or a successful upload is handed to after, if any, and answers its
 // exit code, else 0; ErrNotAvailable answers 1 (the caller can retry later);
 // any other error is fatal.
-func runUploadFile(ctx context.Context, c *transfer.Client, user string, f *os.File, size int64, manifestPath string, after afterUpload) int {
-	fileID, m, err := c.UploadFile(ctx, user, f, size)
+func runUploadFile(ctx context.Context, c *transfer.Client, user string, f *os.File, size int64, as transfer.As, manifestPath string, after afterUpload) int {
+	fileID, m, err := c.UploadFileAs(ctx, user, f, size, as)
 
 	var notAvail transfer.ErrNotAvailable
 	if errors.As(err, &notAvail) {
@@ -893,11 +947,12 @@ func btoi(b bool) int {
 	return 0
 }
 
-// runFileStatus implements: client file-status (-file <id> | -hash <hex>)
-// -user-key <path>. It asks as the key, and a lookup answers only the key's
-// own account's files (private-reads-design.md §4.6, §12.4): by id that
-// file's metadata and status, whether PENDING or AVAILABLE; by hash, the
-// content and the account's file holding an AVAILABLE copy of it. A usage
+// runFileStatus implements: client file-status (-file <id> | -hash <hex>
+// [-label <text>]) -user-key <path>. It asks as the key, and a lookup answers
+// only the key's own account's files (private-reads-design.md §4.6, §12.4):
+// by id that file's metadata and status, whether PENDING or AVAILABLE; by
+// hash, the content and the account's file holding an AVAILABLE copy of it
+// under -label (unlabelled files when it is left out). A usage
 // error returns 2; a failed lookup returns 1, a NotFound saying that only
 // the account's own files are answered.
 func runFileStatus(args []string, stdout, stderr io.Writer) int {
@@ -906,11 +961,20 @@ func runFileStatus(args []string, stdout, stderr io.Writer) int {
 	keyPath := fs.String("user-key", "", "path to a 0600 file holding the hex secp256k1 private key whose account's file to show (or CLIENT_USER_KEY)")
 	fileID := fs.Uint64("file", 0, "file id returned by a prior upload")
 	hashHex := fs.String("hash", "", "data hash of the file (hex), as upload and hash print it")
+	labelText := fs.String("label", "", labelUsage+", to look -hash up under (default: unlabelled files)")
 	fs.Parse(args)
 
-	const usageLine = "usage: client file-status (-file <id> | -hash <hex>) -user-key <path>"
+	const usageLine = "usage: client file-status (-file <id> | -hash <hex> [-label <text>]) -user-key <path>"
 	if (*fileID == 0) == (*hashHex == "") {
 		fmt.Fprintln(stderr, "client file-status: give exactly one of -file and -hash\n"+usageLine)
+		return 2
+	}
+	label, err := labelFlag(*labelText)
+	if err == nil && label != nil && *fileID != 0 {
+		err = errors.New("-label goes with -hash: -file names one file already")
+	}
+	if err != nil {
+		fmt.Fprintf(stderr, "client file-status: %v\n%s\n", err, usageLine)
 		return 2
 	}
 	var dataHash []byte
@@ -943,11 +1007,11 @@ func runFileStatus(args []string, stdout, stderr io.Writer) int {
 	layout := layoutv1.NewLayoutServiceClient(conn)
 
 	if dataHash != nil {
-		resp, err := layout.GetFileByHash(ctx, &layoutv1.GetFileByHashRequest{DataHash: dataHash})
+		resp, err := layout.GetFileByHash(ctx, &layoutv1.GetFileByHashRequest{DataHash: dataHash, Label: label})
 		if err != nil {
 			return fileStatusFailed(stderr, "hash", err)
 		}
-		fmt.Fprintln(stdout, describeFileCopies(dataHash, resp))
+		fmt.Fprintln(stdout, describeFileCopies(dataHash, label, resp))
 		return 0
 	}
 	resp, err := layout.GetFile(ctx, &layoutv1.GetFileRequest{FileId: *fileID})
@@ -973,35 +1037,46 @@ func fileStatusFailed(stderr io.Writer, what string, err error) int {
 }
 
 // describeFileStatus renders a GetFileResponse as the one-line CLI printout:
-// user, size, status, the data hash in hex, and when the upload began and
-// when it finished (UTC, "-" while it is pending). No positions: they read
-// nothing without a node ticket.
+// user, size, status, the data hash in hex, when the upload began and when
+// it finished (UTC, "-" while it is pending), the owner, and the label when
+// it has one. No positions: they read nothing without a node ticket.
 func describeFileStatus(fileID uint64, resp *layoutv1.GetFileResponse) string {
 	availableAt := "-"
 	if at := resp.GetAvailableAt(); at != 0 {
 		availableAt = time.Unix(at, 0).UTC().Format(time.RFC3339)
 	}
-	return fmt.Sprintf("client: file-status: fileId=%d user=%s size=%d status=%s hash=%x submittedAt=%s availableAt=%s",
+	return fmt.Sprintf("client: file-status: fileId=%d user=%s size=%d status=%s hash=%x submittedAt=%s availableAt=%s owner=%s%s",
 		fileID, resp.GetUser(), resp.GetFileSize(), resp.GetStatus(), resp.GetDataHash(),
-		time.Unix(resp.GetSubmittedAt(), 0).UTC().Format(time.RFC3339), availableAt)
+		time.Unix(resp.GetSubmittedAt(), 0).UTC().Format(time.RFC3339), availableAt, resp.GetOwner(), labelled(resp.GetLabel()))
 }
 
-// describeFileCopies prints a lookup by hash: the content once, then the id
-// of the account's own file holding an AVAILABLE copy.
-func describeFileCopies(dataHash []byte, resp *layoutv1.GetFileByHashResponse) string {
+// labelled is " label=<text>", quoted, for a label; "" for none.
+func labelled(label []byte) string {
+	if len(label) == 0 {
+		return ""
+	}
+	return fmt.Sprintf(" label=%q", label)
+}
+
+// describeFileCopies prints a lookup by hash under label: the content once,
+// the label when there is one, then the id of the account's own file holding
+// an AVAILABLE copy.
+func describeFileCopies(dataHash, label []byte, resp *layoutv1.GetFileByHashResponse) string {
 	ids := make([]string, len(resp.GetCopies()))
 	for i, c := range resp.GetCopies() {
 		ids[i] = strconv.FormatUint(c.GetFileId(), 10)
 	}
-	return fmt.Sprintf("client: file-status: hash=%x size=%d status=%s chunks=%d fileIds=%s",
+	return fmt.Sprintf("client: file-status: hash=%x size=%d status=%s chunks=%d%s fileIds=%s",
 		dataHash, resp.GetFileSize(), layoutv1.FileStatus_FILE_STATUS_AVAILABLE,
-		len(resp.GetChunkHashes())/datahash.Size, strings.Join(ids, ","))
+		len(resp.GetChunkHashes())/datahash.Size, labelled(label), strings.Join(ids, ","))
 }
 
-// runDelete implements: client delete (-hash <hex> | -object <id>) -user-key
-// <path> [-relayer <url>]. It deletes the caller's own file with that data
-// hash — the address the key controls — directly or through the relayer,
-// signed as a Delete, and prints the outcome, or, run again, how far the
+// runDelete implements: client delete (-hash <hex> [-label <text>]
+// [-expect-file-id <id>] | -object <id>) -user-key <path> [-relayer <url>].
+// It deletes the caller's own file with that data hash under -label
+// (unlabelled when it is left out) — the address the key controls — directly
+// or through the relayer, signed as a Delete over the label; with
+// -expect-file-id only if it is that file. It prints the outcome, or, run again, how far the
 // file's erasure from the storage nodes has got. With -object it deletes the
 // caller's object instead, every piece then its list (runObjectDelete),
 // through the relayer, whose hot reader reads the list: -object with no
@@ -1015,11 +1090,21 @@ func runDelete(args []string, stdout, stderr io.Writer) int {
 	hashHex := fs.String("hash", "", "data hash of your file (hex), as upload and hash print it")
 	objectHex := fs.String("object", "", "id of your object (hex), as upload prints it")
 	userKey := fs.String("user-key", "", "path to a 0600 file holding the hex secp256k1 private key whose account holds the file (or CLIENT_USER_KEY)")
+	labelText := fs.String("label", "", labelUsage+", of the file to delete (default: the unlabelled one)")
+	expected := fs.Uint64("expect-file-id", 0, "delete the file only if it is the one of this id, as upload printed it")
 	fs.Parse(args)
 
-	const usageLine = "usage: client delete (-hash <hex> | -object <id>) -user-key <path> [-relayer <url>]"
+	const usageLine = "usage: client delete (-hash <hex> [-label <text>] [-expect-file-id <id>] | -object <id>) -user-key <path> [-relayer <url>]"
 	if (*hashHex == "") == (*objectHex == "") {
 		fmt.Fprintln(stderr, "client delete: give exactly one of -hash and -object\n"+usageLine)
+		return 2
+	}
+	label, err := labelFlag(*labelText)
+	if err == nil && *objectHex != "" && (label != nil || *expected != 0) {
+		err = errors.New("-label and -expect-file-id go with -hash: an object's files are unlabelled")
+	}
+	if err != nil {
+		fmt.Fprintf(stderr, "client delete: %v\n%s\n", err, usageLine)
 		return 2
 	}
 	name, h := "hash", *hashHex
@@ -1055,7 +1140,7 @@ func runDelete(args []string, stdout, stderr io.Writer) int {
 	case rc != nil && *objectHex != "":
 		return runObjectDelete(ctx, rc, rc.Hot(), dataHash, stdout, stderr)
 	case rc != nil:
-		d, err = rc.Delete(ctx, dataHash)
+		d, err = rc.DeleteFile(ctx, label, dataHash, *expected)
 	default:
 		opts := transportOptions(tf)
 		opts.UserKey = key
@@ -1065,13 +1150,13 @@ func runDelete(args []string, stdout, stderr io.Writer) int {
 			return 1
 		}
 		defer conn.Close()
-		d, err = transfer.DeleteFile(ctx, conn, user, dataHash, opts)
+		d, err = transfer.DeleteFile(ctx, conn, user, dataHash, label, *expected, opts)
 	}
 	if otherDomain(stderr, "delete", err) {
 		return 2
 	}
 	if errors.Is(err, transfer.ErrNoSuchFile) {
-		fmt.Fprintf(stderr, "client: delete: 0x%x: no file with this hash\n", dataHash)
+		fmt.Fprintf(stderr, "client: delete: 0x%x: no file with this hash%s\n", dataHash, noSuchFile(label, *expected))
 		return 1
 	}
 	if err != nil {
@@ -1081,6 +1166,16 @@ func runDelete(args []string, stdout, stderr io.Writer) int {
 	}
 	fmt.Fprintln(stdout, describeDeletion(dataHash, d))
 	return 0
+}
+
+// noSuchFile is what a delete that found no file looked for besides the
+// hash: its label, and the id expected.
+func noSuchFile(label []byte, expected uint64) string {
+	what := labelled(label)
+	if expected != 0 {
+		what += fmt.Sprintf(" and id %d", expected)
+	}
+	return what
 }
 
 // describeDeletion renders a delete's outcome: the file deleted now or

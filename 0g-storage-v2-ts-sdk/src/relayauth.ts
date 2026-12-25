@@ -1,5 +1,5 @@
 import { secp256k1 } from "@noble/curves/secp256k1.js";
-import { TypedDataEncoder, getBytes, type TypedDataField } from "ethers";
+import { TypedDataEncoder, getBytes, type TypedDataDomain, type TypedDataField } from "ethers";
 import { UsageError } from "./errors.js";
 
 // The statements a user signs for a relayer to carry (relayer-design.md §3),
@@ -8,31 +8,39 @@ import { UsageError } from "./errors.js";
 //
 //   EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)
 //     name "0G Storage", version "1", the chain's id, StoragePayouts
-//   Upload(bytes32 dataHash,uint64 fileSize,uint64 signedAt)
-//   Delete(bytes32 dataHash,uint64 signedAt)
+//   Upload(string owner,bytes label,bytes32 dataHash,uint64 fileSize,uint64 signedAt)
+//   Delete(bytes label,bytes32 dataHash,uint64 signedAt)
 //   HotDownload(bytes32 dataHash,uint64 signedAt)
 //   Standing(uint64 signedAt)
 //   List(uint64 signedAt)
-//   KVCall(address instance,string method,bytes32 bodyHash,uint64 signedAt)
 //   Publish(bytes32 dataHash,uint64 signedAt)
 //   PublishObject(bytes32 dataHash,uint64 signedAt)
 //   Unpublish(bytes32 dataHash,uint64 signedAt)
 //   EndReadGrants(bytes32 dataHash,uint64 signedAt)
 //   Read(bytes32 dataHash,uint64 signedAt,uint64 expiresAt)
 //   ReadObject(bytes32 objectId,uint64 signedAt,uint64 expiresAt)
+//   GrantUpload(string grantee,bytes label,uint64 dailyByteCap,uint64 signedAt)
+//   RevokeUpload(string grantee,bytes label,uint64 signedAt)
+//   ListUploadGrants(uint64 signedAt)
+//   ListUploads(bytes label,uint64 signedAt)
 //
-// signed by the user's key as 65 bytes, R ‖ S ‖ V with V in {0, 1}. A
-// HotDownload has a Delete's fields: only its type hash tells it apart. A
-// Standing and a List name no content, so they too differ in their type
-// hashes alone. A KVCall is one call to a guarded KV instance
-// (kv-remote-access-design.md §4): the instance's operator address, the
-// call's full gRPC path and the SHA-256 of its first message as sent. No
-// relayer carries it. The visibility statements (private-reads-design.md
-// §8.4) open a file to every reader, as a file or as an object, close it, or
-// end its read grants; each has a Delete's fields and its own type hash. A
+// signed by the user's key as 65 bytes, R ‖ S ‖ V with V in {0, 1}. An
+// Upload names the account that owns the file, "" for the signer's own, and
+// the file's label, empty for none; a Delete names the label of the file it
+// deletes. A Standing and a List name no content, so they differ in their
+// type hashes alone. The visibility statements (private-reads-design.md
+// §8.4) open a file to every reader, as a file or as an object, close it,
+// or end its read grants; each has a HotDownload's fields and its own type
+// hash. A
 // Read and a ReadObject are read grants (§6.1): a bearer token for one
 // file's bytes, or an object and its pieces, until expiresAt. No relayer
 // carries them as a signed call's statement; they travel as encoded grants (below).
+// A GrantUpload lets the grantee account upload, under the label, files the
+// signer's account owns and pays for, at most dailyByteCap bytes a UTC day
+// (0 = uncapped); a RevokeUpload ends that grant; a ListUploadGrants reads
+// the signer's account's grants, and differs from a List in its type hash
+// alone. A ListUploads pages the signer's account's uploads under the label;
+// where a page starts and how many rows it holds are unsigned.
 
 export const NAME = "0G Storage";
 export const VERSION = "1";
@@ -47,46 +55,60 @@ export interface Domain {
   verifyingContract: string;
 }
 
-// Statement is what a user signs: an Upload covers every call of one upload,
-// a Delete the deletion of the user's file with dataHash, a HotDownload a
+// Statement is what a user signs: an Upload covers every call of one upload
+// of a file owned by owner (absent or "" for the signer's own account) with
+// label (absent or empty for none), a Delete the deletion of the user's file
+// with label and dataHash, a HotDownload a
 // ticket to a paid download of dataHash, billed to the signer
 // (hot-storage-design.md §3.1), a Standing the read of the signer's account's
 // standing and a List the listing of its files (storage-accounts-design.md
-// §6), a KVCall one call to a KV instance; a Publish, a PublishObject, an
-// Unpublish and an EndReadGrants change the visibility of the signer's file
-// with dataHash; a Read grants dataHash's bytes and a ReadObject the object
-// objectId until expiresAt. signedAt and expiresAt are unix seconds.
+// §6); a Publish, a PublishObject, an Unpublish and an EndReadGrants change
+// the visibility of the signer's file with dataHash; a Read grants
+// dataHash's bytes and a ReadObject the object objectId until expiresAt; a
+// GrantUpload grants grantee uploads under label (absent or empty for none)
+// within dailyByteCap (absent or 0 for uncapped), a RevokeUpload ends that
+// grant and a ListUploadGrants lists the signer's account's grants; a
+// ListUploads lists the signer's account's uploads under label.
+// signedAt and expiresAt are unix seconds.
 export type Statement =
-  | { kind: "Upload"; dataHash: Uint8Array; fileSize: bigint; signedAt: bigint }
-  | { kind: "Delete"; dataHash: Uint8Array; signedAt: bigint }
+  | { kind: "Upload"; owner?: string; label?: Uint8Array; dataHash: Uint8Array; fileSize: bigint; signedAt: bigint }
+  | { kind: "Delete"; label?: Uint8Array; dataHash: Uint8Array; signedAt: bigint }
   | { kind: "HotDownload"; dataHash: Uint8Array; signedAt: bigint }
   | { kind: "Standing"; signedAt: bigint }
   | { kind: "List"; signedAt: bigint }
-  | { kind: "KVCall"; instance: string; method: string; bodyHash: Uint8Array; signedAt: bigint }
   | { kind: "Publish" | "PublishObject" | "Unpublish" | "EndReadGrants"; dataHash: Uint8Array; signedAt: bigint }
   | { kind: "Read"; dataHash: Uint8Array; signedAt: bigint; expiresAt: bigint }
-  | { kind: "ReadObject"; objectId: Uint8Array; signedAt: bigint; expiresAt: bigint };
+  | { kind: "ReadObject"; objectId: Uint8Array; signedAt: bigint; expiresAt: bigint }
+  | { kind: "GrantUpload"; grantee: string; label?: Uint8Array; dailyByteCap?: bigint; signedAt: bigint }
+  | { kind: "RevokeUpload"; grantee: string; label?: Uint8Array; signedAt: bigint }
+  | { kind: "ListUploadGrants"; signedAt: bigint }
+  | { kind: "ListUploads"; label: Uint8Array; signedAt: bigint };
 
 const TYPES: Record<Statement["kind"], TypedDataField[]> = {
-  Upload: [{ name: "dataHash", type: "bytes32" }, { name: "fileSize", type: "uint64" }, { name: "signedAt", type: "uint64" }],
-  Delete: [{ name: "dataHash", type: "bytes32" }, { name: "signedAt", type: "uint64" }],
+  Upload: [
+    { name: "owner", type: "string" }, { name: "label", type: "bytes" },
+    { name: "dataHash", type: "bytes32" }, { name: "fileSize", type: "uint64" }, { name: "signedAt", type: "uint64" },
+  ],
+  Delete: [{ name: "label", type: "bytes" }, { name: "dataHash", type: "bytes32" }, { name: "signedAt", type: "uint64" }],
   HotDownload: [{ name: "dataHash", type: "bytes32" }, { name: "signedAt", type: "uint64" }],
   Standing: [{ name: "signedAt", type: "uint64" }],
   List: [{ name: "signedAt", type: "uint64" }],
-  KVCall: [
-    { name: "instance", type: "address" },
-    { name: "method", type: "string" },
-    { name: "bodyHash", type: "bytes32" },
-    { name: "signedAt", type: "uint64" },
-  ],
   Publish: [{ name: "dataHash", type: "bytes32" }, { name: "signedAt", type: "uint64" }],
   PublishObject: [{ name: "dataHash", type: "bytes32" }, { name: "signedAt", type: "uint64" }],
   Unpublish: [{ name: "dataHash", type: "bytes32" }, { name: "signedAt", type: "uint64" }],
   EndReadGrants: [{ name: "dataHash", type: "bytes32" }, { name: "signedAt", type: "uint64" }],
   Read: [{ name: "dataHash", type: "bytes32" }, { name: "signedAt", type: "uint64" }, { name: "expiresAt", type: "uint64" }],
   ReadObject: [{ name: "objectId", type: "bytes32" }, { name: "signedAt", type: "uint64" }, { name: "expiresAt", type: "uint64" }],
+  GrantUpload: [
+    { name: "grantee", type: "string" }, { name: "label", type: "bytes" },
+    { name: "dailyByteCap", type: "uint64" }, { name: "signedAt", type: "uint64" },
+  ],
+  RevokeUpload: [{ name: "grantee", type: "string" }, { name: "label", type: "bytes" }, { name: "signedAt", type: "uint64" }],
+  ListUploadGrants: [{ name: "signedAt", type: "uint64" }],
+  ListUploads: [{ name: "label", type: "bytes" }, { name: "signedAt", type: "uint64" }],
 };
 
+const NO_LABEL = new Uint8Array();
 const domainOf = (d: Domain) => ({ name: NAME, version: VERSION, chainId: d.chainId, verifyingContract: d.verifyingContract });
 // Each statement is hashed under its own type alone: a type set holding more
 // than one would leave ethers no primary type.
@@ -94,8 +116,9 @@ const typesOf = (s: Statement) => ({ [s.kind]: TYPES[s.kind] });
 function valueOf(s: Statement): Record<string, unknown> {
   switch (s.kind) {
     case "Upload":
-      return { dataHash: s.dataHash, fileSize: s.fileSize, signedAt: s.signedAt };
+      return { owner: s.owner ?? "", label: s.label ?? NO_LABEL, dataHash: s.dataHash, fileSize: s.fileSize, signedAt: s.signedAt };
     case "Delete":
+      return { label: s.label ?? NO_LABEL, dataHash: s.dataHash, signedAt: s.signedAt };
     case "HotDownload":
     case "Publish":
     case "PublishObject":
@@ -104,9 +127,14 @@ function valueOf(s: Statement): Record<string, unknown> {
       return { dataHash: s.dataHash, signedAt: s.signedAt };
     case "Standing":
     case "List":
+    case "ListUploadGrants":
       return { signedAt: s.signedAt };
-    case "KVCall":
-      return { instance: s.instance, method: s.method, bodyHash: s.bodyHash, signedAt: s.signedAt };
+    case "GrantUpload":
+      return { grantee: s.grantee, label: s.label ?? NO_LABEL, dailyByteCap: s.dailyByteCap ?? 0n, signedAt: s.signedAt };
+    case "RevokeUpload":
+      return { grantee: s.grantee, label: s.label ?? NO_LABEL, signedAt: s.signedAt };
+    case "ListUploads":
+      return { label: s.label, signedAt: s.signedAt };
     case "Read":
       return { dataHash: s.dataHash, signedAt: s.signedAt, expiresAt: s.expiresAt };
     case "ReadObject":
@@ -124,15 +152,30 @@ export function structHash(s: Statement): Uint8Array {
   return getBytes(TypedDataEncoder.hashStruct(s.kind, typesOf(s), valueOf(s)));
 }
 
+// typedData is s under d as a wallet's signTypedData takes it: domain,
+// types and value.
+export function typedData(
+  d: Domain,
+  s: Statement,
+): [domain: TypedDataDomain, types: Record<string, TypedDataField[]>, value: Record<string, unknown>] {
+  return [domainOf(d), typesOf(s), valueOf(s)];
+}
+
 // digest is what is signed: keccak256(0x1901 ‖ separator ‖ structHash).
 export function digest(d: Domain, s: Statement): Uint8Array {
-  return getBytes(TypedDataEncoder.hash(domainOf(d), typesOf(s), valueOf(s)));
+  return getBytes(TypedDataEncoder.hash(...typedData(d, s)));
 }
 
 // sign signs s under d with key: R ‖ S ‖ V, V in {0, 1}. Signing is
 // deterministic (RFC 6979), so it equals Go's bytes for the same inputs.
 export function sign(d: Domain, s: Statement, key: Uint8Array): Uint8Array {
-  const rec = secp256k1.sign(digest(d, s), key, { prehash: false, format: "recovered" });
+  return signDigest(digest(d, s), key);
+}
+
+// signDigest signs an EIP-712 digest with key as a statement's signature:
+// R ‖ S ‖ V, V in {0, 1}.
+export function signDigest(digest: Uint8Array, key: Uint8Array): Uint8Array {
+  const rec = secp256k1.sign(digest, key, { prehash: false, format: "recovered" });
   const sig = new Uint8Array(65);
   sig.set(rec.subarray(1), 0); // noble puts V first; the statement has it last
   sig[64] = rec[0]!;

@@ -84,12 +84,12 @@ func (u userFiles) Limits(ctx context.Context) (chunkSize, maxFileSize int64, er
 }
 
 func (u userFiles) Upload(ctx context.Context, r io.ReaderAt, size int64, dataHash []byte) error {
-	_, _, _, err := u.c.upload(ctx, u.user, io.NewSectionReader(r, 0, size), size, nil, dataHash)
+	_, _, _, err := u.c.upload(ctx, u.user, As{}, io.NewSectionReader(r, 0, size), size, dataHash)
 	return err
 }
 
 func (u userFiles) Delete(ctx context.Context, dataHash []byte) (Deletion, error) {
-	return u.c.DeleteFile(ctx, nil, u.user, dataHash)
+	return u.c.DeleteFile(ctx, nil, u.user, dataHash, nil, 0)
 }
 
 func (u userFiles) ListFiles(ctx context.Context, limit uint32, before uint64) (Listing, error) {

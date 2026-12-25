@@ -60,7 +60,7 @@ func (l *visibilityLayout) EndReadGrants(_ context.Context, req *layoutv1.EndRea
 }
 
 // serveVisibility serves l plaintext and returns a connection to it.
-func serveVisibility(t *testing.T, l *visibilityLayout) *grpc.ClientConn {
+func serveVisibility(t *testing.T, l layoutv1.LayoutServiceServer) *grpc.ClientConn {
 	t.Helper()
 	lis, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {

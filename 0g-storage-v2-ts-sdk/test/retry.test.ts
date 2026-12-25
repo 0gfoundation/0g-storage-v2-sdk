@@ -34,8 +34,9 @@ describe("retryControlPlane", () => {
   });
 
   it("fails at once on an error that is not transient", async () => {
-    const s = script<string>(layoutRefused(RefusalReason.NOT_A_WRITER, false), "ok");
-    await expect(retryControlPlane(fast, isTransient, s.call)).rejects.toThrow("NOT_A_WRITER");
+    // RM-48: a reason the layout keeps and never retries.
+    const s = script<string>(layoutRefused(RefusalReason.PENDING_CAP, false), "ok");
+    await expect(retryControlPlane(fast, isTransient, s.call)).rejects.toThrow("PENDING_CAP");
     expect(s.calls()).toBe(1);
   });
 

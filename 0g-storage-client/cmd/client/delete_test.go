@@ -15,6 +15,8 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-client/internal/relayfake"
+	"github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-client/transfer"
 	layoutv1 "github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-common/proto/gen/layoutv1"
 )
 
@@ -148,5 +150,41 @@ func TestDeleteHelpNamesTheAccount(t *testing.T) {
 	}
 	if help := string(out); !strings.Contains(help, "whose account holds the file") || strings.Contains(help, "uploaded the file") {
 		t.Errorf("client delete -h: %q; want -user-key the key whose account holds the file", help)
+	}
+}
+
+// LB-31: delete -label -expect-file-id names the label, its UTF-8 bytes, and
+// the file id expected: to the layout directly, and to the relayer, which
+// deletes the labelled file it uploaded. -label with -object, whose pieces
+// are unlabelled, is the usage error 2.
+func TestDeleteFlagsLabelExpect(t *testing.T) {
+	hash := strings.Repeat("5b", 32)
+	l := &deleteLayout{resp: &layoutv1.DeleteFileResponse{FileId: 42, DeletedNow: true}}
+	key, _ := testKeyHex(t)
+	var out, errOut strings.Builder
+	code := runDelete([]string{"-layout", serveFakeLayout(t, l), "-insecure-transport", "-hash", hash, "-user-key", keyFile(t, key, 0o600),
+		"-label", "zg-kv", "-expect-file-id", "42"}, &out, &errOut)
+	if code != 0 || len(l.reqs) != 1 || string(l.reqs[0].GetLabel()) != "zg-kv" || l.reqs[0].GetExpectedFileId() != 42 {
+		t.Fatalf("direct: exit %d, stderr %q, requests %v; want one labelled zg-kv expecting file 42", code, errOut.String(), l.reqs)
+	}
+
+	f := relayfake.New(t)
+	file, manifest, path, _ := relayedFile(t, "delete me, labelled")
+	if code, _, stderr := runVerb(upload, append(relayerArgs(f), "-file", file, "-user-key", path, "-label", "zg-kv")...); code != 0 {
+		t.Fatalf("labelled upload: exit %d, %s", code, stderr)
+	}
+	m, err := transfer.LoadManifest(manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	args := append(relayerArgs(f), "-hash", m.DataHash, "-user-key", path, "-label", "zg-kv")
+	if code, _, _ := runVerb(remove, append(args, "-expect-file-id", "2")...); code != 1 || f.Upload(1).Deleted {
+		t.Fatalf("relayed, expecting file 2: exit %d, deleted %v; want 1 and the file kept", code, f.Upload(1).Deleted)
+	}
+	if code, stdout, stderr := runVerb(remove, append(args, "-expect-file-id", "1")...); code != 0 || !f.Upload(1).Deleted || !strings.Contains(stdout, "deleted (file 1)") {
+		t.Fatalf("relayed, expecting file 1: exit %d, stdout %q, stderr %q; want it deleted", code, stdout, stderr)
+	}
+	if code, _, stderr := runVerb(remove, append(relayerArgs(f), "-object", m.DataHash, "-user-key", path, "-label", "zg-kv")...); code != 2 {
+		t.Fatalf("-object with -label: exit %d, stderr %q; want the usage error 2", code, stderr)
 	}
 }

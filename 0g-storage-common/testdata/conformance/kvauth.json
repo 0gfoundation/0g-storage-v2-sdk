@@ -1,0 +1,143 @@
+{
+  "domain": {
+    "chain_id": "16602",
+    "verifying_contract": "0xcc1c3838d7e0dd987780fff7f28eac7c70c5489b",
+    "separator": "0xc793210701981355abcdf41fa8dcf7e4285e1f63e265582357e697973400a7c9"
+  },
+  "key": "8da4ef21b864d2cc526dbdb2a120bd2874c36c9d0a1fb7f8c63d7f7a8b41de8f",
+  "signer": "0x63fac9201494f0bd17b9892b9fae4d52fe3bd377",
+  "reads": [
+    {
+      "name": "get",
+      "method": "Get",
+      "stream": "0xb474489c7d5619e847fb6c52aec775e0ffb6132329ada20d39c09ba191258b98",
+      "args": {
+        "key": "0x757365723a3432"
+      },
+      "args_hash": "0x6601d6d685b80a8af00de3db8ddeaf7be531f00c26909c3607119d5bea63f2c3",
+      "at": "7",
+      "issued_at": "1766000000",
+      "struct_hash": "0xa74cc43fa2280070d8e225d73d3fb3e6c24bc8e0f548a5774f4aca2d061de214",
+      "digest": "0xb11ca7ddb6e74c8369d934cb7de2da9e84b477e0f1da486385f2cfc7e418d553",
+      "signature": "0x4d0ecd77db3214f098e455f5a4128b741363743c4bfa27dae4b4573ae3c3030a4ee768f4fe8de97cdc5d8e39ae0faaad268b5c3a21daa58ef1235d2851d5909d01",
+      "signature_27": "0x4d0ecd77db3214f098e455f5a4128b741363743c4bfa27dae4b4573ae3c3030a4ee768f4fe8de97cdc5d8e39ae0faaad268b5c3a21daa58ef1235d2851d5909d1c"
+    },
+    {
+      "name": "scan-empty-bounds",
+      "method": "Scan",
+      "stream": "0xb474489c7d5619e847fb6c52aec775e0ffb6132329ada20d39c09ba191258b98",
+      "args": {
+        "from": "0x",
+        "to": "0x",
+        "prefix": "0x",
+        "limit": 10,
+        "reverse": true,
+        "cursor": "0x"
+      },
+      "args_hash": "0x136deefefbddc9381f9e8946f331e0b01b453f3ad433e2924679d7041c3b2d08",
+      "at": "0",
+      "issued_at": "1766000060",
+      "struct_hash": "0x6203dd39bd10e3b83e716ba343015dc484721836855c3334ef87c57284a4f99b",
+      "digest": "0x24fbc6564443c24a91ac3af995c7f2585d41c417ad515e8e7c5c64dc7efc71a5",
+      "signature": "0xa37fc4459b4a5363efd6bdbf934c1890d266a5948e626bd7db4beb35315d2973330a7bad59650f3f4a065b76d2e00cedbc8a33680d9dc8a12966c6bbf801bee200",
+      "signature_27": "0xa37fc4459b4a5363efd6bdbf934c1890d266a5948e626bd7db4beb35315d2973330a7bad59650f3f4a065b76d2e00cedbc8a33680d9dc8a12966c6bbf801bee21b"
+    },
+    {
+      "name": "scan-bounds-and-cursor",
+      "method": "Scan",
+      "stream": "0xb474489c7d5619e847fb6c52aec775e0ffb6132329ada20d39c09ba191258b98",
+      "args": {
+        "from": "0x61",
+        "to": "0x7a",
+        "prefix": "0x757365723a",
+        "limit": 1000,
+        "reverse": false,
+        "cursor": "0x757365723a37"
+      },
+      "args_hash": "0x93247b6e736049170b010c23c70398b05cde080e090c212723fce56f17b42f96",
+      "at": "9",
+      "issued_at": "1766000120",
+      "struct_hash": "0x8aa494e8f6928bb4aa240cbe022c2700a9bab7a006412887ca54e9a88152b82e",
+      "digest": "0xc7f80f1ef7a5d7bc9d73f9563ea060904eaef3d1c07e46409ee45fc049ced5fa",
+      "signature": "0x775728a7956fb09958f7a987da26cdd96bfba2f44040067b0262fd22963a9cff662a16e2ac90fd8d305ee441b60bece4b59160ca1384e3fd4625c5c6e7b6bfa601",
+      "signature_27": "0x775728a7956fb09958f7a987da26cdd96bfba2f44040067b0262fd22963a9cff662a16e2ac90fd8d305ee441b60bece4b59160ca1384e3fd4625c5c6e7b6bfa61c"
+    },
+    {
+      "name": "outcome",
+      "method": "Outcome",
+      "stream": "0xb474489c7d5619e847fb6c52aec775e0ffb6132329ada20d39c09ba191258b98",
+      "args": {
+        "owner": "01938a8e-0000-7000-8000-000000000001",
+        "position": "7"
+      },
+      "args_hash": "0xd74e061d54584b9a1e0ae875bf9a84ceb6259df1d9d641e44b8d0db05581ad04",
+      "at": "0",
+      "issued_at": "1766000180",
+      "struct_hash": "0x450a68991a6dee6b401a877a44ca615221ce0c1aa7edecf816bc76cdaaf6b1ca",
+      "digest": "0xdef273ae3375452424f2051bc885f0f4c3fdd08c148cf34270b0229a7b64614a",
+      "signature": "0xf3924ac331f4adb7f9aa7b4781b1a173c28245baac9c4c33087b39a52edd336b68df1b3c65e8eb5b1bba131867939f7b9a539a3ed6fc3ff4fbff7f36dbd348d900",
+      "signature_27": "0xf3924ac331f4adb7f9aa7b4781b1a173c28245baac9c4c33087b39a52edd336b68df1b3c65e8eb5b1bba131867939f7b9a539a3ed6fc3ff4fbff7f36dbd348d91b"
+    },
+    {
+      "name": "stream",
+      "method": "Stream",
+      "stream": "0xb474489c7d5619e847fb6c52aec775e0ffb6132329ada20d39c09ba191258b98",
+      "args": {
+        "owner": "01938a8e-0000-7000-8000-000000000001"
+      },
+      "args_hash": "0x72d2a93758e15d44c712fd42f8647477676b96aac8982a04221aeceaaba3db46",
+      "at": "0",
+      "issued_at": "1766000240",
+      "struct_hash": "0x8f6603fe29f63529552267261ed4e7bd0a1c01f5b08dca73ddac3daf70576642",
+      "digest": "0xef477778e8fe8cc70b8ec78a57e74bb6393793a4d1af0d6f9d861b1711c38c8c",
+      "signature": "0x8f166faf91570636272ad95e50a2b78b3a4f832bf60391b6653ade8102be9bcb198f2da23785a0341d6ad1d88ce36fcd8286c47e3d21afadb3ea5718e765a6f400",
+      "signature_27": "0x8f166faf91570636272ad95e50a2b78b3a4f832bf60391b6653ade8102be9bcb198f2da23785a0341d6ad1d88ce36fcd8286c47e3d21afadb3ea5718e765a6f41b"
+    }
+  ],
+  "owners": [
+    {
+      "name": "status",
+      "method": "Status",
+      "owner": "01938a8e-0000-7000-8000-000000000001",
+      "args": {},
+      "args_hash": "0xc5d2460186f7233c927e7db2dcc703c0e500b653ca82273b7bfad8045d85a470",
+      "issued_at": "1766000300",
+      "struct_hash": "0x8c3517400118abb1788d9f70b429e303ba284e75f05bf7b857f252b9f9f5f777",
+      "digest": "0x0dec08b9f934638357a1e9366226c35590449f9ca7faaba85b235bbc93aad300",
+      "signature": "0x156646436bb66a2f8648abb571977a9abba70d21e5d867d8ad8a02b9334e4e34306dcdb0c664d7712586f86242eb0fc78f56e645e31ffbc5308201758c93693c01",
+      "signature_27": "0x156646436bb66a2f8648abb571977a9abba70d21e5d867d8ad8a02b9334e4e34306dcdb0c664d7712586f86242eb0fc78f56e645e31ffbc5308201758c93693c1c"
+    },
+    {
+      "name": "deletable",
+      "method": "Deletable",
+      "owner": "01938a8e-0000-7000-8000-000000000001",
+      "args": {
+        "limit": 100,
+        "from_position": "5"
+      },
+      "args_hash": "0xb5f770380137f3723e890de978198168c41b5a13f7274604fbc56e04a97347aa",
+      "issued_at": "1766000360",
+      "struct_hash": "0x028213d5bcac907a139edac7536ef580bae431dcf69cccffe69852572724df1b",
+      "digest": "0x674ad1112cf766048083506d619b59bc8f041c60d4438a2c52cb013aa54599b4",
+      "signature": "0x52bd9827627ec932952f436f8051863e28e77ea4f5c7054c60b0a0c46b3ca1325c317dd640798505013c0655e8ac8122168b95d08fa8752156066f40a4848ff800",
+      "signature_27": "0x52bd9827627ec932952f436f8051863e28e77ea4f5c7054c60b0a0c46b3ca1325c317dd640798505013c0655e8ac8122168b95d08fa8752156066f40a4848ff81b"
+    },
+    {
+      "name": "forget",
+      "method": "Forget",
+      "owner": "01938a8e-0000-7000-8000-000000000001",
+      "args": {
+        "positions": [
+          "1",
+          "2"
+        ]
+      },
+      "args_hash": "0xee47b865b83fccb85f164a639ec2f137b1e99ffdcddf9d41c7fd7c6a2a87ff47",
+      "issued_at": "1766000420",
+      "struct_hash": "0x73b7826dc2ffd88af490c26cef954ef373ee485bbeb26a2d3c497365eab4f86e",
+      "digest": "0x05498a434fa1e8bd507671c3a2a990946774c7332d4bf42ff9cdb4471fda650b",
+      "signature": "0x66ddf66e6d2cc95be8f589ef9ac87d96ba54ba855668e418c2c9e65ab055c04f38db543fbefd7d96a7b594e28ecbf58d75dbe422b578d54841dfd4276fdffe2501",
+      "signature_27": "0x66ddf66e6d2cc95be8f589ef9ac87d96ba54ba855668e418c2c9e65ab055c04f38db543fbefd7d96a7b594e28ecbf58d75dbe422b578d54841dfd4276fdffe251c"
+    }
+  ]
+}

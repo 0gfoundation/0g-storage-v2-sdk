@@ -4,139 +4,142 @@ import (
 	"slices"
 	"testing"
 
-	"google.golang.org/grpc"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/reflect/protoreflect"
 
-	kvinstancev1 "github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-common/proto/gen/kvinstancev1"
+	kv1 "github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-common/proto/gen/kvinstancev1"
 )
 
-// The instance API (kvinstance.v1) is the wire contract between an app's SDK
-// and its KV instance, each built from its own stubs. A renumbered field would
-// make the SDK read a value's size as its version, or a commit's snapshot as a
-// record id, without breaking a build; these tests pin every field's number,
-// and list each message's fields exhaustively so that an addition is a
-// decision too.
+// FM-24: every field number of kvinstance.v1 is pinned, each message
+// exhaustively, so a renumbered or added field is a deliberate step across the
+// node and both SDKs.
+func TestKvNodeFields(t *testing.T) {
+	for _, tc := range []struct {
+		m    proto.Message
+		want map[string]int32
+	}{
+		{&kv1.Auth{}, map[string]int32{"issued_at": 1, "signature": 2}},
+		{&kv1.WriteHeader{}, map[string]int32{"owner": 1, "data_hash": 2, "size": 3, "signed_at": 4, "signature": 5}},
+		{&kv1.WritePart{}, map[string]int32{"header": 1, "data": 2}},
+		{&kv1.WriteReply{}, map[string]int32{"verdict": 1, "position": 2, "reason": 3, "entry_index": 4}},
+		{&kv1.GetRequest{}, map[string]int32{"stream": 1, "key": 2, "at": 3, "auth": 4}},
+		{&kv1.GetPart{}, map[string]int32{"found": 1, "version": 2, "applied": 3, "size": 4, "data": 5}},
+		{&kv1.ScanRequest{}, map[string]int32{
+			"stream": 1, "from": 2, "to": 3, "prefix": 4, "limit": 5, "reverse": 6, "at": 7, "cursor": 8, "auth": 9,
+		}},
+		{&kv1.ScanEntry{}, map[string]int32{"key": 1, "version": 2, "size": 3, "value": 4, "value_omitted": 5}},
+		{&kv1.ScanReply{}, map[string]int32{"entries": 1, "applied": 2, "cursor": 3}},
+		{&kv1.OutcomeRequest{}, map[string]int32{"owner": 1, "stream": 2, "position": 3, "auth": 4}},
+		{&kv1.OutcomeReply{}, map[string]int32{"kind": 1, "reason": 2, "entry_index": 3, "applied": 4}},
+		{&kv1.Right{}, map[string]int32{"account": 1, "bits": 2}},
+		{&kv1.StreamRequest{}, map[string]int32{"owner": 1, "stream": 2, "auth": 3}},
+		{&kv1.StreamReply{}, map[string]int32{
+			"exists": 1, "created_at": 2, "public": 3, "rights": 4, "applied": 5, "halted": 6,
+		}},
+		{&kv1.StatusRequest{}, map[string]int32{"owner": 1, "auth": 2}},
+		{&kv1.HaltedStream{}, map[string]int32{"stream": 1, "position": 2}},
+		{&kv1.StatusReply{}, map[string]int32{
+			"applied": 1, "complete_through": 2, "waiting_on": 3, "halted": 4, "owner_halt": 5,
+		}},
+		{&kv1.DeletableRequest{}, map[string]int32{"owner": 1, "from_position": 2, "limit": 3, "auth": 4}},
+		{&kv1.DeletableEntry{}, map[string]int32{"position": 1, "data_hash": 2}},
+		{&kv1.DeletableReply{}, map[string]int32{"entries": 1, "more": 2}},
+		{&kv1.ForgetRequest{}, map[string]int32{"owner": 1, "positions": 2, "auth": 3}},
+		{&kv1.ForgetReply{}, map[string]int32{}},
+		{&kv1.ParamsRequest{}, map[string]int32{}},
+		{&kv1.ParamsReply{}, map[string]int32{"chunk_size": 1}},
+		{&kv1.FollowRequest{}, map[string]int32{"owner": 1, "streams": 2}},
+		{&kv1.FollowReply{}, map[string]int32{}},
+		{&kv1.UnfollowRequest{}, map[string]int32{"owner": 1}},
+		{&kv1.UnfollowReply{}, map[string]int32{}},
+	} {
+		pinFields(t, tc.m, tc.want)
+	}
+	// Every message of the file is listed above: a new message is a new pin.
+	if n := kv1.File_kvinstance_v1_instance_proto.Messages().Len(); n != 28 {
+		t.Errorf("kvinstance.v1 has %d messages, this test knows 28: pin the new one", n)
+	}
+	// waiting_on tells "none" from position 0, so it carries presence.
+	if f := (&kv1.StatusReply{}).ProtoReflect().Descriptor().Fields().ByName("waiting_on"); !f.HasPresence() {
+		t.Error("StatusReply.waiting_on must be optional")
+	}
+}
 
-// pinFields checks m's fields are exactly want, by name and number.
-func pinFields(t *testing.T, m proto.Message, want map[string]int32) {
-	t.Helper()
-	d := m.ProtoReflect().Descriptor()
-	fields := d.Fields()
-	for name, num := range want {
-		f := fields.ByTextName(name)
-		if f == nil {
-			t.Errorf("%s.%s is missing", d.Name(), name)
+// FM-24: the enums by name and number, exhaustively.
+func TestKvNodeEnums(t *testing.T) {
+	for _, tc := range []struct {
+		got  map[string]int32
+		want map[string]int32
+	}{
+		{kv1.OutcomeKind_value, map[string]int32{
+			"OUTCOME_KIND_UNSPECIFIED": 0, "OUTCOME_KIND_UNFOLLOWED": 1, "OUTCOME_KIND_PENDING": 2,
+			"OUTCOME_KIND_NONE": 3, "OUTCOME_KIND_COMMITTED": 4, "OUTCOME_KIND_CONFLICT": 5,
+			"OUTCOME_KIND_DENIED": 6, "OUTCOME_KIND_INVALID": 7,
+		}},
+		{kv1.Reason_value, map[string]int32{
+			"REASON_UNSPECIFIED": 0, "REASON_FORMAT": 1, "REASON_STREAM_ID": 2, "REASON_STREAM_EXISTS": 3,
+			"REASON_OWNER_TARGET": 4, "REASON_NOT_OWNER": 5, "REASON_NO_WRITE": 6, "REASON_NO_READ": 7,
+			"REASON_NO_ADMIN": 8,
+		}},
+		{kv1.WriteVerdict_value, map[string]int32{
+			"WRITE_VERDICT_UNSPECIFIED": 0, "WRITE_VERDICT_UPLOADED": 1, "WRITE_VERDICT_CONFLICT": 2,
+			"WRITE_VERDICT_INVALID": 3, "WRITE_VERDICT_REFUSED": 4,
+		}},
+	} {
+		for name, num := range tc.want {
+			if got, ok := tc.got[name]; !ok || got != num {
+				t.Errorf("%s = %d (present %v), want %d", name, got, ok, num)
+			}
+		}
+		if len(tc.got) != len(tc.want) {
+			t.Errorf("the generated enum has %d values, this test knows %d: %v", len(tc.got), len(tc.want), tc.got)
+		}
+	}
+}
+
+// FM-24: KvNode's and KvAdmin's methods and their streaming shapes, and no
+// other method in either service.
+func TestKvNodeMethods(t *testing.T) {
+	type shape struct{ client, server bool }
+	for _, tc := range []struct {
+		service string
+		want    map[string]shape
+	}{
+		{"KvNode", map[string]shape{
+			"Write": {client: true}, "Get": {server: true}, "Scan": {}, "Outcome": {}, "Stream": {},
+			"Status": {}, "Deletable": {}, "Forget": {}, "Params": {},
+		}},
+		{"KvAdmin", map[string]shape{"Follow": {}, "Unfollow": {}}},
+	} {
+		sd := kv1.File_kvinstance_v1_instance_proto.Services().ByName(protoreflect.Name(tc.service))
+		if sd == nil {
+			t.Errorf("service %s is missing", tc.service)
 			continue
 		}
-		if int32(f.Number()) != num {
-			t.Errorf("%s.%s = field %d, want %d", d.Name(), name, f.Number(), num)
+		var got []string
+		for i := range sd.Methods().Len() {
+			m := sd.Methods().Get(i)
+			got = append(got, string(m.Name()))
+			w, ok := tc.want[string(m.Name())]
+			if !ok {
+				continue
+			}
+			if m.IsStreamingClient() != w.client || m.IsStreamingServer() != w.server {
+				t.Errorf("%s.%s streams client %v server %v, want %v %v",
+					tc.service, m.Name(), m.IsStreamingClient(), m.IsStreamingServer(), w.client, w.server)
+			}
+		}
+		var want []string
+		for name := range tc.want {
+			want = append(want, name)
+		}
+		slices.Sort(got)
+		slices.Sort(want)
+		if !slices.Equal(got, want) {
+			t.Errorf("%s has methods %v, want %v", tc.service, got, want)
 		}
 	}
-	if fields.Len() != len(want) {
-		t.Errorf("%s has %d fields, this test knows %d: decide what every reader does with the new one, then list it",
-			d.Name(), fields.Len(), len(want))
+	if n := kv1.File_kvinstance_v1_instance_proto.Services().Len(); n != 2 {
+		t.Errorf("kvinstance.v1 has %d services, want 2", n)
 	}
-}
-
-func TestInstanceStatusAndBeginFields(t *testing.T) {
-	pinFields(t, &kvinstancev1.StatusRequest{}, map[string]int32{})
-	pinFields(t, &kvinstancev1.StatusResponse{}, map[string]int32{"applied": 1, "halted": 2, "halt_reason": 3, "operator": 4})
-	pinFields(t, &kvinstancev1.BeginRequest{}, map[string]int32{"min_commit": 1, "fresh": 2})
-	pinFields(t, &kvinstancev1.BeginResponse{}, map[string]int32{"snapshot": 1})
-}
-
-func TestInstanceReadFields(t *testing.T) {
-	pinFields(t, &kvinstancev1.GetRequest{}, map[string]int32{"stream": 1, "key": 2, "at": 3, "fresh": 4})
-	pinFields(t, &kvinstancev1.GetPart{}, map[string]int32{"found": 1, "version": 2, "at": 3, "size": 4, "data": 5})
-	pinFields(t, &kvinstancev1.ScanRequest{}, map[string]int32{
-		"stream": 1, "from": 2, "to": 3, "prefix": 4, "limit": 5, "reverse": 6, "at": 7, "cursor": 8,
-	})
-	pinFields(t, &kvinstancev1.ScanEntry{}, map[string]int32{"key": 1, "version": 2, "size": 3, "value": 4, "inline": 5})
-	pinFields(t, &kvinstancev1.ScanResponse{}, map[string]int32{"entries": 1, "at": 2, "cursor": 3})
-}
-
-func TestInstanceCommitFields(t *testing.T) {
-	pinFields(t, &kvinstancev1.ReadSet{}, map[string]int32{"stream": 1, "keys": 2, "whole_stream": 3})
-	pinFields(t, &kvinstancev1.CommitHeader{}, map[string]int32{"snapshot": 1, "reads": 2, "record": 3, "declaration": 4, "salt": 5})
-	pinFields(t, &kvinstancev1.CommitWrite{}, map[string]int32{"stream": 1, "key": 2, "delete": 3, "size": 4})
-	pinFields(t, &kvinstancev1.CommitPart{}, map[string]int32{"header": 1, "write": 2, "data": 3, "end": 4, "ack": 5})
-	pinFields(t, &kvinstancev1.CommitEnd{}, map[string]int32{})
-	pinFields(t, &kvinstancev1.CommitAck{}, map[string]int32{"record": 1})
-	pinFields(t, &kvinstancev1.CommitReply{}, map[string]int32{
-		"outcome": 1, "commit": 2, "conflict_commit": 3, "conflict_stream": 4, "conflict_key": 5,
-		"detail": 6, "unknown": 7, "record": 8, "refusal": 9,
-	})
-}
-
-// A-11, A-14: a REFUSED reply names its whole Refusal, the layout's, so an
-// app learns why, and for an account refusal when it lifts and where to act.
-func TestCommitReplyNamesItsRefusal(t *testing.T) {
-	pinRefusal(t, &kvinstancev1.CommitReply{})
-}
-
-// A-11: a CommitPart is exactly one of header, write, data, end or ack: an
-// SDK that sent two in one message would have one silently dropped.
-func TestCommitPartIsOneOf(t *testing.T) {
-	pinOneof(t, &kvinstancev1.CommitPart{}, "part", "header", "write", "data", "end", "ack")
-}
-
-func TestInstanceStreamCallFields(t *testing.T) {
-	pinFields(t, &kvinstancev1.CreateStreamRequest{}, map[string]int32{"name": 1})
-	pinFields(t, &kvinstancev1.StreamRequest{}, map[string]int32{"stream": 1})
-	// A member is a principal, named by its id (storage-accounts-design.md §12).
-	pinFields(t, &kvinstancev1.MemberRequest{}, map[string]int32{"stream": 1, "principal_id": 2})
-	// capped false clears the cap; capped true sets it, 0 included.
-	pinFields(t, &kvinstancev1.WriterCapRequest{}, map[string]int32{
-		"stream": 1, "principal_id": 2, "capped": 3, "max_record_bytes_per_day": 4,
-	})
-}
-
-// A-11: Commit streams its reply: an uploaded event naming the record, which
-// the caller acknowledges before any Commit attempt, then the reply.
-func TestCommitStreamsItsEvents(t *testing.T) {
-	var commit *grpc.StreamDesc
-	for i, s := range kvinstancev1.Instance_ServiceDesc.Streams {
-		if s.StreamName == "Commit" {
-			commit = &kvinstancev1.Instance_ServiceDesc.Streams[i]
-		}
-	}
-	if commit == nil || !commit.ClientStreams || !commit.ServerStreams {
-		t.Fatalf("Commit is %+v, want a stream both ways", commit)
-	}
-	pinFields(t, &kvinstancev1.CommitEvent{}, map[string]int32{"uploaded": 1, "reply": 2})
-	pinFields(t, &kvinstancev1.CommitUploaded{}, map[string]int32{"record": 1, "declaration": 2})
-	pinOneof(t, &kvinstancev1.CommitEvent{}, "event", "uploaded", "reply")
-}
-
-// pinOneof checks m has one oneof, name, holding exactly fields.
-func pinOneof(t *testing.T, m proto.Message, name string, fields ...string) {
-	t.Helper()
-	d := m.ProtoReflect().Descriptor()
-	if d.Oneofs().Len() != 1 {
-		t.Fatalf("%s has %d oneofs, want 1", d.Name(), d.Oneofs().Len())
-	}
-	o := d.Oneofs().Get(0)
-	if string(o.Name()) != name || o.Fields().Len() != len(fields) {
-		t.Fatalf("%s's oneof is %s of %d fields, want %s of %d", d.Name(), o.Name(), o.Fields().Len(), name, len(fields))
-	}
-	for _, f := range fields {
-		if fd := d.Fields().ByTextName(f); fd == nil || fd.ContainingOneof() != o {
-			t.Errorf("%s.%s is not in the oneof", d.Name(), f)
-		}
-	}
-}
-
-// A-11: the instance forwards the owner's calls.
-func TestInstanceForwardsTheOwnershipCalls(t *testing.T) {
-	var methods []string
-	for _, m := range kvinstancev1.Instance_ServiceDesc.Methods {
-		methods = append(methods, m.MethodName)
-	}
-	for _, want := range []string{"RevokeAdmin", "OfferOwnership", "WithdrawOffer", "AcceptOwnership", "DropStream"} {
-		if !slices.Contains(methods, want) {
-			t.Errorf("the instance does not serve %s", want)
-		}
-	}
-	// A stream is offered to an account, named by its id (storage-accounts-design.md §12).
-	pinFields(t, &kvinstancev1.OfferRequest{}, map[string]int32{"stream": 1, "to_account": 2})
 }

@@ -105,14 +105,8 @@ export function rpcDeadlineMs(t: Tuning, n: number): number {
   return t.rpcTimeoutMs + Math.ceil((n * 1000) / t.minTransferRate);
 }
 
-// KV_TUNING is the KV client's timings and counts, as the Go KV SDK sets
-// them (kv-remote-access-design.md §10.1): while a call runs and nothing
-// was heard for pingIntervalMs, the instance is pinged, and the connection
-// dropped unless it answers within pingTimeoutMs; an idle connection is not
-// pinged. runTxnAttempts is how many times runTxn runs a transaction unless
-// told otherwise.
-export const KV_TUNING = Object.freeze({
-  pingIntervalMs: 30_000,
-  pingTimeoutMs: 10_000,
-  runTxnAttempts: 8,
-});
+// KV_TUNING is the KV client's defaults, each a connect option: how many
+// records a write sends again in all at most past its first (a conflict
+// re-run, a hole re-sent or a pre-check conflict, K12's max_resends), and
+// how often it asks a record's outcome while waiting.
+export const KV_TUNING = Object.freeze({ maxResends: 3, outcomePollMs: 1000 });

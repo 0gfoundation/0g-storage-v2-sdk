@@ -443,6 +443,83 @@ describe("StorageClient through a relayer", () => {
     expect([fake.uploads.length, fake.calls.length]).toEqual([0, 0]);
     await sdk.close();
   });
+
+  // LB-32: an upload names its owner and label, a delete its label and the
+  // file id it expects, a lookup by hash its label; a label is bytes, or
+  // text as its UTF-8 bytes, and one over MAX_LABEL_SIZE is refused first.
+  describe("owner and label", () => {
+    const owner = "0193a8f0-6c1e-7a00-8000-00000000000a";
+    const zgkv = new TextEncoder().encode("zg-kv");
+
+    it("uploads with owner and label, relayed and direct", async () => {
+      const c = new FakeCluster([[1]]);
+      const direct = client(c);
+      const plain = await direct.upload(bytes(10));
+      const labelled = await direct.upload(bytes(10), { owner, label: "zg-kv" });
+      expect(labelled).toMatchObject({ dedup: false });
+      expect(labelled.fileId).not.toBe(plain.fileId);
+      expect(c.submits.map((r) => [r.owner, hex(r.label)])).toEqual([["", ""], [owner, "7a672d6b76"]]);
+      const sdk = await relayed(c);
+      await sdk.upload(bytes(10), { owner, label: zgkv }); // the fake verifies both are signed
+      expect(fake.uploads[0]).toMatchObject({ owner, label: zgkv, status: "AVAILABLE" });
+      expect(fake.calls).toEqual(["begin", "part 0", "complete"]);
+      await sdk.close();
+    });
+
+    it("deletes with label and expectedFileId", async () => {
+      const c = new FakeCluster([[1]]);
+      const direct = client(c);
+      const plain = await direct.upload(bytes(10));
+      const labelled = await direct.upload(bytes(10), { label: "zg-kv" });
+      await expect(direct.delete(plain.dataHash, { label: "zg-kv", expectedFileId: plain.fileId })).rejects.toThrow(NoSuchFileError);
+      expect(await direct.delete(plain.dataHash, { label: zgkv, expectedFileId: labelled.fileId })).toMatchObject({ fileId: labelled.fileId, deletedNow: true });
+      expect(c.deletes.map((r) => [hex(r.label), r.expectedFileId])).toEqual([["7a672d6b76", plain.fileId], ["7a672d6b76", labelled.fileId]]);
+      expect(await direct.fileStatus(plain.dataHash)).toMatchObject({ fileIds: [plain.fileId] });
+
+      const sdk = await relayed(c);
+      const up = await sdk.upload(bytes(10), { label: "zg-kv" });
+      expect(await sdk.delete(up.dataHash, { label: "zg-kv", expectedFileId: up.fileId })).toMatchObject({ fileId: up.fileId, deletedNow: true });
+      expect(fake.deleteAsks).toEqual([{ label: zgkv, expectedFileId: up.fileId }]);
+      await sdk.close();
+    });
+
+    it("fileStatus passes the label", async () => {
+      const c = new FakeCluster([[1]]);
+      const sdk = client(c);
+      const plain = await sdk.upload(bytes(10));
+      const labelled = await sdk.upload(bytes(10), { label: "zg-kv" });
+      expect(await sdk.fileStatus(plain.dataHash, { label: "zg-kv" })).toMatchObject({ fileIds: [labelled.fileId] });
+      expect(await sdk.fileStatus(plain.dataHash)).toMatchObject({ fileIds: [plain.fileId] });
+      await expect(sdk.fileStatus({ fileId: labelled.fileId }, { label: "zg-kv" })).rejects.toThrow(UsageError);
+    });
+
+    it("refuses a 33-byte label", async () => {
+      const c = new FakeCluster([[1]]);
+      const direct = client(c);
+      const sdk = await relayed(c);
+      const long = "k".repeat(33);
+      for (const s of [direct, sdk]) {
+        await expect(s.upload(bytes(10), { label: long })).rejects.toThrow(new UsageError("a label is at most 32 bytes, not 33"));
+        await expect(s.upload(bytes(10), { label: new Uint8Array(33) })).rejects.toThrow(UsageError);
+        await expect(s.delete("ab".repeat(32), { label: long })).rejects.toThrow(UsageError);
+        await expect(s.fileStatus("ab".repeat(32), { label: long })).rejects.toThrow(UsageError);
+      }
+      // Text is counted in its UTF-8 bytes: 17 two-byte characters are 34.
+      await expect(direct.upload(bytes(10), { label: "é".repeat(17) })).rejects.toThrow(UsageError);
+      expect([c.calls, fake.calls]).toEqual([[], []]);
+      await direct.upload(bytes(10), { label: "k".repeat(32) });
+      await sdk.close();
+    });
+
+    it("refuses to publish an upload with a label or for another owner, before sending anything", async () => {
+      const c = new FakeCluster([[1]]);
+      const sdk = await relayed(c);
+      await expect(sdk.upload(bytes(10), { label: "zg-kv", public: true })).rejects.toThrow(UsageError);
+      await expect(sdk.upload(bytes(10), { owner, public: true })).rejects.toThrow(UsageError);
+      expect([c.calls, fake.calls]).toEqual([[], []]);
+      await sdk.close();
+    });
+  });
 });
 
 describe("objects", () => {
@@ -606,8 +683,8 @@ describe("StorageClient.connect", () => {
     await sdk.close();
   });
 
-  // As for the KV client (kv-remote-access-design.md §2 goal 5): no log of
-  // a client holds its key, through its relayer, layout or node parts.
+  // No log of a client holds its key, through its relayer, layout or node
+  // parts.
   it("holds the key in nothing a logger, util.inspect or JSON reaches", async () => {
     const sdk = await StorageClient.connect({ userKey: hex(key), layout: "127.0.0.1:1", relayer: "https://relayer.example", serviceAddress: addressOf(key) });
     try {

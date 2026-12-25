@@ -148,7 +148,7 @@ func relayedUpload(c *Client, auth *layoutv1.RelayAuthorization, user string, da
 	if err != nil {
 		return err
 	}
-	b, err := c.Begin(ctx, auth, user, int64(len(data)), sum.DataHash[:], sum.Leaves, false, nil)
+	b, err := c.Begin(ctx, auth, user, As{}, int64(len(data)), sum.DataHash[:], sum.Leaves, false, nil)
 	if err != nil {
 		return fmt.Errorf("begin: %w", err)
 	}

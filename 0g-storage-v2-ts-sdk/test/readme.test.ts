@@ -71,6 +71,17 @@ describe("the README", () => {
     }
   });
 
+  // Labels and upload grants: an upload for another account under a label,
+  // the label on lookups and deletes with the file id expected, the grant
+  // calls an owner or admin makes, the listing of a label's uploads, and the
+  // two grant refusals.
+  it("teaches owner, label and upload grants", async () => {
+    const guide = (await readFile(fileURLToPath(new URL("../README.md", import.meta.url)), "utf8")).split(/\s+/).join(" ");
+    for (const want of ["## Labels and upload grants", "client.grantUpload(writerAccountId, { label: \"inbox\", dailyByteCap: 1n << 30n })", "client.revokeUpload(writerAccountId, { label: \"inbox\" })", "client.listUploadGrants()", "writer.upload(\"report.pdf\", { owner: ownerAccountId, label: \"inbox\" })", "client.listUploads({ label: \"inbox\" })", "client.fileStatus(dataHash, { label: \"inbox\" })", "client.delete(dataHash, { label: \"inbox\", expectedFileId: fileId })", "unlabelled files only", "an owner or admin", "NO_UPLOAD_GRANT", "UPLOAD_GRANT_CAP", "completeThrough"]) {
+      expect(guide).toContain(want);
+    }
+  });
+
   // A page plays a file by setting an element's src to a link, a share
   // link or a public file's: it signs nothing and renews nothing, since the
   // relayer answers each GET with a 307 to a fresh ticket.
@@ -115,6 +126,25 @@ describe("the README", () => {
     expect(fetched).toEqual(["https://hot.example/t"]);
   });
 
+  // TS-24: the KV section teaches the client of a KV node: connect, direct
+  // writes through storage, the re-send budget, cleanup, the label, a wait
+  // ended pending and the signal ending it. None of the old client's names.
+  it("teaches the KV client", async () => {
+    const guide = await readFile(fileURLToPath(new URL("../README.md", import.meta.url)), "utf8");
+    const start = guide.indexOf("\n## KV\n");
+    expect(start).toBeGreaterThan(0);
+    const end = guide.indexOf("\n## ", start + 1);
+    const kv = guide.slice(start, end < 0 ? undefined : end);
+    for (const want of ["KvClient.connect(", "storage:", "maxResends", "cleanup(", "KV_LABEL", "KvPendingError", "signal"]) {
+      expect(kv).toContain(want);
+    }
+    const pkg = JSON.parse(await readFile(fileURLToPath(new URL("../package.json", import.meta.url)), "utf8")) as { description: string };
+    expect(pkg.description).toContain("a client of a KV node");
+    for (const old of ["KvClient.dial(", "runTxn", "KvAbortError", "KvUnknownOutcomeError", "controlAttempts"]) {
+      expect(guide).not.toContain(old);
+    }
+  });
+
   // The browser section signs the visibility statements, calls their
   // routes, reads a listed file's visibility and the changedAt of a refused
   // change, and gives the relayer's ticket and link rates per client.
@@ -124,14 +154,5 @@ describe("the README", () => {
       expect(guide).toContain(want);
     }
     expect(guide).not.toContain("2 unsigned hot ticket requests");
-  });
-
-  // The KV section teaches a guarded instance's client: the key with the
-  // instance's address, the TLS rule, runTxn's retries and the errors.
-  it("teaches the KV client", async () => {
-    const guide = await readFile(fileURLToPath(new URL("../README.md", import.meta.url)), "utf8");
-    for (const want of ["KvClient.dial(", "instanceAddress", "insecureTransport", "NODE_TLS_REJECT_UNAUTHORIZED=0", "runTxn", "KvAbortError", "KvUnknownOutcomeError", "KvLevelError", "KvInstanceMismatchError", "KvDomainMismatchError", "storage.kv", "examples/kv.ts", "PEM text, or the path of a PEM file", "await kv.grantWriter(stream, info.creatorPrincipal)", "npm run build", "up to about 10 minutes"]) {
-      expect(guide).toContain(want);
-    }
   });
 });

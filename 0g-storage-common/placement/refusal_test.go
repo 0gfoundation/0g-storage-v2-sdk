@@ -16,19 +16,19 @@ import (
 	"github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-common/rpcdetail"
 )
 
-// V-11, V-17: RefusalOf reads the Refusal Refuse put in a status, under any
-// code and through %w wrapping, with the code and message kept.
+// V-11, V-17, RM-48: RefusalOf reads the Refusal Refuse put in a status, under
+// any code and through %w wrapping, with the code and message kept.
 func TestRefusalOfReadsWhatRefuseBuilt(t *testing.T) {
 	for _, code := range []codes.Code{codes.ResourceExhausted, codes.NotFound, codes.FailedPrecondition,
 		codes.PermissionDenied, codes.Unavailable} {
-		err := placement.Refuse(code, layoutv1.RefusalReason_REFUSAL_REASON_NOT_A_WRITER, "kv: not a writer")
+		err := placement.Refuse(code, layoutv1.RefusalReason_REFUSAL_REASON_PENDING_CAP, "placement: too many pending files")
 		for _, e := range []error{err, fmt.Errorf("placement: NextTokens: %w", err)} {
 			r, ok := placement.RefusalOf(e)
-			if !ok || r.GetReason() != layoutv1.RefusalReason_REFUSAL_REASON_NOT_A_WRITER || r.GetRetry() {
-				t.Errorf("%v: RefusalOf = %v, %v; want NOT_A_WRITER, no retry", code, r, ok)
+			if !ok || r.GetReason() != layoutv1.RefusalReason_REFUSAL_REASON_PENDING_CAP || r.GetRetry() {
+				t.Errorf("%v: RefusalOf = %v, %v; want PENDING_CAP, no retry", code, r, ok)
 			}
 		}
-		if status.Code(err) != code || status.Convert(err).Message() != "kv: not a writer" {
+		if status.Code(err) != code || status.Convert(err).Message() != "placement: too many pending files" {
 			t.Errorf("Refuse(%v) = %v; want its code and message", code, err)
 		}
 	}
@@ -50,11 +50,10 @@ func TestRefusalOfFindsNoneWithoutOne(t *testing.T) {
 	}
 }
 
-// V-17: Refuse sets retry by the one rule: a reconfiguration in progress, a
-// stripe down, no hot node free, an owner's outside admissions busy and a
-// key's KV reads past their rate clear with no one acting; every other reason
-// — one this build does not know included — waits on the caller, a stream's
-// admins or owning account, or the operator.
+// V-17, RM-35: Refuse sets retry by the one rule: a reconfiguration in
+// progress, a stripe down, no hot node free and an owner's outside admissions
+// busy clear with no one acting; every other reason — one this build does not
+// know included — waits on the caller, an account's owner or the operator.
 func TestRefuseSetsRetryByTheRule(t *testing.T) {
 	for _, v := range append(slices.Collect(maps.Keys(layoutv1.RefusalReason_name)), 99) {
 		reason := layoutv1.RefusalReason(v)
@@ -64,8 +63,7 @@ func TestRefuseSetsRetryByTheRule(t *testing.T) {
 		want := reason == layoutv1.RefusalReason_REFUSAL_REASON_RECONFIG_PENDING ||
 			reason == layoutv1.RefusalReason_REFUSAL_REASON_STRIPE_DOWN ||
 			reason == layoutv1.RefusalReason_REFUSAL_REASON_NO_HOT_NODE ||
-			reason == layoutv1.RefusalReason_REFUSAL_REASON_HOT_BUSY ||
-			reason == layoutv1.RefusalReason_REFUSAL_REASON_KV_READ_RATE
+			reason == layoutv1.RefusalReason_REFUSAL_REASON_HOT_BUSY
 		r, ok := placement.RefusalOf(placement.Refuse(codes.FailedPrecondition, reason, "refused"))
 		if !ok || r.GetReason() != reason || r.GetRetry() != want {
 			t.Errorf("%v: Refusal = %v, %v; want retry %v", reason, r, ok, want)
@@ -85,6 +83,20 @@ func TestRefuseMismatchCarriesChangedAt(t *testing.T) {
 	}
 	if status.Code(err) != codes.PermissionDenied || status.Convert(err).Message() != "visibility: signed before the last change" {
 		t.Fatalf("RefuseMismatch = %v; want PermissionDenied with its message", err)
+	}
+}
+
+// GR-11: a grant's daily byte cap reached names when its day starts afresh,
+// the next 00:00 UTC, and is not retried before then.
+func TestRefuseGrantCapCarriesResetsAt(t *testing.T) {
+	err := placement.RefuseGrantCap(1_800_057_600, "the upload grant's daily byte cap is reached")
+	r, ok := placement.RefusalOf(err)
+	if !ok || r.GetReason() != layoutv1.RefusalReason_REFUSAL_REASON_UPLOAD_GRANT_CAP || r.GetRetry() ||
+		r.GetResetsAt() != 1_800_057_600 || r.GetAccountReason() != "" || r.GetConsoleUrl() != "" {
+		t.Fatalf("RefuseGrantCap = %v, %v; want UPLOAD_GRANT_CAP, no retry, resets_at 1800057600", r, ok)
+	}
+	if status.Code(err) != codes.ResourceExhausted || status.Convert(err).Message() != "the upload grant's daily byte cap is reached" {
+		t.Fatalf("RefuseGrantCap = %v; want ResourceExhausted with its message", err)
 	}
 }
 
@@ -150,8 +162,6 @@ func TestRefuseAccountCarriesItsReason(t *testing.T) {
 		{"runway", codes.FailedPrecondition, false},
 		{"email_required", codes.FailedPrecondition, false},
 		{"limit_upload", codes.PermissionDenied, false},
-		// Plan 7: a writer past its cap waits on its next UTC day or an admin.
-		{"writer_cap", codes.ResourceExhausted, false},
 	} {
 		r, ok := placement.RefusalOf(placement.RefuseAccount(c.code, c.reason, 0, console, "refused: "+c.reason))
 		if !ok || r.GetReason() != layoutv1.RefusalReason_REFUSAL_REASON_ACCOUNT || r.GetAccountReason() != c.reason ||

@@ -1,27 +1,31 @@
-// Package kvexample runs kvtest's example instance — the Rust engine and
-// kvserver over the Rust fakes — for the SDK's tests, and drives its fakes
-// through the example's control lines (the stage 2 plan's Decision 7).
+// Package kvexample runs kvtest's example instance (a KV node over the Rust
+// fakes of the layout, storage, accountd and relayer) for the SDK's tests,
+// and drives its fakes through the example's control lines.
 package kvexample
 
 import (
 	"bufio"
+	"context"
+	"crypto/ecdsa"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
-	"unicode"
 
-	"google.golang.org/grpc"
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/credentials/insecure"
+	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/crypto"
 
-	layoutv1 "github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-common/proto/gen/layoutv1"
+	"github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-common/kvauth"
+	"github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-common/kvkeys"
+	"github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-kv/sdk"
 )
 
 // build is the command that builds the example, in 0g-storage-node.
@@ -37,26 +41,44 @@ const answerTimeout = 10 * time.Second
 // stopTimeout bounds the example's exit after SIGTERM, before it is killed.
 const stopTimeout = 10 * time.Second
 
-// OtherAddress is who the put and other lines act as (kvtest's address(2)):
-// another committer, never the operator.
-const OtherAddress = "0x0000000000000000000000000000000000000002"
+// Key is test key i, as kvtest's: the secp256k1 key whose secret is i, 1
+// or more.
+func Key(i byte) *ecdsa.PrivateKey {
+	var secret [32]byte
+	secret[31] = i
+	k, err := crypto.ToECDSA(secret[:])
+	if err != nil {
+		panic(fmt.Sprintf("kvexample: key %d: %v", i, err))
+	}
+	return k
+}
 
-// Instance is a running example: its process and a connection to it.
+// Address is Key(i)'s address, in lowercase hex as the layout names keys.
+func Address(i byte) string {
+	return strings.ToLower(crypto.PubkeyToAddress(Key(i).PublicKey).Hex())
+}
+
+// Account is kvtest's account(i): the account Register(i) maps Key(i) to.
+func Account(i byte) sdk.AccountID {
+	return sdk.AccountID{0x01, 0x93, 0x8a, 0x8e, 0, 0, 0x70, 0, 0x80, 0, 0, 0, 0, 0, 0, i}
+}
+
+// Instance is a running example: its process and what it printed at start.
 type Instance struct {
-	t     testing.TB
-	cmd   *exec.Cmd
-	conn  *grpc.ClientConn
-	addr  string
-	stdin io.WriteCloser
-	lines <-chan string // the example's stdout, a line at a time
-	mu    sync.Mutex    // one control line at a time
+	t      testing.TB
+	cmd    *exec.Cmd
+	addr   string
+	domain kvauth.Domain
+	stdin  io.WriteCloser
+	lines  <-chan string // the example's stdout, a line at a time
+	mu     sync.Mutex    // one control line at a time
 }
 
 // Start starts the binary ZG_KV_INSTANCE_BIN names (a relative path is from
-// the module's root) on a loopback port, reads the address it prints and
-// dials it; the process is stopped with SIGTERM when t ends. Unset, it
-// fails t naming `cargo build -p kvtest --example instance`: there is no
-// other instance.
+// the module's root) on a loopback port and reads the three lines it
+// prints: its address, its admin address and its domain; the process is
+// stopped with SIGTERM when t ends. Unset, it fails t naming
+// `cargo build -p kvtest --example instance`: there is no other instance.
 func Start(t testing.TB) *Instance {
 	t.Helper()
 	bin := os.Getenv("ZG_KV_INSTANCE_BIN")
@@ -82,142 +104,189 @@ func Start(t testing.TB) *Instance {
 	}
 	i.stdin, i.lines = stdin, lines(stdout)
 	t.Cleanup(i.stop)
-	var addr string
-	select {
-	case l, ok := <-i.lines:
-		var found bool
-		if addr, found = strings.CutPrefix(l, "listening "); !ok || !found {
-			t.Fatalf("kvexample: %s printed %q, not its address", bin, l)
-		}
-	case <-time.After(startTimeout):
-		t.Fatalf("kvexample: %s printed no address within %v", bin, startTimeout)
-	}
-	conn, err := grpc.NewClient(addr, grpc.WithTransportCredentials(insecure.NewCredentials()))
-	if err != nil {
-		t.Fatalf("kvexample: dialing %s: %v", addr, err)
-	}
-	i.conn, i.addr = conn, addr
-	t.Cleanup(func() { _ = conn.Close() })
+	deadline := time.After(startTimeout)
+	i.addr = i.startLine(bin, "listening ", deadline)
+	i.startLine(bin, "admin ", deadline)
+	i.domain = parseDomain(t, i.startLine(bin, "domain ", deadline))
 	return i
 }
 
-// Conn is the connection to the instance's API.
-func (i *Instance) Conn() grpc.ClientConnInterface { return i.conn }
+// startLine is the rest of the next start line, which begins with prefix.
+func (i *Instance) startLine(bin, prefix string, deadline <-chan time.Time) string {
+	i.t.Helper()
+	select {
+	case l, ok := <-i.lines:
+		rest, found := strings.CutPrefix(l, prefix)
+		if !ok || !found {
+			i.t.Fatalf("kvexample: %s printed %q, not its %s line", bin, l, strings.TrimSpace(prefix))
+		}
+		return rest
+	case <-deadline:
+		i.t.Fatalf("kvexample: %s printed no %s line within %v", bin, strings.TrimSpace(prefix), startTimeout)
+	}
+	return ""
+}
 
-// Addr is the address the instance's API listens on, for a tool that dials
-// it itself.
+// parseDomain reads the domain line's `<chain_id> <0x contract>`.
+func parseDomain(t testing.TB, s string) kvauth.Domain {
+	t.Helper()
+	id, contract, _ := strings.Cut(s, " ")
+	chainID, err := strconv.ParseUint(id, 10, 64)
+	if err != nil || !strings.HasPrefix(contract, "0x") || !common.IsHexAddress(contract) {
+		t.Fatalf("kvexample: the example printed domain %q", s)
+	}
+	return kvauth.Domain{ChainID: chainID, VerifyingContract: common.HexToAddress(contract)}
+}
+
+// Addr is the address the instance's API listens on, in plaintext.
 func (i *Instance) Addr() string { return i.addr }
 
-// The control lines (kvtest's control): each acts on the example's fakes
-// and fails the test on an err answer. Call them from the test's goroutine.
+// Domain is the domain the instance's node checks signatures under, both
+// the KV and the relayer domain.
+func (i *Instance) Domain() kvauth.Domain { return i.domain }
 
-// Put commits key = value in stream as OtherAddress (made a writer as
-// needed) at the fake layout; the instance has not applied it.
-func (i *Instance) Put(stream [16]byte, key, value []byte) { i.run(PutLine(stream, key, value)) }
+// The control lines (kvtest's Control): each acts on the example's fakes
+// or its node and fails the test on an err answer. Call them from the
+// test's goroutine.
 
-// Revoke takes the operator's writer role on stream.
-func (i *Instance) Revoke(stream [16]byte) { i.run(RevokeLine(stream)) }
+// Register maps Key(k) to Account(k) at the fake accountd.
+func (i *Instance) Register(k byte) { i.run(fmt.Sprintf("account %s %s", Address(k), Account(k))) }
 
-// RaiseStartMark raises the fake layout's start mark to n, as a restart
-// does.
-func (i *Instance) RaiseStartMark(n uint64) { i.run(fmt.Sprintf("raise-start-mark %d", n)) }
+// Follow makes the node follow every stream of owner.
+func (i *Instance) Follow(owner sdk.AccountID) { i.run("follow " + owner.String()) }
 
-// OnUpload runs line once, during the next upload: after the pre-check,
-// before the first Commit attempt.
-func (i *Instance) OnUpload(line string) { i.run("on-upload " + line) }
-
-// HangReply makes the next Commit decide and its reply never come.
-func (i *Instance) HangReply() { i.run("hang-reply") }
-
-// FailCommit fails the next Commit attempt with code, undecided, and with a
-// layout Refusal of reason unless it is UNSPECIFIED.
-func (i *Instance) FailCommit(code codes.Code, reason layoutv1.RefusalReason) {
-	i.run(withReason("fail-commit "+codeName(code), reason))
+// GrantUpload gives grantee owner's S1 grant on the label zg-kv, uncapped.
+func (i *Instance) GrantUpload(owner, grantee sdk.AccountID) {
+	i.run(fmt.Sprintf("grant %s %s", owner, grantee))
 }
 
-// FailStreamCall fails the next stream call with code, acting on nothing,
-// and with a layout Refusal of reason unless it is UNSPECIFIED: a layout
-// gate refusing it.
-func (i *Instance) FailStreamCall(code codes.Code, reason layoutv1.RefusalReason) {
-	i.run(withReason("fail-stream-call "+codeName(code), reason))
-}
+// SettleAge is the fake layout's settle minimum age: a settle of a
+// younger upload decides nothing.
+func (i *Instance) SettleAge(d time.Duration) { i.run(fmt.Sprintf("settle-age %d", d.Milliseconds())) }
 
-// AsOther makes a stream call on stream as OtherAddress: call is accept
-// (AcceptOwnership; address empty), grant-admin (GrantAdmin of address) or
-// offer (OfferOwnership to address), refused as the fake refuses it.
-func (i *Instance) AsOther(call string, stream [16]byte, address string) {
-	line := fmt.Sprintf("other %s %x", call, stream)
-	if address != "" {
-		line += " " + address
-	}
-	i.run(line)
-}
-
-// withReason is a fail line naming reason as the example spells it
-// (not-a-writer), or none for UNSPECIFIED.
-func withReason(line string, reason layoutv1.RefusalReason) string {
-	if reason == layoutv1.RefusalReason_REFUSAL_REASON_UNSPECIFIED {
-		return line
-	}
-	name := strings.TrimPrefix(reason.String(), "REFUSAL_REASON_")
-	return line + " " + strings.ToLower(strings.ReplaceAll(name, "_", "-"))
-}
-
-// PutLine spells Put's line, for OnUpload; key and value are not empty (a
-// line's fields are hex, and an empty one is no field).
-func PutLine(stream [16]byte, key, value []byte) string {
-	return fmt.Sprintf("put %x %x %x", stream, key, value)
-}
-
-// RevokeLine spells Revoke's line, for OnUpload.
-func RevokeLine(stream [16]byte) string { return fmt.Sprintf("revoke %x", stream) }
-
-// codeName is code as the example's lines spell it, in kebab case
-// (failed-precondition), Canceled as tonic spells it.
-func codeName(code codes.Code) string {
-	if code == codes.Canceled {
-		return "cancelled"
-	}
-	var b strings.Builder
-	for j, r := range code.String() {
-		if unicode.IsUpper(r) && j > 0 {
-			b.WriteByte('-')
-		}
-		b.WriteRune(unicode.ToLower(r))
-	}
-	return b.String()
-}
-
-// run sends line and fails the test on an err answer.
-func (i *Instance) run(line string) {
+// Files are the file ids (positions + 1) of owner's available zg-kv files,
+// ascending.
+func (i *Instance) Files(owner sdk.AccountID) []uint64 {
 	i.t.Helper()
-	if err := i.control(line); err != nil {
+	v := i.run("files " + owner.String())
+	if v == "" {
+		return nil
+	}
+	var ids []uint64
+	for _, p := range strings.Split(v, ",") {
+		n, err := strconv.ParseUint(p, 10, 64)
+		if err != nil {
+			i.t.Fatalf("kvexample: files answered %q", v)
+		}
+		ids = append(ids, n+1)
+	}
+	return ids
+}
+
+// UploadMode is how an Uploader's uploads end.
+type UploadMode int
+
+const (
+	// Available: every upload is written and available.
+	Available UploadMode = iota
+	// ReleaseFirst: the first upload is submitted with no chunk written,
+	// so the layout's settle releases it, decided by storage's state and
+	// never by the test's timing; later ones are available.
+	ReleaseFirst
+)
+
+// Uploader is a storage client uploading as Account(k): an upload is a
+// zg-kv file of the owner it names, at file id position + 1, and
+// DeleteLabelled deletes Account(k)'s file of that data hash and id, a
+// file not found counting as deleted. Unlike the control lines, it answers
+// errors, so the SDK may call it from any goroutine.
+func (i *Instance) Uploader(k byte, mode UploadMode) sdk.Uploader {
+	return &uploader{i: i, account: Account(k), mode: mode}
+}
+
+type uploader struct {
+	i       *Instance
+	account sdk.AccountID
+	mode    UploadMode
+	used    atomic.Bool // an upload was sent
+}
+
+func (u *uploader) UploadLabelled(_ context.Context, owner string, label []byte, r io.ReaderAt, size int64) (uint64, error) {
+	if string(label) != kvkeys.Label {
+		return 0, fmt.Errorf("kvexample: label %q: the example uploads only %q", label, kvkeys.Label)
+	}
+	o, err := sdk.ParseAccountID(owner)
+	if err != nil {
+		return 0, fmt.Errorf("kvexample: owner: %w", err)
+	}
+	data, err := io.ReadAll(io.NewSectionReader(r, 0, size))
+	if err != nil {
+		return 0, fmt.Errorf("kvexample: reading the upload: %w", err)
+	}
+	verb := "upload"
+	if !u.used.Swap(true) && u.mode == ReleaseFirst {
+		verb = "submit"
+	}
+	v, err := u.i.control(fmt.Sprintf("%s %s %s %x", verb, o, u.account, data))
+	if err != nil {
+		return 0, fmt.Errorf("kvexample: %w", err)
+	}
+	p, err := strconv.ParseUint(v, 10, 64)
+	if err != nil {
+		return 0, fmt.Errorf("kvexample: %s answered %q", verb, v)
+	}
+	return p + 1, nil
+}
+
+func (u *uploader) DeleteLabelled(_ context.Context, label, dataHash []byte, expectedFileID uint64) error {
+	if string(label) != kvkeys.Label {
+		return fmt.Errorf("kvexample: label %q: the example deletes only %q", label, kvkeys.Label)
+	}
+	v, err := u.i.control(fmt.Sprintf("delete-file %s %x %d", u.account, dataHash, expectedFileID))
+	if err != nil {
+		return fmt.Errorf("kvexample: %w", err)
+	}
+	if v != "deleted" && v != "not-found" {
+		return fmt.Errorf("kvexample: delete-file answered %q", v)
+	}
+	return nil
+}
+
+// run sends line and fails the test on an err answer; it returns the
+// answer's value.
+func (i *Instance) run(line string) string {
+	i.t.Helper()
+	v, err := i.control(line)
+	if err != nil {
 		i.t.Fatalf("kvexample: %v", err)
 	}
+	return v
 }
 
-// control sends one control line and reads its answer: nil for ok, the
-// example's why for err.
-func (i *Instance) control(line string) error {
+// control sends one control line and reads its answer: the value after ok
+// ("" for ok alone), the example's why for err.
+func (i *Instance) control(line string) (string, error) {
 	i.mu.Lock()
 	defer i.mu.Unlock()
 	if _, err := io.WriteString(i.stdin, line+"\n"); err != nil {
-		return fmt.Errorf("sending %q: %w", line, err)
+		return "", fmt.Errorf("sending %q: %w", line, err)
 	}
 	select {
 	case a, ok := <-i.lines:
 		switch {
 		case a == "ok":
-			return nil
+			return "", nil
+		case strings.HasPrefix(a, "ok "):
+			return strings.TrimPrefix(a, "ok "), nil
 		case strings.HasPrefix(a, "err "):
-			return fmt.Errorf("%q: %s", line, strings.TrimPrefix(a, "err "))
+			return "", fmt.Errorf("%q: %s", line, strings.TrimPrefix(a, "err "))
 		case !ok:
-			return fmt.Errorf("%q: the example exited before answering", line)
+			return "", fmt.Errorf("%q: the example exited before answering", line)
 		default:
-			return fmt.Errorf("%q: the example answered %q", line, a)
+			return "", fmt.Errorf("%q: the example answered %q", line, a)
 		}
 	case <-time.After(answerTimeout):
-		return fmt.Errorf("%q: no answer within %v", line, answerTimeout)
+		return "", fmt.Errorf("%q: no answer within %v", line, answerTimeout)
 	}
 }
 

@@ -52,7 +52,7 @@ func TestFileByHash_KeepsEachCopysTickets(t *testing.T) {
 		&layoutv1.FileCopy{FileId: 101, Positions: []uint64{200, 201, 202, 203}, Tickets: []*layoutv1.ReadTicket{tk(200, 4, "c", 9)}})
 	srv.serveByHash(hash, resp)
 
-	f, err := c.FileByHash(context.Background(), hash)
+	f, err := c.FileByHash(context.Background(), hash, nil)
 	if err != nil {
 		t.Fatalf("FileByHash: %v", err)
 	}
@@ -89,7 +89,7 @@ func TestFileByHash_ACopyWithoutTicketsReadsWithout(t *testing.T) {
 		&layoutv1.FileCopy{FileId: 101, Positions: []uint64{20}})
 	srv.serveByHash(hash, resp)
 
-	f, err := c.FileByHash(context.Background(), hash)
+	f, err := c.FileByHash(context.Background(), hash, nil)
 	if err != nil {
 		t.Fatalf("FileByHash: %v", err)
 	}
@@ -107,7 +107,7 @@ func TestFileByHash_AnEmptyFileNeedsNoTickets(t *testing.T) {
 	resp, hash := byHashFile(t, nil, &layoutv1.FileCopy{FileId: 100})
 	srv.serveByHash(hash, resp)
 
-	f, err := c.FileByHash(context.Background(), hash)
+	f, err := c.FileByHash(context.Background(), hash, nil)
 	if err != nil {
 		t.Fatalf("FileByHash: %v", err)
 	}
@@ -139,7 +139,7 @@ func TestFileByHash_DropsUnusableTickets(t *testing.T) {
 		&layoutv1.FileCopy{FileId: 101, Positions: []uint64{30, 31}, Tickets: []*layoutv1.ReadTicket{tk(30, 0, "a", 9), tk(30, 2, "", 9)}})
 	srv.serveByHash(hash, resp)
 
-	f, err := c.FileByHash(context.Background(), hash)
+	f, err := c.FileByHash(context.Background(), hash, nil)
 	if err != nil {
 		t.Fatalf("FileByHash: %v", err)
 	}
@@ -202,7 +202,7 @@ func TestReadRange_SendsTheTicketCoveringEachPosition(t *testing.T) {
 	resp := byHashOf(m)
 	resp.Copies[0].Tickets = []*layoutv1.ReadTicket{tk(m.positions[0], 4, "reservation", later), tk(m.positions[4], 2, "run", later)}
 	srv.serveByHash(hash, resp)
-	f, err := c.FileByHash(context.Background(), hash)
+	f, err := c.FileByHash(context.Background(), hash, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -227,7 +227,7 @@ func TestReadRange_ACopyWithoutTicketsSendsNone(t *testing.T) {
 	conn, srv := startClusterConn(t, 64, s0, s1)
 	c := newTestClient(t, conn, insecureOpts)
 	data, m, hash := rangeFile(t, c, srv)
-	f, err := c.FileByHash(context.Background(), hash)
+	f, err := c.FileByHash(context.Background(), hash, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -261,7 +261,7 @@ func TestReadRange_EachCopySendsItsOwnTickets(t *testing.T) {
 		{FileId: 101, Positions: m.positions, Tickets: []*layoutv1.ReadTicket{tk(m.positions[0], 6, "one", later)}},
 	}
 	srv.serveByHash(hash, resp)
-	f, err := c.FileByHash(context.Background(), hash)
+	f, err := c.FileByHash(context.Background(), hash, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -368,7 +368,7 @@ func ticketedFile(t *testing.T, n, ranges, lookup int, expires time.Time) *ticke
 		Tickets: x.answer(start, lookup, expires, "lookup").Tickets})
 	srv.serveByHash(hash, resp)
 	var err error
-	if x.f, err = x.c.FileByHash(context.Background(), hash); err != nil {
+	if x.f, err = x.c.FileByHash(context.Background(), hash, nil); err != nil {
 		t.Fatal(err)
 	}
 	return x

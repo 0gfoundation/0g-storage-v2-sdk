@@ -2,8 +2,15 @@
   "max_chunk_size": 4194304,
   "max_message_size": 4259840,
   "max_chunks_per_file": 58254,
-  "kv_max_part_size": 1048576,
-  "kv_max_scan_limit": 1000,
+  "max_label_size": 32,
+  "kv_version": 1,
+  "kv_header_size": 76,
+  "kv_stable_prefix": 56,
+  "kv_min_record": 76,
+  "kv_max_record": 67108864,
+  "kv_max_entries": 65536,
   "kv_max_key_size": 1024,
-  "kv_record_version": 1
+  "kv_max_name_size": 256,
+  "kv_max_part_size": 1048576,
+  "kv_max_scan_limit": 1000
 }

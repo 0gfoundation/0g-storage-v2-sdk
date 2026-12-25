@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ethereum/go-ethereum/crypto"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
@@ -544,5 +545,30 @@ func TestUploadRefusesBytesOfAnotherHashBeforeBeginning(t *testing.T) {
 	}
 	if chunkSize, maxFileSize, err := c.Limits(context.Background()); err != nil || chunkSize != 4 || maxFileSize != 1<<30 {
 		t.Fatalf("Limits = %d, %d, %v; want the fake's 4 and 1 GiB", chunkSize, maxFileSize, err)
+	}
+}
+
+// LB-30: UploadLabelled signs every call of the upload over its owner and
+// label: the fake recovers the key's address from the begin's statement over
+// both, and its parts and completion verify against the same. The same bytes
+// unlabelled are another file.
+func TestUploadLabelledSignsOwnerAndLabel(t *testing.T) {
+	f := relayfake.New(t)
+	c := client(t, f.URL(), func(o *Options) { o.PartBytes = 8 })
+	b := data(10, 3)
+	const owner = "0193a8f0-6c1e-7a00-8000-00000000000a"
+	id, err := c.UploadLabelled(context.Background(), owner, []byte("zg-kv"), bytes.NewReader(b), int64(len(b)))
+	if err != nil || id != 1 {
+		t.Fatalf("UploadLabelled = %d, %v; want file 1", id, err)
+	}
+	if got := calls(f); got != "info,begin,part 0,part 2,complete" {
+		t.Fatalf("calls = %s", got)
+	}
+	u := f.Upload(1)
+	if u.User != crypto.PubkeyToAddress(testKey(t).PublicKey) || u.Owner != owner || string(u.Label) != "zg-kv" || !u.Available {
+		t.Fatalf("upload = %s's for %q labelled %q, available %v; want the key's for %s labelled zg-kv, available", u.User, u.Owner, u.Label, u.Available, owner)
+	}
+	if id, _, err := c.UploadFile(context.Background(), bytes.NewReader(b), int64(len(b))); err != nil || id != 2 {
+		t.Fatalf("the same bytes unlabelled = file %d, %v; want file 2", id, err)
 	}
 }

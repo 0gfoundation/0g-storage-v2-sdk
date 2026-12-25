@@ -16,7 +16,9 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"fmt"
+	"hash"
 	"io"
+	"slices"
 )
 
 // Size is the length of every hash in this package.
@@ -94,31 +96,85 @@ type Result struct {
 	Leaves   []Hash
 }
 
+// Hasher hashes a file as its bytes stream through it: each chunk's leaf is
+// taken as the chunk fills, so a value read once is hashed while it is read
+// and no chunk is held. Sum gives the leaves and the data hash of the bytes
+// written so far.
+type Hasher struct {
+	chunkSize int64
+	size      int64
+	leaves    []Hash
+	chunk     hash.Hash // the current chunk's leaf, its 0x00 prefix written
+	filled    int64     // the current chunk's bytes
+}
+
+// NewHasher returns a Hasher cutting chunks of chunkSize bytes.
+func NewHasher(chunkSize int64) (*Hasher, error) {
+	if chunkSize <= 0 {
+		return nil, fmt.Errorf("datahash: chunk size must be positive, got %d", chunkSize)
+	}
+	h := &Hasher{chunkSize: chunkSize, chunk: sha256.New()}
+	h.chunk.Write([]byte{leafPrefix})
+	return h, nil
+}
+
+// Write hashes p as the file's next bytes; it never fails.
+func (h *Hasher) Write(p []byte) (int, error) {
+	n := len(p)
+	for len(p) > 0 {
+		take := min(int64(len(p)), h.chunkSize-h.filled)
+		h.chunk.Write(p[:take])
+		h.filled += take
+		h.size += take
+		p = p[take:]
+		if h.filled == h.chunkSize {
+			h.leaves = append(h.leaves, h.leaf())
+			h.chunk.Reset()
+			h.chunk.Write([]byte{leafPrefix})
+			h.filled = 0
+		}
+	}
+	return n, nil
+}
+
+func (h *Hasher) leaf() Hash {
+	var out Hash
+	h.chunk.Sum(out[:0])
+	return out
+}
+
+// Sum returns the leaves and the data hash of the bytes written, the last
+// chunk possibly shorter. It changes nothing: more bytes may follow.
+func (h *Hasher) Sum() Result {
+	leaves := slices.Clone(h.leaves)
+	if h.filled > 0 {
+		leaves = append(leaves, h.leaf())
+	}
+	if leaves == nil {
+		leaves = []Hash{}
+	}
+	return Result{DataHash: Of(h.chunkSize, h.size, Root(leaves)), Leaves: leaves}
+}
+
 // Compute reads exactly size bytes from r, cut into chunks of chunkSize (the
 // last possibly shorter), and returns their leaves and the data hash. A reader
 // that yields fewer or more bytes than size is an error: the declared size is
 // what is billed, and a hash of other bytes would name another file.
 func Compute(r io.Reader, size, chunkSize int64) (Result, error) {
-	if chunkSize <= 0 {
-		return Result{}, fmt.Errorf("datahash: chunk size must be positive, got %d", chunkSize)
+	h, err := NewHasher(chunkSize)
+	if err != nil {
+		return Result{}, err
 	}
 	if size < 0 {
 		return Result{}, fmt.Errorf("datahash: file size must be non-negative, got %d", size)
 	}
-	leaves := make([]Hash, 0, NumChunks(size, chunkSize))
-	buf := make([]byte, chunkSize)
-	for read := int64(0); read < size; {
-		want := min(chunkSize, size-read)
-		if _, err := io.ReadFull(r, buf[:want]); err != nil {
-			return Result{}, fmt.Errorf("datahash: reader yielded %d bytes, want declared size %d: %w", read, size, err)
-		}
-		leaves = append(leaves, Leaf(buf[:want]))
-		read += want
+	if read, err := io.CopyN(h, r, size); err != nil {
+		return Result{}, fmt.Errorf("datahash: reader yielded %d bytes, want declared size %d: %w", read, size, err)
 	}
 	if extra, _ := io.CopyN(io.Discard, r, 1); extra > 0 {
 		return Result{}, fmt.Errorf("datahash: reader yields more than the declared size %d", size)
 	}
-	return Result{DataHash: Of(chunkSize, size, Root(leaves)), Leaves: leaves}, nil
+	return h.Sum(), nil
 }
 
 // Pack concatenates leaves, 32 bytes each — the wire and storage form.

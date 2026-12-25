@@ -8,8 +8,7 @@ import (
 
 // The testnet's signing domain is the switched deployment's: chain 16602,
 // and a non-zero StoragePayouts in its EIP-55 form, the one copy the client
-// CLI's and kvload's -chain-id and -payouts default to
-// (kv-remote-access-design.md §10.2).
+// CLI's -chain-id and -payouts default to.
 func TestTestnetDomainNamesTheDeployment(t *testing.T) {
 	if TestnetChainID != 16602 {
 		t.Errorf("TestnetChainID = %d, want 16602", TestnetChainID)

@@ -44,7 +44,7 @@ import (
 // not faked. ListFiles answers through
 // onListFiles, GetStanding through onGetStanding and GetPrices through
 // onGetPrices, which a listing, a standing or a prices test sets. Every call
-// to the seven faked RPCs is recorded for assertions; the mu-guarded fields
+// to the seven faked RPCs and to GetFileByHash is recorded for assertions; the mu-guarded fields
 // below are read AND written only through methods that take mu, including the
 // setters tests use to configure hooks after startCluster has already started
 // serving — so configuring a fake from the test goroutine after the server
@@ -83,6 +83,7 @@ type fakeLayout struct {
 	pricesReqs    []*layoutv1.GetPricesRequest
 	onGetPrices   func(*layoutv1.GetPricesRequest) (*layoutv1.GetPricesResponse, error)
 	byHash        map[string]*layoutv1.GetFileByHashResponse // hex data hash -> answer
+	byHashReqs    []*layoutv1.GetFileByHashRequest
 	ticketReqs    []*layoutv1.GetReadTicketsRequest
 	onReadTickets func(*layoutv1.GetReadTicketsRequest) (*layoutv1.GetReadTicketsResponse, error)
 }
@@ -140,12 +141,19 @@ func (s *fakeLayout) serveByHash(hash []byte, resp *layoutv1.GetFileByHashRespon
 
 func (s *fakeLayout) GetFileByHash(_ context.Context, req *layoutv1.GetFileByHashRequest) (*layoutv1.GetFileByHashResponse, error) {
 	s.mu.Lock()
+	s.byHashReqs = append(s.byHashReqs, req)
 	resp := s.byHash[hex.EncodeToString(req.DataHash)]
 	s.mu.Unlock()
 	if resp == nil {
 		return nil, status.Error(codes.NotFound, "fake: no available file has that data hash")
 	}
 	return resp, nil
+}
+
+func (s *fakeLayout) byHashRequests() []*layoutv1.GetFileByHashRequest {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.byHashReqs)
 }
 
 // ListFiles records the call and answers with onListFiles.
@@ -485,7 +493,7 @@ func uploadAs(ctx context.Context, conn grpc.ClientConnInterface, user string, r
 	}
 	c := newClient(layoutv1.NewLayoutServiceClient(conn), placement.New(conn), opts)
 	defer c.Close()
-	id, m, positions, err := c.upload(ctx, user, r, size, nil, nil)
+	id, m, positions, err := c.upload(ctx, user, As{}, r, size, nil)
 	return id, stored{Manifest: m, positions: positions}, err
 }
 
@@ -507,7 +515,7 @@ func readHash(ctx context.Context, conn grpc.ClientConnInterface, dataHash []byt
 	}
 	c := newClient(layoutv1.NewLayoutServiceClient(conn), placement.New(conn), opts)
 	defer c.Close()
-	f, err := c.FileByHash(ctx, dataHash)
+	f, err := c.FileByHash(ctx, dataHash, nil)
 	if err != nil {
 		return err
 	}

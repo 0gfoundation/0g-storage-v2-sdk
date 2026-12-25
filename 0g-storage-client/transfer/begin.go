@@ -14,6 +14,16 @@ import (
 	layoutv1 "github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-common/proto/gen/layoutv1"
 )
 
+// As names whom an upload is made for: Owner, the account the file belongs
+// to and is billed to ("" for the uploader's own account), and Label, the
+// upload's opaque label (nil for none), which joins the dedup key. The layout
+// checks both: a label is at most layout.MaxLabelSize bytes, and an owner
+// other than the uploader's account needs the owner's grant.
+type As struct {
+	Owner string
+	Label []byte
+}
+
 // Begun is what Begin answers: the upload, and what is left of it to write.
 type Begun struct {
 	Upload
@@ -58,12 +68,12 @@ func (u Upload) Positions(moved map[int]uint64) ([]uint64, error) {
 	return positions, nil
 }
 
-// Begin starts the upload of size bytes for user, or resumes it: the step a
-// relayer runs once per upload, never per part. dataHash and leaves are the
-// file's, hashed at the layout's chunk size by whoever holds the file. auth,
-// the user's statement a relayer carries (nil on the user's own upload),
-// rides on the SubmitUpload and on the probe's CompleteUpload. It answers
-// what is left to write:
+// Begin starts the upload of size bytes by user, for as, or resumes it: the
+// step a relayer runs once per upload, never per part. dataHash and leaves
+// are the file's, hashed at the layout's chunk size by whoever holds the
+// file. auth, the user's statement a relayer carries (nil on the user's own
+// upload), rides on the SubmitUpload and on the probe's CompleteUpload. It
+// answers what is left to write:
 //
 //   - a new file is reserved, and every chunk is missing;
 //   - a pending upload of the same content resumes: the layout re-mints the
@@ -92,22 +102,22 @@ func (u Upload) Positions(moved map[int]uint64) ([]uint64, error) {
 // which a large file mostly missing outgrows), and a read of chunk 0's head
 // that fails. Any other failure of the probe or the submit is Begin's error,
 // wrapped: ctx's once ctx is done, else the layout's status and refusal.
-func (c *Client) Begin(ctx context.Context, auth *layoutv1.RelayAuthorization, user string, size int64, dataHash []byte, leaves []datahash.Hash, resume bool, moved map[int]uint64) (Begun, error) {
+func (c *Client) Begin(ctx context.Context, auth *layoutv1.RelayAuthorization, user string, as As, size int64, dataHash []byte, leaves []datahash.Hash, resume bool, moved map[int]uint64) (Begun, error) {
 	if err := c.checkUploader("begin"); err != nil {
 		return Begun{}, err
 	}
-	return c.begin(ctx, auth, user, size, dataHash, leaves, resume, moved, nil)
+	return c.begin(ctx, auth, user, as, size, dataHash, leaves, resume, moved)
 }
 
-// begin is Begin, and with kv set the start of UploadRecord: kv rides on the
-// SubmitUploadRequest, marking the upload as a KV record.
-func (c *Client) begin(ctx context.Context, auth *layoutv1.RelayAuthorization, user string, size int64, dataHash []byte, leaves []datahash.Hash, resume bool, moved map[int]uint64, kv *layoutv1.KVRecordSpec) (Begun, error) {
+// begin is Begin without the uploader check, which UploadFile makes itself.
+func (c *Client) begin(ctx context.Context, auth *layoutv1.RelayAuthorization, user string, as As, size int64, dataHash []byte, leaves []datahash.Hash, resume bool, moved map[int]uint64) (Begun, error) {
 	req := &layoutv1.SubmitUploadRequest{
 		User:          user,
+		Owner:         as.Owner,
+		Label:         as.Label,
 		FileSize:      size,
 		DataHash:      dataHash,
 		ChunkHashes:   datahash.Pack(leaves),
-		Kv:            kv,
 		Authorization: auth,
 	}
 	var resp *layoutv1.SubmitUploadResponse

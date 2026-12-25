@@ -3,12 +3,15 @@ package relaywire
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 
 	"github.com/ethereum/go-ethereum/common"
 
 	"github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-common/object"
+	layoutv1 "github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-common/proto/gen/layoutv1"
 	"github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-common/relayauth"
 )
 
@@ -51,6 +54,27 @@ func TestBeginRequest(t *testing.T) {
 	var req BeginRequest
 	if err := json.Unmarshal([]byte(`{"dataHash":"`+strings.Repeat("ab", 32)+`"}`), &req); err != nil || req.FileSize != nil {
 		t.Errorf("a begin without a size decoded as %+v, %v", req, err)
+	}
+}
+
+// LB-27: a begin names its owner and label only when it has them, the label
+// as lower-case hex; a label in any other spelling is refused.
+func TestBeginRequestOwnerAndLabel(t *testing.T) {
+	size := int64(10)
+	owner := "0193a8f0-6c1e-7a00-8000-00000000000a"
+	got := mustJSON(t, BeginRequest{FileSize: &size, Owner: owner, Label: Label("zg-kv")})
+	if !strings.HasSuffix(got, `"owner":"`+owner+`","label":"7a672d6b76"}`) {
+		t.Errorf("a begin for an owner, labelled = %s", got)
+	}
+	if got := mustJSON(t, BeginRequest{FileSize: &size}); strings.Contains(got, "owner") || strings.Contains(got, "label") {
+		t.Errorf("a begin of one's own, unlabelled = %s, want neither owner nor label", got)
+	}
+	var req BeginRequest
+	if err := json.Unmarshal([]byte(`{"owner":"`+owner+`","label":"7a672d6b76"}`), &req); err != nil || req.Owner != owner || string(req.Label) != "zg-kv" {
+		t.Errorf("decoded %+v, %v; want the owner and the label zg-kv", req, err)
+	}
+	if err := json.Unmarshal([]byte(`{"label":"ZZ"}`), &req); err == nil {
+		t.Error(`the label "ZZ" was read`)
 	}
 }
 
@@ -236,6 +260,39 @@ func TestVisibility(t *testing.T) {
 	}
 }
 
+// GR-26: a grant's body spells its cap as a decimal; a grant answers its
+// grantee, label, cap and when it was made, and a listing its grants, []
+// for none, with more only while it is true; a revoke says whether there
+// was a grant.
+func TestUploadGrantBodies(t *testing.T) {
+	var req GrantRequest
+	if err := json.Unmarshal([]byte(`{"dailyByteCap":"1048576"}`), &req); err != nil || req.DailyByteCap != 1<<20 {
+		t.Errorf("a grant's body decoded as %+v, %v; want the cap 1048576", req, err)
+	}
+	if err := json.Unmarshal([]byte(`{"dailyByteCap":1048576}`), &req); err == nil {
+		t.Error("a cap as a number was read")
+	}
+	owner := "0193a8f0-6c1e-7a00-8000-00000000000b"
+	g := UploadGrant{Grantee: owner, Label: Label("zg-kv"), DailyByteCap: 1 << 20, CreatedAt: 1766000000, UsedToday: 4096}
+	want := `{"grantee":"` + owner + `","label":"7a672d6b76","dailyByteCap":"1048576","createdAt":1766000000,"usedToday":"4096"}`
+	if got := mustJSON(t, g); got != want {
+		t.Errorf("UploadGrant = %s\nwant %s", got, want)
+	}
+	var back UploadGrant
+	if err := json.Unmarshal([]byte(want), &back); err != nil || back.Grantee != owner || string(back.Label) != "zg-kv" || back.UsedToday != 4096 {
+		t.Errorf("decoded %+v, %v; want %+v", back, err, g)
+	}
+	if got := mustJSON(t, UploadGrants{Grants: []UploadGrant{{Grantee: owner}}, More: true}); got != `{"grants":[{"grantee":"`+owner+`","label":"","dailyByteCap":"0","createdAt":0,"usedToday":"0"}],"more":true}` {
+		t.Errorf("a page with more = %s", got)
+	}
+	if got := mustJSON(t, UploadGrants{Grants: []UploadGrant{}}); got != `{"grants":[]}` {
+		t.Errorf("the last page = %s, want no more", got)
+	}
+	if got := mustJSON(t, GrantRevoked{}); got != `{"revoked":false}` {
+		t.Errorf("GrantRevoked = %s", got)
+	}
+}
+
 // A hot ticket's answer spells its provider id as a decimal, and its sizes,
 // its byte cap (after the file's size) and expiry as numbers.
 func TestHotTicket(t *testing.T) {
@@ -290,5 +347,80 @@ func TestStandingPayer(t *testing.T) {
 func TestPricesBody(t *testing.T) {
 	if got, want := mustJSON(t, Prices{13_700, 50_000, 5}), `{"storageMicrosPerTibHour":13700,"hotMicrosPerGib":50000,"replicas":5}`; got != want {
 		t.Errorf("Prices = %s\nwant %s", got, want)
+	}
+}
+
+// LU-17: an upload listing spells its positions as decimals, its chunk
+// hashes in base64, its state active, closing or erasing, each upload's
+// status pending or available, its registry id as 32 lowercase hex digits,
+// and a pending upload's positions as []; it reads back as written.
+func TestUploadListingJSON(t *testing.T) {
+	owner := "0193a8f0-6c1e-7a00-8000-00000000000a"
+	key := "0x00000000000000000000000000000000000000B2"
+	l := UploadListing{Uploads: []ListedUpload{
+		{FileID: 11, StartPos: 10, Status: UploadPending, UploaderAccount: owner, UploaderKey: key, FileSize: 5,
+			DataHash: Hash(common.HexToHash("0x01")), ChunkHashes: []byte("leaf"), SubmittedAt: 1_793_354_400, Positions: []Decimal{}},
+		{FileID: 1 << 60, StartPos: 1<<60 - 1, Status: UploadAvailable, UploaderAccount: owner, UploaderKey: key, FileSize: 8,
+			DataHash: Hash(common.HexToHash("0x02")), ChunkHashes: []byte("leaf"), SubmittedAt: 1_793_354_401, Positions: []Decimal{1<<60 - 1}},
+	}, CompleteThrough: 1 << 60, State: OwnerActive, ErasedThrough: 7, RegistryID: "0102030405060708090a0b0c0d0e0f10"}
+	row := func(id, start, status, hash string, size, at int, positions string) string {
+		return fmt.Sprintf(`{"fileId":%q,"startPos":%q,"status":%q,"uploaderAccount":%q,"uploaderKey":%q,"fileSize":%d,"dataHash":"%s%s",`+
+			`"chunkHashes":"bGVhZg==","submittedAt":%d,"positions":%s}`, id, start, status, owner, key, size, strings.Repeat("0", 63), hash, at, positions)
+	}
+	want := `{"uploads":[` + row("11", "10", "pending", "1", 5, 1793354400, `[]`) + "," +
+		row("1152921504606846976", "1152921504606846975", "available", "2", 8, 1793354401, `["1152921504606846975"]`) +
+		`],"completeThrough":"1152921504606846976","state":"active","erasedThrough":"7","registryId":"0102030405060708090a0b0c0d0e0f10"}`
+	if got := mustJSON(t, l); got != want {
+		t.Fatalf("UploadListing = %s\nwant %s", got, want)
+	}
+	var back UploadListing
+	if err := json.Unmarshal([]byte(want), &back); err != nil || !reflect.DeepEqual(back, l) {
+		t.Errorf("decoded %+v, %v; want %+v", back, err, l)
+	}
+}
+
+// LU-17: a listing names an owner state active, closing or erasing and an
+// upload's status pending or available, and nothing else; its registry id
+// is 32 lowercase hex digits.
+func TestUploadListingNames(t *testing.T) {
+	for s, name := range map[layoutv1.OwnerState]string{layoutv1.OwnerState_OWNER_STATE_ACTIVE: "active",
+		layoutv1.OwnerState_OWNER_STATE_CLOSING: "closing", layoutv1.OwnerState_OWNER_STATE_ERASING: "erasing"} {
+		if got, ok := OwnerStateName(s); !ok || got != name {
+			t.Errorf("OwnerStateName(%v) = %q, %v; want %q", s, got, ok, name)
+		}
+		if got, err := ParseOwnerState(name); err != nil || got != s {
+			t.Errorf("ParseOwnerState(%q) = %v, %v; want %v", name, got, err, s)
+		}
+	}
+	for s, name := range map[layoutv1.FileStatus]string{layoutv1.FileStatus_FILE_STATUS_PENDING: "pending", layoutv1.FileStatus_FILE_STATUS_AVAILABLE: "available"} {
+		if got, ok := UploadStatusName(s); !ok || got != name {
+			t.Errorf("UploadStatusName(%v) = %q, %v; want %q", s, got, ok, name)
+		}
+		if got, err := ParseUploadStatus(name); err != nil || got != s {
+			t.Errorf("ParseUploadStatus(%q) = %v, %v; want %v", name, got, err, s)
+		}
+	}
+	if _, ok := OwnerStateName(layoutv1.OwnerState_OWNER_STATE_UNSPECIFIED); ok {
+		t.Error("an unspecified owner state has a name")
+	}
+	if _, ok := UploadStatusName(layoutv1.FileStatus_FILE_STATUS_UNSPECIFIED); ok {
+		t.Error("an unspecified status has a name")
+	}
+	for _, bad := range []string{"", "Active", "deleted"} {
+		if _, err := ParseOwnerState(bad); err == nil {
+			t.Errorf("ParseOwnerState(%q) read", bad)
+		}
+		if _, err := ParseUploadStatus(bad); err == nil {
+			t.Errorf("ParseUploadStatus(%q) read", bad)
+		}
+	}
+	id := [16]byte{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16}
+	if got, err := ParseRegistryID("0102030405060708090a0b0c0d0e0f10"); err != nil || got != id {
+		t.Errorf("ParseRegistryID = %x, %v; want %x", got, err, id)
+	}
+	for _, bad := range []string{"", "0102030405060708090a0b0c0d0e0f", "0102030405060708090A0B0C0D0E0F10", "0x02030405060708090a0b0c0d0e0f10"} {
+		if _, err := ParseRegistryID(bad); err == nil {
+			t.Errorf("ParseRegistryID(%q) read", bad)
+		}
 	}
 }

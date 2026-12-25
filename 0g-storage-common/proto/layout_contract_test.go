@@ -1,6 +1,7 @@
 package proto_test
 
 import (
+	"slices"
 	"testing"
 
 	"google.golang.org/protobuf/reflect/protoreflect"
@@ -12,7 +13,7 @@ import (
 // code worth a test.
 //
 // A renumbered enum is a silent protocol break: the Go, Rust and TS stubs still
-// compile and typecheck, while a value the layout stored (kv_streams.state) or a
+// compile and typecheck, while a value the layout stored or a
 // conformance vector the SDKs check (testdata/conformance/refusals.json) now
 // names another member. Nothing else in the toolchain catches that — protobuf
 // is deliberately permissive about it, and Go sees only ints. The field pins
@@ -64,26 +65,18 @@ func TestReconfigStateEnumValues(t *testing.T) {
 	}
 }
 
-// V-17: the layout's refusal reasons are wire contract: a client acts on the
+// V-17, RM-31: the layout's refusal reasons are wire contract: a client acts on the
 // reason (give up, wait for the owner to pay, ask for a grant), so a
 // renumbered one would send it the wrong way. The list is exhaustive on
 // purpose: a reason added without a line here fails, the reminder to decide
 // what clients do with it.
 func TestLayoutRefusalReasonEnumValues(t *testing.T) {
 	want := map[string]int32{
-		"REFUSAL_REASON_UNSPECIFIED":        0,
-		"REFUSAL_REASON_RECONFIG_PENDING":   1,
-		"REFUSAL_REASON_STRIPE_DOWN":        2,
-		"REFUSAL_REASON_RETRY_BUDGET":       3,
-		"REFUSAL_REASON_PENDING_CAP":        4,
-		"REFUSAL_REASON_KV_RECORD_CAP":      5,
-		"REFUSAL_REASON_STREAM_UNKNOWN":     6,
-		"REFUSAL_REASON_STREAM_DROPPED":     8,
-		"REFUSAL_REASON_NOT_A_WRITER":       9,
-		"REFUSAL_REASON_RECORD_UNAVAILABLE": 12,
-		"REFUSAL_REASON_FORMAT_VERSION":     13,
-		"REFUSAL_REASON_DECLARATION":        14,
-		"REFUSAL_REASON_RELEASED":           15,
+		"REFUSAL_REASON_UNSPECIFIED":      0,
+		"REFUSAL_REASON_RECONFIG_PENDING": 1,
+		"REFUSAL_REASON_STRIPE_DOWN":      2,
+		"REFUSAL_REASON_RETRY_BUDGET":     3,
+		"REFUSAL_REASON_PENDING_CAP":      4,
 		// A relayer's statement: the relayer maps each to its 401 (relayer-design.md §6.5).
 		"REFUSAL_REASON_AUTHORIZATION_MISSING":  16,
 		"REFUSAL_REASON_AUTHORIZATION_INVALID":  17,
@@ -104,9 +97,12 @@ func TestLayoutRefusalReasonEnumValues(t *testing.T) {
 		// The owner's outside admissions busy: the relayer's 503 with
 		// Retry-After, which a client retries (§7.3).
 		"REFUSAL_REASON_HOT_BUSY": 25,
-		// A key's KV reads past their rate: the instance retries it after its
-		// backoff (private-reads-design.md §11.2).
-		"REFUSAL_REASON_KV_READ_RATE": 26,
+		// LB-04: an upload for another owner without a grant (owner,
+		// uploader account, label): not retried.
+		"REFUSAL_REASON_NO_UPLOAD_GRANT": 30,
+		// GR-19: an upload past its grant's daily byte cap: not retried
+		// before resets_at, the next 00:00 UTC.
+		"REFUSAL_REASON_UPLOAD_GRANT_CAP": 31,
 	}
 	for name, num := range want {
 		got, ok := lv1.RefusalReason_value[name]
@@ -124,6 +120,43 @@ func TestLayoutRefusalReasonEnumValues(t *testing.T) {
 	}
 }
 
+// RM-32: the KV refusals' numbers and names are reserved, so no new reason
+// takes one a deployed peer still reads as a KV refusal.
+func TestLayoutRefusalReasonReservesTheKVValues(t *testing.T) {
+	d := lv1.RefusalReason(0).Descriptor()
+	var nums []int32
+	for i := 0; i < d.ReservedRanges().Len(); i++ {
+		r := d.ReservedRanges().Get(i)
+		for n := r[0]; n <= r[1]; n++ {
+			nums = append(nums, int32(n))
+		}
+	}
+	if want := []int32{5, 6, 8, 9, 12, 13, 14, 15, 26, 27, 28, 29}; !slices.Equal(nums, want) {
+		t.Errorf("reserved values %v, want %v", nums, want)
+	}
+	var names []string
+	for i := 0; i < d.ReservedNames().Len(); i++ {
+		names = append(names, string(d.ReservedNames().Get(i)))
+	}
+	want := []string{"REFUSAL_REASON_ACL_VERSION", "REFUSAL_REASON_DECLARATION", "REFUSAL_REASON_FORMAT_VERSION", "REFUSAL_REASON_KV_LEVEL",
+		"REFUSAL_REASON_KV_READ_RATE", "REFUSAL_REASON_KV_RECORD_CAP", "REFUSAL_REASON_NOT_A_WRITER", "REFUSAL_REASON_RECORD_UNAVAILABLE",
+		"REFUSAL_REASON_RELEASED", "REFUSAL_REASON_STREAM_DROPPED", "REFUSAL_REASON_STREAM_UNKNOWN", "REFUSAL_REASON_TRANSACTION_SETTLED"}
+	if slices.Sort(names); !slices.Equal(names, want) {
+		t.Errorf("reserved names %v, want %v", names, want)
+	}
+}
+
+// RM-33: SubmitUploadRequest's KV record field is reserved by number and name.
+func TestSubmitUploadRequestReservesTheKVField(t *testing.T) {
+	d := (&lv1.SubmitUploadRequest{}).ProtoReflect().Descriptor()
+	if r := d.ReservedRanges(); r.Len() != 1 || r.Get(0) != [2]protoreflect.FieldNumber{5, 6} {
+		t.Errorf("reserved ranges %v, want [5, 6)", r)
+	}
+	if n := d.ReservedNames(); n.Len() != 1 || n.Get(0) != "kv" {
+		t.Errorf("reserved names %v, want [kv]", n)
+	}
+}
+
 // V-17: the Refusal every reasoned refusal of the layout carries, with an
 // account refusal's reason, resets_at and the console, which every account
 // refusal carries.
@@ -136,7 +169,9 @@ func TestLayoutRefusalFields(t *testing.T) {
 // DeleteFile's messages are wire contract: the CLI and the SDKs read every
 // field of the answer, and the layout reads the request by number.
 func TestDeleteFileFields(t *testing.T) {
-	pinFields(t, &lv1.DeleteFileRequest{}, map[string]int32{"user": 1, "data_hash": 2, "authorization": 3})
+	// LB-04: a delete names the file's label and, optionally, its id.
+	pinFields(t, &lv1.DeleteFileRequest{}, map[string]int32{"user": 1, "data_hash": 2, "authorization": 3, "label": 4, "expected_file_id": 5})
+	pinKinds(t, &lv1.DeleteFileRequest{}, map[string]protoreflect.Kind{"label": protoreflect.BytesKind, "expected_file_id": protoreflect.Uint64Kind})
 	pinFields(t, &lv1.DeleteFileResponse{}, map[string]int32{"file_id": 1, "deleted_at": 2, "deleted_now": 3, "erasing": 4})
 }
 
@@ -144,12 +179,68 @@ func TestDeleteFileFields(t *testing.T) {
 // Go, Rust and TS stubs read a statement, the reservation's start and the
 // size cap by number (relayer-design.md §3.2, §9).
 func TestRelayerFields(t *testing.T) {
-	pinFields(t, &lv1.RelayAuthorization{}, map[string]int32{"data_hash": 1, "file_size": 2, "signed_at": 3, "signature": 4})
-	pinFields(t, &lv1.SubmitUploadRequest{}, map[string]int32{"user": 1, "file_size": 2, "data_hash": 3, "chunk_hashes": 4, "kv": 5, "authorization": 6})
+	// LB-04: an Upload statement names its owner and label, a Delete its
+	// label; GR-19: a GrantUpload its grantee and daily byte cap.
+	pinFields(t, &lv1.RelayAuthorization{}, map[string]int32{"data_hash": 1, "file_size": 2, "signed_at": 3, "signature": 4,
+		"owner": 5, "label": 6, "grantee": 7, "daily_byte_cap": 8})
+	pinKinds(t, &lv1.RelayAuthorization{}, map[string]protoreflect.Kind{"owner": protoreflect.StringKind, "label": protoreflect.BytesKind,
+		"grantee": protoreflect.StringKind, "daily_byte_cap": protoreflect.Uint64Kind})
 	pinFields(t, &lv1.NextTokensRequest{}, map[string]int32{"count": 1, "file_id": 2, "authorization": 3})
 	pinFields(t, &lv1.CompleteUploadRequest{}, map[string]int32{"file_id": 1, "positions": 2, "authorization": 3})
-	pinFields(t, &lv1.GetFileResponse{}, map[string]int32{"user": 1, "file_size": 2, "data_hash": 3, "status": 4, "positions": 5, "chunk_hashes": 6, "start_pos": 7, "submitted_at": 8, "available_at": 9})
 	pinFields(t, &lv1.GetLayoutResponse{}, map[string]int32{"epoch": 1, "r": 2, "chunk_size": 3, "segments": 4, "max_file_size": 5})
+}
+
+// LB-04: an upload names its owner ("" = the caller's own account) and its
+// label; field 5, the KV record's, stays reserved.
+func TestSubmitUploadOwnerLabelFields(t *testing.T) {
+	pinFields(t, &lv1.SubmitUploadRequest{}, map[string]int32{"user": 1, "file_size": 2, "data_hash": 3, "chunk_hashes": 4,
+		"authorization": 6, "owner": 7, "label": 8})
+	pinKinds(t, &lv1.SubmitUploadRequest{}, map[string]protoreflect.Kind{"owner": protoreflect.StringKind, "label": protoreflect.BytesKind})
+}
+
+// GR-19: the upload grant RPCs and their messages are wire contract: the
+// relayer, the SDKs and the layout read them by number, and a client calls
+// each method by its name.
+func TestUploadGrantFields(t *testing.T) {
+	methods := lv1.File_layout_v1_layout_proto.Services().ByName("LayoutService").Methods()
+	for name, io := range map[string][2]string{
+		"GrantUpload":      {"GrantUploadRequest", "GrantUploadResponse"},
+		"RevokeUpload":     {"RevokeUploadRequest", "RevokeUploadResponse"},
+		"ListUploadGrants": {"ListUploadGrantsRequest", "ListUploadGrantsResponse"},
+	} {
+		m := methods.ByName(protoreflect.Name(name))
+		if m == nil || string(m.Input().Name()) != io[0] || string(m.Output().Name()) != io[1] {
+			t.Errorf("LayoutService.%s: %v; want (%s) returns (%s)", name, m, io[0], io[1])
+		}
+	}
+	pinFields(t, &lv1.GrantUploadRequest{}, map[string]int32{"user": 1, "grantee": 2, "label": 3, "daily_byte_cap": 4, "authorization": 5})
+	pinKinds(t, &lv1.GrantUploadRequest{}, map[string]protoreflect.Kind{"grantee": protoreflect.StringKind, "label": protoreflect.BytesKind,
+		"daily_byte_cap": protoreflect.Uint64Kind})
+	pinFields(t, &lv1.GrantUploadResponse{}, map[string]int32{"created_at": 1})
+	pinFields(t, &lv1.RevokeUploadRequest{}, map[string]int32{"user": 1, "grantee": 2, "label": 3, "authorization": 4})
+	pinFields(t, &lv1.RevokeUploadResponse{}, map[string]int32{"revoked": 1})
+	pinFields(t, &lv1.ListUploadGrantsRequest{}, map[string]int32{"user": 1, "after_grantee": 2, "after_label": 3, "authorization": 4})
+	pinKinds(t, &lv1.ListUploadGrantsRequest{}, map[string]protoreflect.Kind{"after_grantee": protoreflect.StringKind,
+		"after_label": protoreflect.BytesKind})
+	pinFields(t, &lv1.UploadGrant{}, map[string]int32{"grantee": 1, "label": 2, "daily_byte_cap": 3, "created_at": 4, "used_today": 5})
+	pinKinds(t, &lv1.UploadGrant{}, map[string]protoreflect.Kind{"grantee": protoreflect.StringKind, "label": protoreflect.BytesKind,
+		"daily_byte_cap": protoreflect.Uint64Kind, "created_at": protoreflect.Int64Kind, "used_today": protoreflect.Uint64Kind})
+	pinFields(t, &lv1.ListUploadGrantsResponse{}, map[string]int32{"grants": 1, "more": 2})
+}
+
+// LB-04: a lookup by hash names the label it addresses.
+func TestGetFileByHashFields(t *testing.T) {
+	pinFields(t, &lv1.GetFileByHashRequest{}, map[string]int32{"data_hash": 1, "label": 2})
+	pinKinds(t, &lv1.GetFileByHashRequest{}, map[string]protoreflect.Kind{"label": protoreflect.BytesKind})
+}
+
+// LB-04: a file's answer names its owner, label and uploader, so a relayer
+// rebuilds the Upload statement a continuation carries.
+func TestGetFileResponseOwnerFields(t *testing.T) {
+	pinFields(t, &lv1.GetFileResponse{}, map[string]int32{"user": 1, "file_size": 2, "data_hash": 3, "status": 4, "positions": 5,
+		"chunk_hashes": 6, "start_pos": 7, "submitted_at": 8, "available_at": 9, "owner": 10, "label": 11, "uploader_account": 12})
+	pinKinds(t, &lv1.GetFileResponse{}, map[string]protoreflect.Kind{"owner": protoreflect.StringKind, "label": protoreflect.BytesKind,
+		"uploader_account": protoreflect.StringKind})
 }
 
 // The listing is wire contract: a browser app pages through it with the
@@ -232,9 +323,9 @@ func TestReadGrantFields(t *testing.T) {
 	pinFields(t, &lv1.ReadGrant{}, map[string]int32{"data_hash": 1, "signed_at": 2, "expires_at": 3, "signature": 4, "object": 5})
 }
 
-// The read ticket a hot node or a KV instance presents is wire contract: the
-// layout, the hot nodes, the KV instance and the SDKs read it by number
-// (private-reads-design.md §10.2, §13.1).
+// The read ticket a hot node presents is wire contract: the layout, the hot
+// nodes and the SDKs read it by number (private-reads-design.md §10.2,
+// §13.1).
 func TestReadTicketFields(t *testing.T) {
 	pinFields(t, &lv1.ReadTicket{}, map[string]int32{"start_pos": 1, "count": 2, "token": 3, "expires_at": 4})
 }
@@ -246,8 +337,8 @@ func TestFileCopyFields(t *testing.T) {
 	pinFields(t, &lv1.FileCopy{}, map[string]int32{"file_id": 1, "positions": 2, "tickets": 3})
 }
 
-// GetReadTickets' messages are wire contract: the hot nodes, the KV instance
-// and the layout read them by number (private-reads-design.md §10.3, §13.1).
+// GetReadTickets' messages are wire contract: the hot nodes and the layout
+// read them by number (private-reads-design.md §10.3, §13.1).
 func TestGetReadTicketsFields(t *testing.T) {
 	pinFields(t, &lv1.GetReadTicketsRequest{}, map[string]int32{"file_id": 1, "data_hash": 2, "position": 3})
 	pinFields(t, &lv1.GetReadTicketsResponse{}, map[string]int32{"tickets": 1})
@@ -274,4 +365,89 @@ func TestVisibilityFields(t *testing.T) {
 func TestEndReadGrantsFields(t *testing.T) {
 	pinFields(t, &lv1.EndReadGrantsRequest{}, map[string]int32{"user": 1, "data_hash": 2, "authorization": 3})
 	pinFields(t, &lv1.EndReadGrantsResponse{}, map[string]int32{"file_id": 1, "grants_cutoff": 2})
+}
+
+// LU-01: the listing a log reader walks is wire contract: the KV node, the
+// relayer, the SDKs and the layout read its fields by number, and a reader
+// branches on the owner's state by its enum value.
+func TestListUploadsFields(t *testing.T) {
+	m := lv1.File_layout_v1_layout_proto.Services().ByName("LayoutService").Methods().ByName("ListUploads")
+	if m == nil || m.Input().Name() != "ListUploadsRequest" || m.Output().Name() != "ListUploadsResponse" {
+		t.Errorf("LayoutService.ListUploads: %v; want (ListUploadsRequest) returns (ListUploadsResponse)", m)
+	}
+	want := map[string]int32{"OWNER_STATE_UNSPECIFIED": 0, "OWNER_STATE_ACTIVE": 1, "OWNER_STATE_CLOSING": 2, "OWNER_STATE_ERASING": 3}
+	for name, num := range want {
+		if got, ok := lv1.OwnerState_value[name]; !ok || got != num {
+			t.Errorf("OwnerState_%s = %d (present %v), want %d", name, got, ok, num)
+		}
+	}
+	if len(lv1.OwnerState_value) != len(want) {
+		t.Errorf("OwnerState has %d values, this test knows %d", len(lv1.OwnerState_value), len(want))
+	}
+	pinFields(t, &lv1.ListUploadsRequest{}, map[string]int32{"user": 1, "owner": 2, "label": 3, "from_position": 4, "limit": 5,
+		"authorization": 6})
+	pinKinds(t, &lv1.ListUploadsRequest{}, map[string]protoreflect.Kind{"user": protoreflect.StringKind, "owner": protoreflect.StringKind,
+		"label": protoreflect.BytesKind, "from_position": protoreflect.Uint64Kind, "limit": protoreflect.Uint32Kind,
+		"authorization": protoreflect.MessageKind})
+	pinFields(t, &lv1.ListedUpload{}, map[string]int32{"file_id": 1, "start_pos": 2, "status": 3, "uploader_account": 4,
+		"uploader_key": 5, "file_size": 6, "data_hash": 7, "chunk_hashes": 8, "submitted_at": 9, "positions": 10})
+	pinKinds(t, &lv1.ListedUpload{}, map[string]protoreflect.Kind{"file_id": protoreflect.Uint64Kind, "start_pos": protoreflect.Uint64Kind,
+		"status": protoreflect.EnumKind, "uploader_account": protoreflect.StringKind, "uploader_key": protoreflect.StringKind,
+		"file_size": protoreflect.Int64Kind, "data_hash": protoreflect.BytesKind, "chunk_hashes": protoreflect.BytesKind,
+		"submitted_at": protoreflect.Int64Kind})
+	pinRepeated(t, &lv1.ListedUpload{}, "positions", protoreflect.Uint64Kind)
+	pinFields(t, &lv1.ListUploadsResponse{}, map[string]int32{"uploads": 1, "complete_through": 2, "state": 3, "erased_through": 4,
+		"registry_id": 5})
+	pinKinds(t, &lv1.ListUploadsResponse{}, map[string]protoreflect.Kind{"complete_through": protoreflect.Uint64Kind,
+		"state": protoreflect.EnumKind, "erased_through": protoreflect.Uint64Kind, "registry_id": protoreflect.BytesKind})
+	pinRepeated(t, &lv1.ListUploadsResponse{}, "uploads", protoreflect.MessageKind)
+	fields := (&lv1.ListedUpload{}).ProtoReflect().Descriptor().Fields()
+	if e := fields.ByName("status").Enum(); e == nil || e.Name() != "FileStatus" {
+		t.Errorf("ListedUpload.status is %v, want a FileStatus", e)
+	}
+	if e := (&lv1.ListUploadsResponse{}).ProtoReflect().Descriptor().Fields().ByName("state").Enum(); e == nil || e.Name() != "OwnerState" {
+		t.Errorf("ListUploadsResponse.state is %v, want an OwnerState", e)
+	}
+}
+
+// ST-09: settling an upload and dropping a restore's hole uploads are wire
+// contract: a KV node branches on the settle result by its enum value and
+// waits wait_ms, and layoutctl pages DropHoleUploads by its cursor.
+func TestSettleAndDropHoleFields(t *testing.T) {
+	methods := lv1.File_layout_v1_layout_proto.Services().ByName("LayoutService").Methods()
+	for name, io := range map[string][2]string{
+		"SettleUpload":    {"SettleUploadRequest", "SettleUploadResponse"},
+		"DropHoleUploads": {"DropHoleUploadsRequest", "DropHoleUploadsResponse"},
+	} {
+		m := methods.ByName(protoreflect.Name(name))
+		if m == nil || string(m.Input().Name()) != io[0] || string(m.Output().Name()) != io[1] {
+			t.Errorf("LayoutService.%s: %v; want (%s) returns (%s)", name, m, io[0], io[1])
+		}
+	}
+	want := map[string]int32{"SETTLE_RESULT_UNSPECIFIED": 0, "SETTLE_RESULT_AVAILABLE": 1, "SETTLE_RESULT_RELEASED": 2,
+		"SETTLE_RESULT_TOO_YOUNG": 3, "SETTLE_RESULT_GONE": 4}
+	for name, num := range want {
+		if got, ok := lv1.SettleResult_value[name]; !ok || got != num {
+			t.Errorf("SettleResult_%s = %d (present %v), want %d", name, got, ok, num)
+		}
+	}
+	if len(lv1.SettleResult_value) != len(want) {
+		t.Errorf("SettleResult has %d values, this test knows %d", len(lv1.SettleResult_value), len(want))
+	}
+	pinFields(t, &lv1.SettleUploadRequest{}, map[string]int32{"file_id": 1})
+	pinKinds(t, &lv1.SettleUploadRequest{}, map[string]protoreflect.Kind{"file_id": protoreflect.Uint64Kind})
+	pinFields(t, &lv1.SettleUploadResponse{}, map[string]int32{"result": 1, "wait_ms": 2})
+	pinKinds(t, &lv1.SettleUploadResponse{}, map[string]protoreflect.Kind{"result": protoreflect.EnumKind,
+		"wait_ms": protoreflect.Uint64Kind})
+	if e := (&lv1.SettleUploadResponse{}).ProtoReflect().Descriptor().Fields().ByName("result").Enum(); e == nil || e.Name() != "SettleResult" {
+		t.Errorf("SettleUploadResponse.result is %v, want a SettleResult", e)
+	}
+	pinFields(t, &lv1.DropHoleUploadsRequest{}, map[string]int32{"after_file_id": 1, "limit": 2})
+	pinKinds(t, &lv1.DropHoleUploadsRequest{}, map[string]protoreflect.Kind{"after_file_id": protoreflect.Uint64Kind,
+		"limit": protoreflect.Uint32Kind})
+	pinFields(t, &lv1.DropHoleUploadsResponse{}, map[string]int32{"dropped": 1, "unprobed": 2, "next_after_file_id": 3, "done": 4})
+	pinRepeated(t, &lv1.DropHoleUploadsResponse{}, "dropped", protoreflect.Uint64Kind)
+	pinRepeated(t, &lv1.DropHoleUploadsResponse{}, "unprobed", protoreflect.Uint64Kind)
+	pinKinds(t, &lv1.DropHoleUploadsResponse{}, map[string]protoreflect.Kind{"next_after_file_id": protoreflect.Uint64Kind,
+		"done": protoreflect.BoolKind})
 }

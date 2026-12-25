@@ -6,7 +6,14 @@
 package proto_test
 
 import (
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
+
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/reflect/protoreflect"
 
 	sv1 "github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-common/proto/gen/storagev1"
 )
@@ -80,8 +87,8 @@ func TestRefusalFields(t *testing.T) {
 	pinFields(t, &sv1.Refusal{}, map[string]int32{"reason": 1, "retry": 2, "current_epoch": 3})
 }
 
-// A Read carries its ticket by number: the hot nodes, the KV instance and the
-// clients set it, and the node reads it (private-reads-design.md §10.4).
+// A Read carries its ticket by number: the hot nodes and the clients set it,
+// and the node reads it (private-reads-design.md §10.4).
 func TestReadRequestFields(t *testing.T) {
 	pinFields(t, &sv1.ReadRequest{}, map[string]int32{"epoch": 1, "position": 2, "ticket": 3})
 }
@@ -93,4 +100,72 @@ func TestGetMetadataFields(t *testing.T) {
 	pinFields(t, &sv1.GetMetadataResponse{}, map[string]int32{
 		"epoch": 1, "tail": 2, "used_bytes": 3, "quota_bytes": 4, "read_protocol": 5, "now": 6,
 	})
+}
+
+// RM-05: buf generate never deletes, so a removed proto's stubs would stay
+// and still build: every package under gen/ is one proto directory's.
+func TestGenHoldsOneDirPerProto(t *testing.T) {
+	entries, err := os.ReadDir("gen")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stubs []string
+	for _, e := range entries {
+		stubs = append(stubs, e.Name())
+	}
+	protos, err := filepath.Glob("*/v*/*.proto")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var want []string
+	for _, p := range protos {
+		want = append(want, strings.ReplaceAll(filepath.Dir(p), "/", ""))
+	}
+	slices.Sort(want)
+	want = slices.Compact(want)
+	if !slices.Equal(stubs, want) {
+		t.Errorf("gen/ holds %v, the protos are %v: delete a removed proto's stubs by hand", stubs, want)
+	}
+}
+
+// pinFields checks m's fields are exactly want, by name and number.
+func pinFields(t *testing.T, m proto.Message, want map[string]int32) {
+	t.Helper()
+	d := m.ProtoReflect().Descriptor()
+	fields := d.Fields()
+	for name, num := range want {
+		f := fields.ByTextName(name)
+		if f == nil {
+			t.Errorf("%s.%s is missing", d.Name(), name)
+			continue
+		}
+		if int32(f.Number()) != num {
+			t.Errorf("%s.%s = field %d, want %d", d.Name(), name, f.Number(), num)
+		}
+	}
+	if fields.Len() != len(want) {
+		t.Errorf("%s has %d fields, this test knows %d: decide what every reader does with the new one, then list it",
+			d.Name(), fields.Len(), len(want))
+	}
+}
+
+// pinKinds checks each of want's fields of m has its kind, singular.
+func pinKinds(t *testing.T, m proto.Message, want map[string]protoreflect.Kind) {
+	t.Helper()
+	d := m.ProtoReflect().Descriptor()
+	for name, kind := range want {
+		f := d.Fields().ByTextName(name)
+		if f == nil || f.Kind() != kind || f.Cardinality() == protoreflect.Repeated {
+			t.Errorf("%s.%s is %v, want a singular %v", d.Name(), name, f, kind)
+		}
+	}
+}
+
+// pinRepeated checks m's field name is a repeated field of kind.
+func pinRepeated(t *testing.T, m proto.Message, name string, kind protoreflect.Kind) {
+	t.Helper()
+	d := m.ProtoReflect().Descriptor()
+	if f := d.Fields().ByTextName(name); f == nil || f.Kind() != kind || f.Cardinality() != protoreflect.Repeated {
+		t.Errorf("%s.%s is %v, want a repeated %v", d.Name(), name, f, kind)
+	}
 }

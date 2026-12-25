@@ -290,3 +290,65 @@ func TestListingCarriesVisibility(t *testing.T) {
 		}
 	}
 }
+
+// send makes method on path with body and the given headers, answering its
+// status.
+func send(t *testing.T, r *Relayer, method, path string, body []byte, header map[string]string) int {
+	t.Helper()
+	req, _ := http.NewRequest(method, r.URL()+path, bytes.NewReader(body))
+	for k, v := range header {
+		req.Header.Set(k, v)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	return resp.StatusCode
+}
+
+// LB-30: a begin is verified against the Upload statement over the owner and
+// label its body names, and a delete against the Delete statement over its
+// query's label: a statement signed without them recovers to another signer,
+// whose upload is another file and who holds nothing to delete.
+func TestOwnerAndLabelAreVerified(t *testing.T) {
+	r := New(t)
+	k, _ := crypto.GenerateKey()
+	me := crypto.PubkeyToAddress(k.PublicKey)
+	owner, label := "0193a8f0-6c1e-7a00-8000-00000000000a", []byte("zg-kv")
+	sum, _ := datahash.Compute(bytes.NewReader([]byte("abcd")), 4, r.ChunkSize)
+	h, size, now := common.Hash(sum.DataHash), int64(4), uint64(time.Now().Unix())
+	body, _ := json.Marshal(relaywire.BeginRequest{FileSize: &size, DataHash: relaywire.Hash(h[:]), ChunkHashes: datahash.Pack(sum.Leaves),
+		Owner: owner, Label: label})
+	signed := relayauth.Statement{Kind: relayauth.Upload, Owner: owner, Label: label, DataHash: h, FileSize: 4, SignedAt: now}
+	unlabelled := relayauth.Statement{Kind: relayauth.Upload, DataHash: h, FileSize: 4, SignedAt: now}
+	for _, st := range []relayauth.Statement{signed, unlabelled} {
+		if code := send(t, r, http.MethodPost, "/v1/uploads", body, signedHeaders(t, k, st)); code != 200 {
+			t.Fatalf("begin = %d", code)
+		}
+	}
+	if u := r.Upload(1); u.User != me || u.Owner != owner || !bytes.Equal(u.Label, label) {
+		t.Fatalf("upload 1 = %+v; want %s's, for %s, labelled %q", u, me, owner, label)
+	}
+	if u := r.Upload(2); u == nil || u.User == me {
+		t.Fatalf("upload 2 = %+v; want another signer's file", u)
+	}
+	path := "/v1/files/" + hex.EncodeToString(h[:]) + "?label=" + hex.EncodeToString(label)
+	del := relayauth.Statement{Kind: relayauth.Delete, Label: label, DataHash: h, SignedAt: now}
+	for _, tc := range []struct {
+		path string
+		st   relayauth.Statement
+		want int
+	}{
+		{path, relayauth.Statement{Kind: relayauth.Delete, DataHash: h, SignedAt: now}, 404},
+		{path + "&expectedFileId=2", del, 404},
+		{path + "&expectedFileId=1", del, 200},
+	} {
+		if code := send(t, r, http.MethodDelete, tc.path, nil, signedHeaders(t, k, tc.st)); code != tc.want {
+			t.Errorf("DELETE %s = %d, want %d", tc.path, code, tc.want)
+		}
+	}
+	if u := r.Upload(1); !u.Deleted {
+		t.Fatalf("upload 1 = %+v; want it deleted", u)
+	}
+}

@@ -1,97 +1,59 @@
 {
-  "keys": {
-    "streams": [
-      {
-        "creator": "0x5aaeb6053f3e94c9b9a09f33669435e7ef1beaed",
-        "name": "accounts",
-        "id": "68f3eb703d134806d6535f6fdc1187a4"
-      },
-      {
-        "creator": "0x5aaeb6053f3e94c9b9a09f33669435e7ef1beaed",
-        "name": "",
-        "id": "793f88740e3ced5d3b007ab91feb3feb"
-      },
-      {
-        "creator": "0x5aaeb6053f3e94c9b9a09f33669435e7ef1beaed",
-        "name": "nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn",
-        "id": "4a63af208665270fd3917c131fb26a9f"
-      },
-      {
-        "creator": "0x00000000000000000000000000000000000000a1",
-        "name": "accounts",
-        "id": "c8bf3bf29848a9690f03d22861e71357"
-      },
-      {
-        "creator": "0x00000000000000000000000000000000000000a1",
-        "name": "",
-        "id": "18dcd435bf7d1820085f6c46d587cae6"
-      },
-      {
-        "creator": "0x00000000000000000000000000000000000000a1",
-        "name": "nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn",
-        "id": "56c5621dcb9a1dd605a61a7334aac429"
-      }
-    ],
-    "key_hashes": [
-      {
-        "key": "61",
-        "hash": "3ac225168df54212a25c1c01fd35bebf"
-      },
-      {
-        "key": "0708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fafbfcfdfeff000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fafbfcfdfeff000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fafbfcfdfeff000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fafbfcfdfeff00010203040506",
-        "hash": "58d96eda4183610d4f31fa7e380c82b5"
-      }
-    ],
-    "cache_keys": [
-      {
-        "stream": "01010101010101010101010101010101",
-        "key_hash": "3ac225168df54212a25c1c01fd35bebf",
-        "cache_key": "c19c787bba90bcafbe784f4b2fb6c61f23eb863d8c7f9e5610a2a2ada29add0e"
-      },
-      {
-        "stream": "01010101010101010101010101010101",
-        "key_hash": "b5553de315e0edf504d9150af82dafa5",
-        "cache_key": "3cc28a8e5aeb01e45a67753ef58945ed2af63e39e5cacfd610c07332d1646c09"
-      },
-      {
-        "stream": "02020202020202020202020202020202",
-        "key_hash": "3ac225168df54212a25c1c01fd35bebf",
-        "cache_key": "268b4b084997d697b2fad67d9d07f385409cf1413393e31aed4f947ce682f74d"
-      },
-      {
-        "stream": "02020202020202020202020202020202",
-        "key_hash": "b5553de315e0edf504d9150af82dafa5",
-        "cache_key": "54663b56ecdc59e67c88df2e94ba4b58313deb6f48020bd67f8efac586fc1731"
-      }
-    ],
-    "write_keys_hashes": [
-      {
-        "cache_keys": [],
-        "hash": "c5d2460186f7233c927e7db2dcc703c0e500b653ca82273b7bfad8045d85a470"
-      },
-      {
-        "cache_keys": [
-          "268b4b084997d697b2fad67d9d07f385409cf1413393e31aed4f947ce682f74d"
-        ],
-        "hash": "7ace9bdd458766385ff73586cbf22b189a4419e4cb7820ba6dc55414c44fda3a"
-      },
-      {
-        "cache_keys": [
-          "54663b56ecdc59e67c88df2e94ba4b58313deb6f48020bd67f8efac586fc1731",
-          "c19c787bba90bcafbe784f4b2fb6c61f23eb863d8c7f9e5610a2a2ada29add0e",
-          "54663b56ecdc59e67c88df2e94ba4b58313deb6f48020bd67f8efac586fc1731"
-        ],
-        "hash": "aeef0d66e6b6b3128178da8723c9946624728b43080912568b2e0a4e7ee90f30"
-      },
-      {
-        "cache_keys": [
-          "54663b56ecdc59e67c88df2e94ba4b58313deb6f48020bd67f8efac586fc1731",
-          "268b4b084997d697b2fad67d9d07f385409cf1413393e31aed4f947ce682f74d",
-          "3cc28a8e5aeb01e45a67753ef58945ed2af63e39e5cacfd610c07332d1646c09",
-          "c19c787bba90bcafbe784f4b2fb6c61f23eb863d8c7f9e5610a2a2ada29add0e"
-        ],
-        "hash": "69cbc09b59779de832df7203adc50df19a6dfa46e4bc2c8e886b0008c4f6a1f6"
-      }
-    ]
-  }
+  "label": "zg-kv",
+  "accounts": [
+    {
+      "text": "01938a8e-0000-7000-8000-000000000001",
+      "hex": "0x01938a8e000070008000000000000001"
+    },
+    {
+      "text": "00000000-0000-0000-0000-000000000000",
+      "hex": "0x00000000000000000000000000000000"
+    },
+    {
+      "text": "ffffffff-ffff-ffff-ffff-ffffffffffff",
+      "hex": "0xffffffffffffffffffffffffffffffff"
+    }
+  ],
+  "streams": [
+    {
+      "owner": "01938a8e-0000-7000-8000-000000000001",
+      "name": "0x6f7264657273",
+      "id": "0xb474489c7d5619e847fb6c52aec775e0ffb6132329ada20d39c09ba191258b98"
+    },
+    {
+      "owner": "01938a8e-0000-7000-8000-000000000001",
+      "name": "0x61",
+      "id": "0xff728d4f3907d95fa45242c700c4b7897c16901a383c430bf8450146ad49318c"
+    },
+    {
+      "owner": "01938a8e-0000-7000-8000-000000000001",
+      "name": "0x6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e",
+      "id": "0x651dd22f61e2d725b7c94af6b33053b94ebd7438b8ad249fff96af49c8ae8f4c"
+    },
+    {
+      "owner": "01938a8e-0000-7000-8000-000000000001",
+      "name": "0x610062",
+      "id": "0x43e1b13eaa35616cdcfa1fbf2ce7ad97b1501c11b467aff063e55d26ece5901f"
+    },
+    {
+      "owner": "00000000-0000-0000-0000-000000000000",
+      "name": "0x6f7264657273",
+      "id": "0x33e8a0fd1b67adbedb19a3adb03b6e49ff1a82742a1350ae5d4e80f75a055b1e"
+    },
+    {
+      "owner": "00000000-0000-0000-0000-000000000000",
+      "name": "0x61",
+      "id": "0x4b3c60ea32ac39ab20b329a444edb69319759e43959753860b54d6400168e37c"
+    },
+    {
+      "owner": "00000000-0000-0000-0000-000000000000",
+      "name": "0x6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e",
+      "id": "0x04e1622c13c881a04c69bc03e77b494c55c3f429be537ab97d7fec6b08fc742a"
+    },
+    {
+      "owner": "00000000-0000-0000-0000-000000000000",
+      "name": "0x610062",
+      "id": "0x8d2d3584406383af8e9400b749b44b97114c474bece24d0fa9f0bdc7fc8b9bb1"
+    }
+  ]
 }

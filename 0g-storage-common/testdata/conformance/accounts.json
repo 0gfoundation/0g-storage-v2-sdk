@@ -36,5 +36,14 @@
       "message": "localhost:5173 wants you to sign in with your Ethereum account:\n0x2c7536E3605D9C16a7a3D7b1898e529396a65c23\n\nSign in to the 0G account service to register a storage key.\n\nURI: http://localhost:5173\nVersion: 1\nChain ID: 31337\nNonce: 0123456789abcdef0123456789abcdef\nIssued At: 2027-03-01T00:00:00Z",
       "signature": "0x0cac7925a5099001ccd2b3a786f7593c6e24c05c7a41ad0a4a9670d11a9e2d3e2ba1e7c358cc43757b7ca7a40201b85e59734c723ad7d5d9950ad6e6bab642551b"
     }
-  ]
+  ],
+  "product_call": {
+    "key": "0x4c0883a69102937d6231471b5dbb6204fe5129617082792ae468d01a3f362318",
+    "method": "GET",
+    "uri": "/v1/keys/0x2c7536e3605d9c16a7a3d7b1898e529396a65c23",
+    "timestamp": "1800000000",
+    "body": "",
+    "signing_string": "0g-account|GET|/v1/keys/0x2c7536e3605d9c16a7a3d7b1898e529396a65c23|1800000000|e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "signature": "0x5d0a99f81894771b2184b164eb8e958ddb78aa7da19a89599cf673a3cb806f3208ab3d676560b2dcb3169e06f9e7af674997debc32d95b2f6a76cfd5b3daacbe1b"
+  }
 }

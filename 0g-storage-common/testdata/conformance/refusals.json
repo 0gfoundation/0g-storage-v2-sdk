@@ -33,46 +33,6 @@
       "status": "08081214726566757365643a2070656e64696e672d6361701a2b0a25747970652e676f6f676c65617069732e636f6d2f6c61796f75742e76312e5265667573616c12020804"
     },
     {
-      "name": "kv-record-cap",
-      "code": 8,
-      "message": "refused: kv-record-cap",
-      "reason": "REFUSAL_REASON_KV_RECORD_CAP",
-      "retry": false,
-      "status": "08081216726566757365643a206b762d7265636f72642d6361701a2b0a25747970652e676f6f676c65617069732e636f6d2f6c61796f75742e76312e5265667573616c12020805"
-    },
-    {
-      "name": "stream-unknown",
-      "code": 5,
-      "message": "refused: stream-unknown",
-      "reason": "REFUSAL_REASON_STREAM_UNKNOWN",
-      "retry": false,
-      "status": "08051217726566757365643a2073747265616d2d756e6b6e6f776e1a2b0a25747970652e676f6f676c65617069732e636f6d2f6c61796f75742e76312e5265667573616c12020806"
-    },
-    {
-      "name": "stream-dropped",
-      "code": 9,
-      "message": "refused: stream-dropped",
-      "reason": "REFUSAL_REASON_STREAM_DROPPED",
-      "retry": false,
-      "status": "08091217726566757365643a2073747265616d2d64726f707065641a2b0a25747970652e676f6f676c65617069732e636f6d2f6c61796f75742e76312e5265667573616c12020808"
-    },
-    {
-      "name": "not-a-writer",
-      "code": 7,
-      "message": "refused: not-a-writer",
-      "reason": "REFUSAL_REASON_NOT_A_WRITER",
-      "retry": false,
-      "status": "08071215726566757365643a206e6f742d612d7772697465721a2b0a25747970652e676f6f676c65617069732e636f6d2f6c61796f75742e76312e5265667573616c12020809"
-    },
-    {
-      "name": "released",
-      "code": 9,
-      "message": "refused: released",
-      "reason": "REFUSAL_REASON_RELEASED",
-      "retry": false,
-      "status": "08091211726566757365643a2072656c65617365641a2b0a25747970652e676f6f676c65617069732e636f6d2f6c61796f75742e76312e5265667573616c1202080f"
-    },
-    {
       "name": "authorization-missing",
       "code": 7,
       "message": "refused: authorization-missing",
@@ -145,12 +105,12 @@
       "status": "080e1211726566757365643a20686f742d627573791a2d0a25747970652e676f6f676c65617069732e636f6d2f6c61796f75742e76312e5265667573616c120408191001"
     },
     {
-      "name": "kv-read-rate",
-      "code": 8,
-      "message": "refused: kv-read-rate",
-      "reason": "REFUSAL_REASON_KV_READ_RATE",
-      "retry": true,
-      "status": "08081215726566757365643a206b762d726561642d726174651a2d0a25747970652e676f6f676c65617069732e636f6d2f6c61796f75742e76312e5265667573616c1204081a1001"
+      "name": "no-upload-grant",
+      "code": 7,
+      "message": "refused: no-upload-grant",
+      "reason": "REFUSAL_REASON_NO_UPLOAD_GRANT",
+      "retry": false,
+      "status": "08071218726566757365643a206e6f2d75706c6f61642d6772616e741a2b0a25747970652e676f6f676c65617069732e636f6d2f6c61796f75742e76312e5265667573616c1202081e"
     },
     {
       "name": "account-no-funds",
@@ -184,17 +144,6 @@
       "status": "080e121c726566757365643a206163636f756e742d756e617661696c61626c651a5b0a25747970652e676f6f676c65617069732e636f6d2f6c61796f75742e76312e5265667573616c1232081510011a136163636f756e745f756e617661696c61626c652a1768747470733a2f2f636f6e736f6c652e6578616d706c65"
     },
     {
-      "name": "account-writer-cap",
-      "code": 8,
-      "message": "refused: account-writer-cap",
-      "reason": "REFUSAL_REASON_ACCOUNT",
-      "account_reason": "writer_cap",
-      "resets_at": 1764460800,
-      "console_url": "https://console.example",
-      "retry": false,
-      "status": "0808121b726566757365643a206163636f756e742d7772697465722d6361701a560a25747970652e676f6f676c65617069732e636f6d2f6c61796f75742e76312e5265667573616c122d08151a0a7772697465725f636170208092aec9062a1768747470733a2f2f636f6e736f6c652e6578616d706c65"
-    },
-    {
       "name": "account-lookup-rate",
       "code": 8,
       "message": "refused: account-lookup-rate",
@@ -205,20 +154,13 @@
       "status": "0808121c726566757365643a206163636f756e742d6c6f6f6b75702d726174651a530a25747970652e676f6f676c65617069732e636f6d2f6c61796f75742e76312e5265667573616c122a081510011a0b6c6f6f6b75705f726174652a1768747470733a2f2f636f6e736f6c652e6578616d706c65"
     },
     {
-      "name": "kv-call-expired",
-      "code": 16,
-      "message": "signature expired; correct the clock from date",
-      "reason": "REFUSAL_REASON_AUTHORIZATION_EXPIRED",
+      "name": "upload-grant-cap",
+      "code": 8,
+      "message": "refused: upload-grant-cap",
+      "reason": "REFUSAL_REASON_UPLOAD_GRANT_CAP",
+      "resets_at": 1767225600,
       "retry": false,
-      "status": "0810122e7369676e617475726520657870697265643b20636f72726563742074686520636c6f636b2066726f6d20646174651a2b0a25747970652e676f6f676c65617069732e636f6d2f6c61796f75742e76312e5265667573616c12020812"
-    },
-    {
-      "name": "kv-call-mismatch",
-      "code": 16,
-      "message": "signed for another instance; see x-0g-instance",
-      "reason": "REFUSAL_REASON_AUTHORIZATION_MISMATCH",
-      "retry": false,
-      "status": "0810122e7369676e656420666f7220616e6f7468657220696e7374616e63653b2073656520782d30672d696e7374616e63651a2b0a25747970652e676f6f676c65617069732e636f6d2f6c61796f75742e76312e5265667573616c12020813"
+      "status": "08081219726566757365643a2075706c6f61642d6772616e742d6361701a310a25747970652e676f6f676c65617069732e636f6d2f6c61796f75742e76312e5265667573616c1208081f2080f2d6ca06"
     },
     {
       "name": "authorization-mismatch-changed-at",

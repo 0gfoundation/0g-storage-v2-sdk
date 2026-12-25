@@ -72,7 +72,7 @@ func TestDeleteFileReportsTheLayoutsAnswer(t *testing.T) {
 		{err: status.Error(codes.Unavailable, "layout restarting")},
 		{resp: &layoutv1.DeleteFileResponse{FileId: 4109, DeletedAt: 1_793_354_400, DeletedNow: true, Erasing: 3}},
 	}}
-	d, err := DeleteFile(context.Background(), serveDeletes(t, l), "0xabc", hash, deleteOpts)
+	d, err := DeleteFile(context.Background(), serveDeletes(t, l), "0xabc", hash, nil, 0, deleteOpts)
 	want := Deletion{FileID: 4109, DeletedAt: time.Unix(1_793_354_400, 0).UTC(), DeletedNow: true, Erasing: 3}
 	if err != nil || d != want {
 		t.Fatalf("DeleteFile = %+v, %v; want %+v", d, err, want)
@@ -87,7 +87,7 @@ func TestDeleteFileReportsTheLayoutsAnswer(t *testing.T) {
 func TestDeleteFileErrors(t *testing.T) {
 	for code, want := range map[codes.Code]error{codes.NotFound: ErrNoSuchFile, codes.PermissionDenied: nil} {
 		l := &deleteLayout{answers: []deleteAnswer{{err: status.Error(code, "refused")}}}
-		_, err := DeleteFile(context.Background(), serveDeletes(t, l), "0xabc", make([]byte, 32), deleteOpts)
+		_, err := DeleteFile(context.Background(), serveDeletes(t, l), "0xabc", make([]byte, 32), nil, 0, deleteOpts)
 		if want != nil && !errors.Is(err, want) {
 			t.Errorf("%v: err = %v, want %v", code, err, want)
 		}
@@ -112,14 +112,34 @@ func TestClient_DeleteFileCarriesTheAuthorization(t *testing.T) {
 	c := newTestClient(t, serveDeletes(t, l), deleteOpts)
 	auth := &layoutv1.RelayAuthorization{DataHash: hash, SignedAt: 1_793_354_400, Signature: make([]byte, 65)}
 
-	d, err := c.DeleteFile(context.Background(), auth, "0xabc", hash)
+	d, err := c.DeleteFile(context.Background(), auth, "0xabc", hash, nil, 0)
 	if want := (Deletion{FileID: 4109, DeletedAt: time.Unix(1_793_354_400, 0).UTC(), DeletedNow: true}); err != nil || d != want {
 		t.Fatalf("DeleteFile = %+v, %v; want %+v", d, err, want)
 	}
 	if req := l.reqs[0]; req.GetUser() != "0xabc" || !bytes.Equal(req.GetDataHash(), hash) || !proto.Equal(req.GetAuthorization(), auth) {
 		t.Errorf("request = %v, want the user, the hash and the authorization", req)
 	}
-	if _, err := c.DeleteFile(context.Background(), auth, "0xabc", hash); !errors.Is(err, ErrNoSuchFile) {
+	if _, err := c.DeleteFile(context.Background(), auth, "0xabc", hash, nil, 0); !errors.Is(err, ErrNoSuchFile) {
 		t.Errorf("DeleteFile of a file gone = %v, want ErrNoSuchFile", err)
+	}
+}
+
+// A delete names the label of the file and the id it expects (LB-26), on the
+// package-level DeleteFile and on a Client's.
+func TestDeleteFileSendsLabelAndExpectedID(t *testing.T) {
+	hash := bytes.Repeat([]byte{0xab}, 32)
+	l := &deleteLayout{answers: []deleteAnswer{{resp: &layoutv1.DeleteFileResponse{FileId: 42, DeletedAt: 1_793_354_400, DeletedNow: true}}}}
+	conn := serveDeletes(t, l)
+
+	if _, err := DeleteFile(context.Background(), conn, "0xabc", hash, []byte("zg-kv"), 42, deleteOpts); err != nil {
+		t.Fatalf("DeleteFile: %v", err)
+	}
+	if _, err := newTestClient(t, conn, deleteOpts).DeleteFile(context.Background(), nil, "0xabc", hash, []byte("zg-kv"), 42); err != nil {
+		t.Fatalf("Client.DeleteFile: %v", err)
+	}
+	for i, req := range l.reqs {
+		if string(req.GetLabel()) != "zg-kv" || req.GetExpectedFileId() != 42 {
+			t.Errorf("request %d = label %q, expected file id %d; want %q, 42", i, req.GetLabel(), req.GetExpectedFileId(), "zg-kv")
+		}
 	}
 }

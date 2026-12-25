@@ -5,7 +5,7 @@ import {
 import type { Env } from "./env.js";
 import { FileStatus, type ProbeFailure as WireProbeFailure } from "./gen/layout/v1/layout_pb.js";
 import { EntryState } from "./gen/storage/v1/storage_pb.js";
-import { MAX_CHUNKS_PER_FILE, type NodeRef } from "./layout.js";
+import { MAX_CHUNKS_PER_FILE, labelOf, type Label, type NodeRef } from "./layout.js";
 import { retryControlPlane, sleep } from "./retry.js";
 import type { Source } from "./source.js";
 import { rpcDeadlineMs } from "./tuning.js";
@@ -36,16 +36,23 @@ export interface UploadOptions {
   // public publishes the file once it is stored, or found stored already
   // (StorageClient.setPublic).
   public?: boolean;
+  // owner is the account the file is for, billed to it (absent or "" for
+  // the key's own); another account's needs its grant. label is the file's
+  // label (absent or empty for none): the same content under another label
+  // is another file.
+  owner?: string;
+  label?: Label;
 }
 
 // uploadFile uploads src for user: hash it, SubmitUpload, write each chunk
 // not already stored, uploadConcurrency at once, CompleteUpload (the Go
-// client's Client.UploadFile).
+// client's Client.UploadFileAs), for opts.owner under opts.label.
 // With want, src must hash to it: a source that changed since it was hashed
 // to want is an IntegrityError before anything is submitted.
 export async function uploadFile(env: Env, user: string, src: Source, opts: UploadOptions = {}, want?: Uint8Array): Promise<UploadResult> {
   const { signal } = opts;
   const t = env.tuning;
+  const label = labelOf(opts.label);
 
   // The data hash commits to the chunk size, so the layout's comes first.
   const { chunkSize } = await retryControlPlane(t, isTransient, () => env.placement.refresh(signal), signal);
@@ -63,7 +70,7 @@ export async function uploadFile(env: Env, user: string, src: Source, opts: Uplo
   checkHashed(dataHash, want);
 
   const resp = await retryControlPlane(t, isTransient,
-    () => env.layout.submitUpload({ user, fileSize: src.size, dataHash, chunkHashes: pack(leaves) }, signal ? { signal } : {}), signal);
+    () => env.layout.submitUpload({ user, fileSize: src.size, dataHash, chunkHashes: pack(leaves), owner: opts.owner ?? "", label }, signal ? { signal } : {}), signal);
   const fileId = resp.fileId;
   if (resp.dedup) return { fileId, dataHash: toHex(dataHash), dedup: true };
   if (resp.chunkSize !== chunkSize) throw new StorageError(`the layout cut at ${resp.chunkSize} bytes after GetLayout reported ${chunkSize}`);

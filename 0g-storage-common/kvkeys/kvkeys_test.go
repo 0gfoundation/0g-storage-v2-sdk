@@ -1,70 +1,62 @@
-package kvkeys
+package kvkeys_test
 
 import (
-	"bytes"
 	"testing"
 
-	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/crypto"
+
+	"github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-common/kvkeys"
 )
 
-func TestStreamIDIsTheKeccakPrefixOfCreatorAndName(t *testing.T) {
-	creator := common.HexToAddress("0x00000000000000000000000000000000000000a1")
-	id := StreamID(creator, "accounts")
-
-	want := crypto.Keccak256(append(creator.Bytes(), []byte("accounts")...))[:16]
-	if !bytes.Equal(id[:], want) {
-		t.Fatalf("StreamID = %x, want %x", id, want)
+// FM-01: a stream id is keccak256("zg-kv-stream" ‖ owner[16] ‖ name).
+func TestStreamID(t *testing.T) {
+	owner := [16]byte{0x01, 0x93, 0x8a, 0x8e, 0, 0, 0x70, 0, 0x80, 0, 0, 0, 0, 0, 0, 0x01}
+	want := [32]byte(crypto.Keccak256Hash([]byte("zg-kv-stream"), owner[:], []byte("orders")))
+	if got := kvkeys.StreamID(owner, []byte("orders")); got != want {
+		t.Fatalf("%x, want %x", got, want)
+	}
+	if kvkeys.StreamID(owner, []byte("a")) == kvkeys.StreamID([16]byte{}, []byte("a")) {
+		t.Fatal("owners collide")
 	}
 }
 
-func TestStreamIDDiffersPerCreator(t *testing.T) {
-	a := StreamID(common.HexToAddress("0xa1"), "accounts")
-	b := StreamID(common.HexToAddress("0xb2"), "accounts")
-	if a == b {
-		t.Fatal("two creators got the same stream id for one name")
+// FM-17 (Go side): the label every KV upload carries.
+func TestLabel(t *testing.T) {
+	if kvkeys.Label != "zg-kv" {
+		t.Fatalf("Label = %q", kvkeys.Label)
 	}
 }
 
-func TestKeyHashIsTheKeccakPrefixOfTheKey(t *testing.T) {
-	h := KeyHash([]byte("alice"))
-	if want := crypto.Keccak256([]byte("alice"))[:16]; !bytes.Equal(h[:], want) {
-		t.Fatalf("KeyHash = %x, want %x", h, want)
+// FM-02: account ids parse in either case and render lowercase; anything
+// else is refused.
+func TestAccountText(t *testing.T) {
+	want := [16]byte{0x01, 0x93, 0x8a, 0x8e, 0, 0, 0x70, 0, 0x80, 0, 0, 0, 0, 0, 0, 0x0a}
+	for _, s := range []string{"01938A8E-0000-7000-8000-00000000000A", "01938a8e-0000-7000-8000-00000000000a"} {
+		a, err := kvkeys.ParseAccount(s)
+		if err != nil {
+			t.Fatalf("ParseAccount(%q): %v", s, err)
+		}
+		if a != want {
+			t.Fatalf("ParseAccount(%q) = %x, want %x", s, a, want)
+		}
+		if got := kvkeys.FormatAccount(a); got != "01938a8e-0000-7000-8000-00000000000a" {
+			t.Fatalf("FormatAccount = %q", got)
+		}
 	}
-}
-
-func TestCacheKeyBindsTheStream(t *testing.T) {
-	kh := KeyHash([]byte("alice"))
-	s1 := StreamID(common.HexToAddress("0xa1"), "one")
-	s2 := StreamID(common.HexToAddress("0xa1"), "two")
-	if CacheKey(s1, kh) == CacheKey(s2, kh) {
-		t.Fatal("one key hash in two streams gave one cache key")
-	}
-	if got, want := CacheKey(s1, kh), crypto.Keccak256Hash(s1[:], kh[:]); got != want {
-		t.Fatalf("CacheKey = %x, want %x", got, want)
-	}
-}
-
-func TestWriteKeysHashIgnoresOrder(t *testing.T) {
-	s := StreamID(common.HexToAddress("0xa1"), "one")
-	a, b, c := CacheKey(s, KeyHash([]byte("a"))), CacheKey(s, KeyHash([]byte("b"))), CacheKey(s, KeyHash([]byte("c")))
-
-	in := [][32]byte{c, a, b}
-	if WriteKeysHash(in) != WriteKeysHash([][32]byte{a, b, c}) {
-		t.Fatal("the write-keys hash depends on the order of the keys")
-	}
-	if in[0] != c || in[1] != a || in[2] != b {
-		t.Fatal("WriteKeysHash sorted its caller's slice")
-	}
-}
-
-func TestWriteKeysHashChangesWithAnyKey(t *testing.T) {
-	s := StreamID(common.HexToAddress("0xa1"), "one")
-	a, b, c := CacheKey(s, KeyHash([]byte("a"))), CacheKey(s, KeyHash([]byte("b"))), CacheKey(s, KeyHash([]byte("c")))
-	if WriteKeysHash([][32]byte{a, b}) == WriteKeysHash([][32]byte{a, c}) {
-		t.Fatal("changing a key left the write-keys hash unchanged")
-	}
-	if WriteKeysHash([][32]byte{a, b}) == WriteKeysHash([][32]byte{a}) {
-		t.Fatal("dropping a key left the write-keys hash unchanged")
+	for _, s := range []string{
+		"",
+		"01938a8e 0000 7000 8000 00000000000a",
+		"01938a8e00007000800000000000000a",
+		"{01938a8e-0000-7000-8000-00000000000a}",
+		"01938a8e-0000-7000-8000-00000000000",
+		"01938a8e-0000-7000-8000-00000000000a0",
+		"01938a8e-0000-7000-8000-00000000000g",
+		"01938a8e0-000-7000-8000-00000000000a",
+		"01938a8e-0000-7000-80000-0000000000a",
+		"urn:uuid:01938a8e-0000-7000-8000-00000000000a",
+	} {
+		if a, err := kvkeys.ParseAccount(s); err == nil {
+			t.Errorf("ParseAccount(%q) = %x, want an error", s, a)
+		}
 	}
 }

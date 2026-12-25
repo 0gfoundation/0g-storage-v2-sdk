@@ -110,10 +110,10 @@ type Options struct {
 	// DefaultBodyIdle.
 	BodyIdle time.Duration
 	// Wait bounds how long a request that may pass when made again (its
-	// answer says retry, or a 429, a 503, or no answer) is made again: after
-	// Backoff, doubling to MaxBackoff, each pause at least the answer's
-	// Retry-After. Zeros select transfer's control-plane defaults; a negative
-	// Wait makes each request once.
+	// answer says retry, or a 429 other than a grant's daily cap, a 503, or
+	// no answer) is made again: after Backoff, doubling to MaxBackoff, each
+	// pause at least the answer's Retry-After. Zeros select transfer's
+	// control-plane defaults; a negative Wait makes each request once.
 	Wait, Backoff, MaxBackoff time.Duration
 	// PartBytes caps an upload's parts below the relayer's maxPartBytes;
 	// zero sends parts of maxPartBytes.
@@ -312,7 +312,7 @@ func (e *Error) Error() string {
 func (e *Error) Unwrap() error { return e.err }
 
 // GRPCStatus is the answer as a gRPC status: its code, and for a reason the
-// layout names (ACCOUNT, NOT_A_WRITER, …) the layout's Refusal rebuilt from
+// layout names (ACCOUNT, PENDING_CAP, …) the layout's Refusal rebuilt from
 // the body, with an account refusal's reason, resets_at and console. A body
 // naming OK is no success: it stays Unknown.
 func (e *Error) GRPCStatus() *status.Status {
@@ -336,9 +336,12 @@ func (e *Error) GRPCStatus() *status.Status {
 }
 
 // Transient reports whether the same request may pass when made again: its
-// answer says retry, or it was a 429 or a 503, or no answer came back.
+// answer says retry, or it was a 503, or a 429 but a grant's daily cap's
+// (UPLOAD_GRANT_CAP, not retried, which lifts at its resetsAt, past any
+// wait), or no answer came back.
 func (e *Error) Transient() bool {
-	return e.Retry || e.Status == 0 || e.Status == http.StatusTooManyRequests || e.Status == http.StatusServiceUnavailable
+	grantCap := e.Status == http.StatusTooManyRequests && !e.Retry && e.ResetsAt > 0
+	return e.Retry || e.Status == 0 || (e.Status == http.StatusTooManyRequests && !grantCap) || e.Status == http.StatusServiceUnavailable
 }
 
 // request is one request: statement, when set, is what it is signed with for
@@ -681,23 +684,52 @@ func (c *Client) signing(ctx context.Context) error {
 	return nil
 }
 
-// Delete is DELETE /v1/files/{dataHash}: the user's file with dataHash,
-// signed as a Delete. It answers the file deleted, when, whether this call
-// deleted it, and how many of its positions the nodes have yet to erase;
-// made again it reports how far that erasure has got. No such file of the
-// user's is transfer.ErrNoSuchFile.
+// Delete is DeleteFile of the user's unlabelled file with dataHash.
 func (c *Client) Delete(ctx context.Context, dataHash []byte) (transfer.Deletion, error) {
+	return c.DeleteFile(ctx, nil, dataHash, 0)
+}
+
+// DeleteLabelled is DeleteFile answering only whether it failed: no such
+// file, or none with the id expected, is done, nil.
+func (c *Client) DeleteLabelled(ctx context.Context, label []byte, dataHash []byte, expectedFileID uint64) error {
+	_, err := c.DeleteFile(ctx, label, dataHash, expectedFileID)
+	if errors.Is(err, transfer.ErrNoSuchFile) {
+		return nil
+	}
+	return err
+}
+
+// DeleteFile is DELETE /v1/files/{dataHash}?label=&expectedFileId=: the
+// user's file with dataHash under label (nil for none), signed as a Delete
+// over both; expectedFileID, when not 0, narrows it to that file, unsigned.
+// It answers the file deleted, when, whether this call deleted it, and how
+// many of its positions the nodes have yet to erase; made again it reports
+// how far that erasure has got. No such file of the user's, or one with
+// another id than expected, is transfer.ErrNoSuchFile: the relayer's NotFound
+// refusal alone, any other 404 (a proxy's page) the error it is.
+func (c *Client) DeleteFile(ctx context.Context, label, dataHash []byte, expectedFileID uint64) (transfer.Deletion, error) {
 	if err := c.signing(ctx); err != nil {
 		return transfer.Deletion{}, err
 	}
+	q := url.Values{}
+	if len(label) > 0 {
+		q.Set("label", hex.EncodeToString(label))
+	}
+	if expectedFileID > 0 {
+		q.Set("expectedFileId", strconv.FormatUint(expectedFileID, 10))
+	}
+	path := "v1/files/" + hex.EncodeToString(dataHash)
+	if len(q) > 0 {
+		path += "?" + q.Encode()
+	}
 	var a relaywire.Deletion
-	r := request{method: http.MethodDelete, path: "v1/files/" + hex.EncodeToString(dataHash), lagging: true,
+	r := request{method: http.MethodDelete, path: path, lagging: true,
 		statement: func(signedAt uint64) relayauth.Statement {
-			return relayauth.Statement{Kind: relayauth.Delete, DataHash: [32]byte(dataHash), SignedAt: signedAt}
+			return relayauth.Statement{Kind: relayauth.Delete, Label: label, DataHash: [32]byte(dataHash), SignedAt: signedAt}
 		}}
 	err := c.retrying(ctx, func() error { return c.do(ctx, r, &a) })
 	var e *Error
-	if errors.As(err, &e) && e.Status == http.StatusNotFound {
+	if errors.As(err, &e) && e.Status == http.StatusNotFound && e.Code == "NotFound" {
 		return transfer.Deletion{}, fmt.Errorf("%w: %w", transfer.ErrNoSuchFile, err)
 	}
 	if err != nil {

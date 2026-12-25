@@ -9,6 +9,7 @@ import (
 	"flag"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -248,6 +249,52 @@ func TestVectorsLeavesAreArrays(t *testing.T) {
 	for i, v := range raw {
 		if l := bytes.TrimSpace(v["leaves"]); len(l) == 0 || l[0] != '[' {
 			t.Errorf("vector %d: leaves = %s, want a JSON array", i, l)
+		}
+	}
+}
+
+// F-03: a Hasher fed a file's bytes in any split, single bytes, chunk-sized
+// writes and writes straddling chunk boundaries alike, gives Compute's leaves
+// and data hash; an empty input gives the empty file's.
+func TestHasherMatchesComputeInAnySplit(t *testing.T) {
+	for _, c := range []struct{ fs, cs int64 }{{0, 64}, {1, 64}, {63, 64}, {64, 64}, {65, 64}, {1000, 64}, {2500, 1024}} {
+		data := content(c.fs)
+		want, err := Compute(bytes.NewReader(data), c.fs, c.cs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, split := range []int{1, 7, 63, 64, 65, 200, 1 << 20} {
+			h, err := NewHasher(c.cs)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for rest := data; len(rest) > 0; {
+				p := rest[:min(split, len(rest))]
+				if n, err := h.Write(p); n != len(p) || err != nil {
+					t.Fatalf("Write of %d bytes = %d, %v", len(p), n, err)
+				}
+				rest = rest[len(p):]
+			}
+			got := h.Sum()
+			if got.DataHash != want.DataHash || !slices.Equal(got.Leaves, want.Leaves) {
+				t.Errorf("%d bytes at chunk size %d written %d at a time: %x with %d leaves; Compute gives %x with %d",
+					c.fs, c.cs, split, got.DataHash, len(got.Leaves), want.DataHash, len(want.Leaves))
+			}
+			if again := h.Sum(); again.DataHash != got.DataHash {
+				t.Errorf("a second Sum gives %x, the first %x", again.DataHash, got.DataHash)
+			}
+		}
+	}
+	h, err := NewHasher(1024)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := h.Sum(); len(got.Leaves) != 0 || got.DataHash != Of(1024, 0, Hash{}) {
+		t.Fatalf("an empty Hasher's Sum = %+v; want no leaves and the empty file's hash", got)
+	}
+	for _, cs := range []int64{0, -1} {
+		if _, err := NewHasher(cs); err == nil {
+			t.Errorf("NewHasher(%d) accepted a non-positive chunk size", cs)
 		}
 	}
 }

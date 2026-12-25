@@ -114,8 +114,8 @@ func otherDomain(stderr io.Writer, verb string, err error) bool {
 // exits 1, as does any failure; success exits 0. A relayer of another
 // signing domain than the flags' is the usage error 2. A stored file is
 // then handed to after, if any, whose exit code is the upload's.
-func runRelayedUpload(ctx context.Context, rc *relayclient.Client, f *os.File, size int64, manifestPath string, stdout, stderr io.Writer, after afterUpload) int {
-	fileID, m, err := rc.UploadFile(ctx, f, size)
+func runRelayedUpload(ctx context.Context, rc *relayclient.Client, f *os.File, size int64, as transfer.As, manifestPath string, stdout, stderr io.Writer, after afterUpload) int {
+	fileID, m, err := rc.UploadFileAs(ctx, f, size, as)
 	if otherDomain(stderr, "upload", err) {
 		return 2
 	}

@@ -1,7 +1,7 @@
 {
   "name": "@0glabs/0g-storage-v2-ts-sdk",
-  "version": "0.4.0",
-  "description": "The 0G Storage v2 client for Node.js: upload, download, file status, delete, listing, sharing and publishing, objects bigger than one file and balance, and a client of a KV instance.",
+  "version": "0.5.0",
+  "description": "The 0G Storage v2 client for Node.js: upload, download, file status, delete, listing, sharing and publishing, objects bigger than one file and balance; and a client of a KV node.",
   "license": "MIT",
   "repository": {
     "type": "git",
@@ -37,7 +37,7 @@
     "access": "public"
   },
   "scripts": {
-    "gen": "buf generate ../0g-storage-common/proto --template buf.gen.yaml --path ../0g-storage-common/proto/layout/v1/layout.proto --path ../0g-storage-common/proto/storage/v1/storage.proto --path ../0g-storage-common/proto/kv/v1/kv.proto --path ../0g-storage-common/proto/kvinstance/v1/instance.proto",
+    "gen": "buf generate ../0g-storage-common/proto --template buf.gen.yaml --path ../0g-storage-common/proto/layout/v1/layout.proto --path ../0g-storage-common/proto/storage/v1/storage.proto --path ../0g-storage-common/proto/kvinstance/v1/instance.proto",
     "build": "tsup",
     "typecheck": "tsc --noEmit",
     "lint": "eslint .",

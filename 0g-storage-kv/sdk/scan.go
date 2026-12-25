@@ -2,145 +2,136 @@ package sdk
 
 import (
 	"context"
+	"fmt"
 
+	"github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-common/kvauth"
 	"github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-common/kvlimits"
 	kvinstancev1 "github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-common/proto/gen/kvinstancev1"
 )
 
-// ScanOptions bound a scan: [From, To) (nil To: to the end) or the keys with
-// Prefix; at most Limit keys in all (0: every one), last first when Reverse;
-// at commit At (0: the instance's applied number), or synced to the
-// layout's last first when Fresh; PageSize keys per request (0, or above
-// kvlimits.MaxScanLimit: that limit).
+// ScanOptions pick a scan's range, order, size and position.
 type ScanOptions struct {
-	From, To []byte
-	Prefix   []byte
-	Limit    int
-	Reverse  bool
-	At       uint64
-	Fresh    bool
-	PageSize int
+	From, To, Prefix []byte
+	Limit            int // entries in all; 0: no limit
+	Reverse          bool
+	At               uint64 // 0: the stream's applied position, read from the first page
 }
 
-// Entry is one live key of a scan. Value is set when Inline; otherwise
-// Iterator.Value reads it at the scan's commit.
+// Entry is a key's value at the scan's position. Version is the position of
+// the record that wrote it.
 type Entry struct {
-	Key     []byte
-	Version uint64
-	Size    uint64
-	Value   []byte
-	Inline  bool
+	Key, Value []byte
+	Version    uint64
 }
 
-// Iterator walks a scan's keys, page by page, all at the first page's
-// commit, so later commits never show in it. A page may come back empty
-// with a cursor (the instance examined only deleted keys): the iterator
-// carries on from the cursor.
+// Iterator walks a scan page by page. Every page after the first, and every
+// value a page leaves out, is asked at the first page's applied position, so
+// the scan reads one state.
 type Iterator struct {
-	ctx    context.Context
-	c      *Client
-	stream [16]byte
-	o      ScanOptions
+	c    *Client
+	ctx  context.Context
+	s    Stream
+	opts ScanOptions
 
-	at     uint64
-	cursor []byte
-	done   bool
-	page   []Entry
-	cur    Entry
-	n      int
-	err    error
-	merge  *merger // a transaction's scan: its writes over the snapshot's keys
+	page    []*kvinstancev1.ScanEntry
+	cursor  []byte
+	asked   bool   // a page was asked
+	at      uint64 // the position every page is asked at once known
+	yielded int
+	entry   Entry
+	err     error
 }
 
-// Scan iterates stream's live keys in order.
-func (c *Client) Scan(ctx context.Context, stream [16]byte, o ScanOptions) *Iterator {
-	it := &Iterator{ctx: ctx, c: c, stream: stream, o: o, at: o.At}
-	if o.Fresh {
-		r := new(kvinstancev1.BeginResponse)
-		if err := c.unary(ctx, kvinstancev1.Instance_Begin_FullMethodName, &kvinstancev1.BeginRequest{Fresh: true}, r); err != nil {
-			it.err, it.done = err, true
-			return it
-		}
-		it.at = r.Snapshot
+// Scan reads s's keys in opts' range, each page signed as a ZgKvRead over
+// its own cursor. Nothing is asked until the first Next. A From, To or
+// Prefix longer than kvlimits.MaxKeySize, which the node refuses, ends the
+// scan before any call.
+func (c *Client) Scan(ctx context.Context, s Stream, opts ScanOptions) *Iterator {
+	it := &Iterator{c: c, ctx: ctx, s: s, opts: opts, at: opts.At}
+	switch {
+	case opts.Limit < 0:
+		it.err = fmt.Errorf("kv: scan limit %d is negative", opts.Limit)
+	case max(len(opts.From), len(opts.To), len(opts.Prefix)) > kvlimits.MaxKeySize:
+		it.err = fmt.Errorf("kv: a scan bound longer than %d bytes", kvlimits.MaxKeySize)
 	}
 	return it
 }
 
-// Next moves to the next key, false at the end or on an error (Err).
+// Next moves to the next entry, asking the node for pages as needed. It
+// answers false at the end of the scan or on an error, which Err returns.
 func (it *Iterator) Next() bool {
-	if it.err != nil || (it.o.Limit > 0 && it.n >= it.o.Limit) {
-		return false
-	}
-	if it.merge != nil {
-		e, ok, err := it.merge.next()
-		if err != nil {
-			it.err = err
-		}
-		if !ok {
+	for it.err == nil {
+		if it.opts.Limit > 0 && it.yielded == it.opts.Limit {
 			return false
 		}
-		it.cur = e
-		it.n++
-		return true
-	}
-	for len(it.page) == 0 {
-		if it.done {
+		if len(it.page) > 0 {
+			e := it.page[0]
+			it.page = it.page[1:]
+			it.entry = Entry{Key: e.GetKey(), Value: e.GetValue(), Version: e.GetVersion()}
+			if e.GetValueOmitted() {
+				if it.entry.Value, it.err = it.omitted(e.GetKey()); it.err != nil {
+					return false
+				}
+			}
+			it.yielded++
+			return true
+		}
+		if it.asked && len(it.cursor) == 0 {
 			return false
 		}
-		if err := it.fetch(); err != nil {
-			it.err = err
-			return false
-		}
+		it.err = it.fetch()
 	}
-	it.cur, it.page = it.page[0], it.page[1:]
-	it.n++
-	return true
+	return false
 }
 
-// fetch reads the next page at the iterator's commit, asking for at most
-// kvlimits.MaxScanLimit keys.
+// fetch asks the next page: min(remaining, MaxScanLimit) entries from the
+// cursor, at the pinned position.
 func (it *Iterator) fetch() error {
-	limit := it.o.PageSize
-	if it.o.Limit > 0 && (limit == 0 || limit > it.o.Limit-it.n) {
-		limit = it.o.Limit - it.n
+	limit := uint32(kvlimits.MaxScanLimit)
+	if rest := it.opts.Limit - it.yielded; it.opts.Limit > 0 && rest < kvlimits.MaxScanLimit {
+		limit = uint32(rest)
 	}
-	if limit <= 0 || limit > kvlimits.MaxScanLimit {
-		limit = kvlimits.MaxScanLimit
-	}
-	resp := new(kvinstancev1.ScanResponse)
-	req := &kvinstancev1.ScanRequest{Stream: it.stream[:], From: it.o.From, To: it.o.To,
-		Prefix: it.o.Prefix, Limit: uint32(limit), Reverse: it.o.Reverse, At: it.at, Cursor: it.cursor}
-	if err := it.c.unary(it.ctx, kvinstancev1.Instance_Scan_FullMethodName, req, resp); err != nil {
+	o := it.opts
+	auth, err := it.c.readAuth("Scan", it.s.ID, kvauth.ScanArgs(o.From, o.To, o.Prefix, limit, o.Reverse, it.cursor), it.at)
+	if err != nil {
 		return err
 	}
-	it.at, it.cursor, it.done = resp.At, resp.Cursor, len(resp.Cursor) == 0
-	for _, e := range resp.Entries {
-		v := e.Value
-		if e.Inline && v == nil {
-			v = []byte{}
-		}
-		it.page = append(it.page, Entry{Key: e.Key, Version: e.Version, Size: e.Size, Value: v, Inline: e.Inline})
+	r, err := it.c.node.Scan(it.ctx, &kvinstancev1.ScanRequest{
+		Stream: it.s.ID[:], From: o.From, To: o.To, Prefix: o.Prefix, Limit: limit,
+		Reverse: o.Reverse, At: it.at, Cursor: it.cursor, Auth: auth,
+	})
+	if err != nil {
+		return err
 	}
+	if len(r.GetCursor()) > kvlimits.MaxKeySize {
+		return fmt.Errorf("kv: the node answered a %d-byte scan cursor, longer than a key", len(r.GetCursor()))
+	}
+	if !it.asked && it.at == 0 {
+		it.at = r.GetApplied()
+	}
+	it.asked, it.page, it.cursor = true, r.GetEntries(), r.GetCursor()
 	return nil
 }
 
-// Entry is the current key.
-func (it *Iterator) Entry() Entry { return it.cur }
-
-// Value is the current key's value: inline, or read at the scan's commit.
-func (it *Iterator) Value() ([]byte, error) {
-	if it.cur.Inline {
-		return it.cur.Value, nil
+// omitted reads a value the page left out, by a Get at the scan's position.
+func (it *Iterator) omitted(key []byte) ([]byte, error) {
+	v, err := it.c.Get(it.ctx, it.s, key, ReadOptions{At: it.at})
+	if err != nil {
+		return nil, err
 	}
-	if it.cur.Version == 0 { // a transaction's own write from a reader
-		return nil, errReaderWrite
+	if !v.Found {
+		return nil, fmt.Errorf("kv: the scanned key %x is not found at %d", key, it.at)
 	}
-	v, err := it.c.Get(it.ctx, it.stream, it.cur.Key, At(it.at))
-	return v.Value, err
+	return v.Value, nil
 }
 
-// At is the commit the scan reads, known once the first page arrived.
-func (it *Iterator) At() uint64 { return it.at }
+// Entry is the entry Next moved to.
+func (it *Iterator) Entry() Entry { return it.entry }
 
-// Err is the error that ended the iteration, if any.
+// Applied is the position the scan reads at, known after the first page:
+// ScanOptions.At, or the first page's applied. A later page's applied is the
+// node's position when it answered, which the scan does not read at.
+func (it *Iterator) Applied() uint64 { return it.at }
+
+// Err is the error that ended the scan, if any.
 func (it *Iterator) Err() error { return it.err }

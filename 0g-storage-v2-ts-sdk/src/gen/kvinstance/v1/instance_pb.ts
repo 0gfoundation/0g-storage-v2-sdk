@@ -2,107 +2,149 @@
 // @generated from file kvinstance/v1/instance.proto (package kvinstance.v1, syntax proto3)
 /* eslint-disable */
 
-import type { GenFile, GenMessage, GenService } from "@bufbuild/protobuf/codegenv2";
-import { fileDesc, messageDesc, serviceDesc } from "@bufbuild/protobuf/codegenv2";
-import type { Outcome, StreamInfoSchema } from "../../kv/v1/kv_pb.js";
-import { file_kv_v1_kv } from "../../kv/v1/kv_pb.js";
-import type { Refusal } from "../../layout/v1/layout_pb.js";
-import { file_layout_v1_layout } from "../../layout/v1/layout_pb.js";
+import type { GenEnum, GenFile, GenMessage, GenService } from "@bufbuild/protobuf/codegenv2";
+import { enumDesc, fileDesc, messageDesc, serviceDesc } from "@bufbuild/protobuf/codegenv2";
 import type { Message } from "@bufbuild/protobuf";
 
 /**
  * Describes the file kvinstance/v1/instance.proto.
  */
 export const file_kvinstance_v1_instance: GenFile = /*@__PURE__*/
-  fileDesc("Chxrdmluc3RhbmNlL3YxL2luc3RhbmNlLnByb3RvEg1rdmluc3RhbmNlLnYxIg8KDVN0YXR1c1JlcXVlc3QiWAoOU3RhdHVzUmVzcG9uc2USDwoHYXBwbGllZBgBIAEoBBIOCgZoYWx0ZWQYAiABKAgSEwoLaGFsdF9yZWFzb24YAyABKAkSEAoIb3BlcmF0b3IYBCABKAkiMQoMQmVnaW5SZXF1ZXN0EhIKCm1pbl9jb21taXQYASABKAQSDQoFZnJlc2gYAiABKAgiIQoNQmVnaW5SZXNwb25zZRIQCghzbmFwc2hvdBgBIAEoBCJECgpHZXRSZXF1ZXN0Eg4KBnN0cmVhbRgBIAEoDBILCgNrZXkYAiABKAwSCgoCYXQYAyABKAQSDQoFZnJlc2gYBCABKAgiUQoHR2V0UGFydBINCgVmb3VuZBgBIAEoCBIPCgd2ZXJzaW9uGAIgASgEEgoKAmF0GAMgASgEEgwKBHNpemUYBCABKAQSDAoEZGF0YRgFIAEoDCKDAQoLU2NhblJlcXVlc3QSDgoGc3RyZWFtGAEgASgMEgwKBGZyb20YAiABKAwSCgoCdG8YAyABKAwSDgoGcHJlZml4GAQgASgMEg0KBWxpbWl0GAUgASgNEg8KB3JldmVyc2UYBiABKAgSCgoCYXQYByABKAQSDgoGY3Vyc29yGAggASgMIlYKCVNjYW5FbnRyeRILCgNrZXkYASABKAwSDwoHdmVyc2lvbhgCIAEoBBIMCgRzaXplGAMgASgEEg0KBXZhbHVlGAQgASgMEg4KBmlubGluZRgFIAEoCCJVCgxTY2FuUmVzcG9uc2USKQoHZW50cmllcxgBIAMoCzIYLmt2aW5zdGFuY2UudjEuU2NhbkVudHJ5EgoKAmF0GAIgASgEEg4KBmN1cnNvchgDIAEoDCI9CgdSZWFkU2V0Eg4KBnN0cmVhbRgBIAEoDBIMCgRrZXlzGAIgAygMEhQKDHdob2xlX3N0cmVhbRgDIAEoCCJ6CgxDb21taXRIZWFkZXISEAoIc25hcHNob3QYASABKAQSJQoFcmVhZHMYAiADKAsyFi5rdmluc3RhbmNlLnYxLlJlYWRTZXQSDgoGcmVjb3JkGAMgASgEEhMKC2RlY2xhcmF0aW9uGAQgASgMEgwKBHNhbHQYBSABKAwiSAoLQ29tbWl0V3JpdGUSDgoGc3RyZWFtGAEgASgMEgsKA2tleRgCIAEoDBIOCgZkZWxldGUYAyABKAgSDAoEc2l6ZRgEIAEoBCLSAQoKQ29tbWl0UGFydBItCgZoZWFkZXIYASABKAsyGy5rdmluc3RhbmNlLnYxLkNvbW1pdEhlYWRlckgAEisKBXdyaXRlGAIgASgLMhoua3ZpbnN0YW5jZS52MS5Db21taXRXcml0ZUgAEg4KBGRhdGEYAyABKAxIABInCgNlbmQYBCABKAsyGC5rdmluc3RhbmNlLnYxLkNvbW1pdEVuZEgAEicKA2FjaxgFIAEoCzIYLmt2aW5zdGFuY2UudjEuQ29tbWl0QWNrSABCBgoEcGFydCILCglDb21taXRFbmQiGwoJQ29tbWl0QWNrEg4KBnJlY29yZBgBIAEoBCJ2CgtDb21taXRFdmVudBIxCgh1cGxvYWRlZBgBIAEoCzIdLmt2aW5zdGFuY2UudjEuQ29tbWl0VXBsb2FkZWRIABIrCgVyZXBseRgCIAEoCzIaLmt2aW5zdGFuY2UudjEuQ29tbWl0UmVwbHlIAEIHCgVldmVudCI1Cg5Db21taXRVcGxvYWRlZBIOCgZyZWNvcmQYASABKAQSEwoLZGVjbGFyYXRpb24YAiABKAwi3AEKC0NvbW1pdFJlcGx5Eh8KB291dGNvbWUYASABKA4yDi5rdi52MS5PdXRjb21lEg4KBmNvbW1pdBgCIAEoBBIXCg9jb25mbGljdF9jb21taXQYAyABKAQSFwoPY29uZmxpY3Rfc3RyZWFtGAQgASgMEhQKDGNvbmZsaWN0X2tleRgFIAEoDBIOCgZkZXRhaWwYBiABKAkSDwoHdW5rbm93bhgHIAEoCBIOCgZyZWNvcmQYCCABKAQSIwoHcmVmdXNhbBgJIAEoCzISLmxheW91dC52MS5SZWZ1c2FsIiMKE0NyZWF0ZVN0cmVhbVJlcXVlc3QSDAoEbmFtZRgBIAEoCSIfCg1TdHJlYW1SZXF1ZXN0Eg4KBnN0cmVhbRgBIAEoDCI1Cg1NZW1iZXJSZXF1ZXN0Eg4KBnN0cmVhbRgBIAEoDBIUCgxwcmluY2lwYWxfaWQYAiABKAkiagoQV3JpdGVyQ2FwUmVxdWVzdBIOCgZzdHJlYW0YASABKAwSFAoMcHJpbmNpcGFsX2lkGAIgASgJEg4KBmNhcHBlZBgDIAEoCBIgChhtYXhfcmVjb3JkX2J5dGVzX3Blcl9kYXkYBCABKAQiMgoMT2ZmZXJSZXF1ZXN0Eg4KBnN0cmVhbRgBIAEoDBISCgp0b19hY2NvdW50GAIgASgJMukICghJbnN0YW5jZRJFCgZTdGF0dXMSHC5rdmluc3RhbmNlLnYxLlN0YXR1c1JlcXVlc3QaHS5rdmluc3RhbmNlLnYxLlN0YXR1c1Jlc3BvbnNlEkIKBUJlZ2luEhsua3ZpbnN0YW5jZS52MS5CZWdpblJlcXVlc3QaHC5rdmluc3RhbmNlLnYxLkJlZ2luUmVzcG9uc2USOgoDR2V0Ehkua3ZpbnN0YW5jZS52MS5HZXRSZXF1ZXN0GhYua3ZpbnN0YW5jZS52MS5HZXRQYXJ0MAESPwoEU2NhbhIaLmt2aW5zdGFuY2UudjEuU2NhblJlcXVlc3QaGy5rdmluc3RhbmNlLnYxLlNjYW5SZXNwb25zZRJDCgZDb21taXQSGS5rdmluc3RhbmNlLnYxLkNvbW1pdFBhcnQaGi5rdmluc3RhbmNlLnYxLkNvbW1pdEV2ZW50KAEwARJFCgxDcmVhdGVTdHJlYW0SIi5rdmluc3RhbmNlLnYxLkNyZWF0ZVN0cmVhbVJlcXVlc3QaES5rdi52MS5TdHJlYW1JbmZvEjwKCUdldFN0cmVhbRIcLmt2aW5zdGFuY2UudjEuU3RyZWFtUmVxdWVzdBoRLmt2LnYxLlN0cmVhbUluZm8SPQoKR3JhbnRBZG1pbhIcLmt2aW5zdGFuY2UudjEuTWVtYmVyUmVxdWVzdBoRLmt2LnYxLlN0cmVhbUluZm8SQAoNUmVub3VuY2VBZG1pbhIcLmt2aW5zdGFuY2UudjEuU3RyZWFtUmVxdWVzdBoRLmt2LnYxLlN0cmVhbUluZm8SPgoLR3JhbnRXcml0ZXISHC5rdmluc3RhbmNlLnYxLk1lbWJlclJlcXVlc3QaES5rdi52MS5TdHJlYW1JbmZvEj8KDFJldm9rZVdyaXRlchIcLmt2aW5zdGFuY2UudjEuTWVtYmVyUmVxdWVzdBoRLmt2LnYxLlN0cmVhbUluZm8SQgoMU2V0V3JpdGVyQ2FwEh8ua3ZpbnN0YW5jZS52MS5Xcml0ZXJDYXBSZXF1ZXN0GhEua3YudjEuU3RyZWFtSW5mbxI+CgtSZXZva2VBZG1pbhIcLmt2aW5zdGFuY2UudjEuTWVtYmVyUmVxdWVzdBoRLmt2LnYxLlN0cmVhbUluZm8SQAoOT2ZmZXJPd25lcnNoaXASGy5rdmluc3RhbmNlLnYxLk9mZmVyUmVxdWVzdBoRLmt2LnYxLlN0cmVhbUluZm8SQAoNV2l0aGRyYXdPZmZlchIcLmt2aW5zdGFuY2UudjEuU3RyZWFtUmVxdWVzdBoRLmt2LnYxLlN0cmVhbUluZm8SQgoPQWNjZXB0T3duZXJzaGlwEhwua3ZpbnN0YW5jZS52MS5TdHJlYW1SZXF1ZXN0GhEua3YudjEuU3RyZWFtSW5mbxI9CgpEcm9wU3RyZWFtEhwua3ZpbnN0YW5jZS52MS5TdHJlYW1SZXF1ZXN0GhEua3YudjEuU3RyZWFtSW5mb0JdWltnaXRodWIuY29tLzBnZm91bmRhdGlvbi8wZy1zdG9yYWdlLXYyLzBnLXN0b3JhZ2UtY29tbW9uL3Byb3RvL2dlbi9rdmluc3RhbmNldjE7a3ZpbnN0YW5jZXYxYgZwcm90bzM", [file_kv_v1_kv, file_layout_v1_layout]);
+  fileDesc("Chxrdmluc3RhbmNlL3YxL2luc3RhbmNlLnByb3RvEg1rdmluc3RhbmNlLnYxIiwKBEF1dGgSEQoJaXNzdWVkX2F0GAEgASgEEhEKCXNpZ25hdHVyZRgCIAEoDCJjCgtXcml0ZUhlYWRlchINCgVvd25lchgBIAEoDBIRCglkYXRhX2hhc2gYAiABKAwSDAoEc2l6ZRgDIAEoBBIRCglzaWduZWRfYXQYBCABKAQSEQoJc2lnbmF0dXJlGAUgASgMIlEKCVdyaXRlUGFydBIsCgZoZWFkZXIYASABKAsyGi5rdmluc3RhbmNlLnYxLldyaXRlSGVhZGVySAASDgoEZGF0YRgCIAEoDEgAQgYKBHBhcnQiiAEKCldyaXRlUmVwbHkSLAoHdmVyZGljdBgBIAEoDjIbLmt2aW5zdGFuY2UudjEuV3JpdGVWZXJkaWN0EhAKCHBvc2l0aW9uGAIgASgEEiUKBnJlYXNvbhgDIAEoDjIVLmt2aW5zdGFuY2UudjEuUmVhc29uEhMKC2VudHJ5X2luZGV4GAQgASgNIlgKCkdldFJlcXVlc3QSDgoGc3RyZWFtGAEgASgMEgsKA2tleRgCIAEoDBIKCgJhdBgDIAEoBBIhCgRhdXRoGAQgASgLMhMua3ZpbnN0YW5jZS52MS5BdXRoIlYKB0dldFBhcnQSDQoFZm91bmQYASABKAgSDwoHdmVyc2lvbhgCIAEoBBIPCgdhcHBsaWVkGAMgASgEEgwKBHNpemUYBCABKAQSDAoEZGF0YRgFIAEoDCKmAQoLU2NhblJlcXVlc3QSDgoGc3RyZWFtGAEgASgMEgwKBGZyb20YAiABKAwSCgoCdG8YAyABKAwSDgoGcHJlZml4GAQgASgMEg0KBWxpbWl0GAUgASgNEg8KB3JldmVyc2UYBiABKAgSCgoCYXQYByABKAQSDgoGY3Vyc29yGAggASgMEiEKBGF1dGgYCSABKAsyEy5rdmluc3RhbmNlLnYxLkF1dGgiXQoJU2NhbkVudHJ5EgsKA2tleRgBIAEoDBIPCgd2ZXJzaW9uGAIgASgEEgwKBHNpemUYAyABKAQSDQoFdmFsdWUYBCABKAwSFQoNdmFsdWVfb21pdHRlZBgFIAEoCCJXCglTY2FuUmVwbHkSKQoHZW50cmllcxgBIAMoCzIYLmt2aW5zdGFuY2UudjEuU2NhbkVudHJ5Eg8KB2FwcGxpZWQYAiABKAQSDgoGY3Vyc29yGAMgASgMImQKDk91dGNvbWVSZXF1ZXN0Eg0KBW93bmVyGAEgASgMEg4KBnN0cmVhbRgCIAEoDBIQCghwb3NpdGlvbhgDIAEoBBIhCgRhdXRoGAQgASgLMhMua3ZpbnN0YW5jZS52MS5BdXRoIoUBCgxPdXRjb21lUmVwbHkSKAoEa2luZBgBIAEoDjIaLmt2aW5zdGFuY2UudjEuT3V0Y29tZUtpbmQSJQoGcmVhc29uGAIgASgOMhUua3ZpbnN0YW5jZS52MS5SZWFzb24SEwoLZW50cnlfaW5kZXgYAyABKA0SDwoHYXBwbGllZBgEIAEoBCImCgVSaWdodBIPCgdhY2NvdW50GAEgASgMEgwKBGJpdHMYAiABKA0iUQoNU3RyZWFtUmVxdWVzdBINCgVvd25lchgBIAEoDBIOCgZzdHJlYW0YAiABKAwSIQoEYXV0aBgDIAEoCzITLmt2aW5zdGFuY2UudjEuQXV0aCKIAQoLU3RyZWFtUmVwbHkSDgoGZXhpc3RzGAEgASgIEhIKCmNyZWF0ZWRfYXQYAiABKAQSDgoGcHVibGljGAMgASgIEiQKBnJpZ2h0cxgEIAMoCzIULmt2aW5zdGFuY2UudjEuUmlnaHQSDwoHYXBwbGllZBgFIAEoBBIOCgZoYWx0ZWQYBiABKAgiQQoNU3RhdHVzUmVxdWVzdBINCgVvd25lchgBIAEoDBIhCgRhdXRoGAIgASgLMhMua3ZpbnN0YW5jZS52MS5BdXRoIjAKDEhhbHRlZFN0cmVhbRIOCgZzdHJlYW0YASABKAwSEAoIcG9zaXRpb24YAiABKAQioQEKC1N0YXR1c1JlcGx5Eg8KB2FwcGxpZWQYASABKAQSGAoQY29tcGxldGVfdGhyb3VnaBgCIAEoBBIXCgp3YWl0aW5nX29uGAMgASgESACIAQESKwoGaGFsdGVkGAQgAygLMhsua3ZpbnN0YW5jZS52MS5IYWx0ZWRTdHJlYW0SEgoKb3duZXJfaGFsdBgFIAEoCUINCgtfd2FpdGluZ19vbiJqChBEZWxldGFibGVSZXF1ZXN0Eg0KBW93bmVyGAEgASgMEhUKDWZyb21fcG9zaXRpb24YAiABKAQSDQoFbGltaXQYAyABKA0SIQoEYXV0aBgEIAEoCzITLmt2aW5zdGFuY2UudjEuQXV0aCI1Cg5EZWxldGFibGVFbnRyeRIQCghwb3NpdGlvbhgBIAEoBBIRCglkYXRhX2hhc2gYAiABKAwiTgoORGVsZXRhYmxlUmVwbHkSLgoHZW50cmllcxgBIAMoCzIdLmt2aW5zdGFuY2UudjEuRGVsZXRhYmxlRW50cnkSDAoEbW9yZRgCIAEoCCJUCg1Gb3JnZXRSZXF1ZXN0Eg0KBW93bmVyGAEgASgMEhEKCXBvc2l0aW9ucxgCIAMoBBIhCgRhdXRoGAMgASgLMhMua3ZpbnN0YW5jZS52MS5BdXRoIg0KC0ZvcmdldFJlcGx5Ig8KDVBhcmFtc1JlcXVlc3QiIQoLUGFyYW1zUmVwbHkSEgoKY2h1bmtfc2l6ZRgBIAEoBCIvCg1Gb2xsb3dSZXF1ZXN0Eg0KBW93bmVyGAEgASgMEg8KB3N0cmVhbXMYAiADKAkiDQoLRm9sbG93UmVwbHkiIAoPVW5mb2xsb3dSZXF1ZXN0Eg0KBW93bmVyGAEgASgMIg8KDVVuZm9sbG93UmVwbHkq4wEKC091dGNvbWVLaW5kEhwKGE9VVENPTUVfS0lORF9VTlNQRUNJRklFRBAAEhsKF09VVENPTUVfS0lORF9VTkZPTExPV0VEEAESGAoUT1VUQ09NRV9LSU5EX1BFTkRJTkcQAhIVChFPVVRDT01FX0tJTkRfTk9ORRADEhoKFk9VVENPTUVfS0lORF9DT01NSVRURUQQBBIZChVPVVRDT01FX0tJTkRfQ09ORkxJQ1QQBRIXChNPVVRDT01FX0tJTkRfREVOSUVEEAYSGAoUT1VUQ09NRV9LSU5EX0lOVkFMSUQQByrQAQoGUmVhc29uEhYKElJFQVNPTl9VTlNQRUNJRklFRBAAEhEKDVJFQVNPTl9GT1JNQVQQARIUChBSRUFTT05fU1RSRUFNX0lEEAISGAoUUkVBU09OX1NUUkVBTV9FWElTVFMQAxIXChNSRUFTT05fT1dORVJfVEFSR0VUEAQSFAoQUkVBU09OX05PVF9PV05FUhAFEhMKD1JFQVNPTl9OT19XUklURRAGEhIKDlJFQVNPTl9OT19SRUFEEAcSEwoPUkVBU09OX05PX0FETUlOEAgqmwEKDFdyaXRlVmVyZGljdBIdChlXUklURV9WRVJESUNUX1VOU1BFQ0lGSUVEEAASGgoWV1JJVEVfVkVSRElDVF9VUExPQURFRBABEhoKFldSSVRFX1ZFUkRJQ1RfQ09ORkxJQ1QQAhIZChVXUklURV9WRVJESUNUX0lOVkFMSUQQAxIZChVXUklURV9WRVJESUNUX1JFRlVTRUQQBDLmBAoGS3ZOb2RlEj4KBVdyaXRlEhgua3ZpbnN0YW5jZS52MS5Xcml0ZVBhcnQaGS5rdmluc3RhbmNlLnYxLldyaXRlUmVwbHkoARI6CgNHZXQSGS5rdmluc3RhbmNlLnYxLkdldFJlcXVlc3QaFi5rdmluc3RhbmNlLnYxLkdldFBhcnQwARI8CgRTY2FuEhoua3ZpbnN0YW5jZS52MS5TY2FuUmVxdWVzdBoYLmt2aW5zdGFuY2UudjEuU2NhblJlcGx5EkUKB091dGNvbWUSHS5rdmluc3RhbmNlLnYxLk91dGNvbWVSZXF1ZXN0Ghsua3ZpbnN0YW5jZS52MS5PdXRjb21lUmVwbHkSQgoGU3RyZWFtEhwua3ZpbnN0YW5jZS52MS5TdHJlYW1SZXF1ZXN0Ghoua3ZpbnN0YW5jZS52MS5TdHJlYW1SZXBseRJCCgZTdGF0dXMSHC5rdmluc3RhbmNlLnYxLlN0YXR1c1JlcXVlc3QaGi5rdmluc3RhbmNlLnYxLlN0YXR1c1JlcGx5EksKCURlbGV0YWJsZRIfLmt2aW5zdGFuY2UudjEuRGVsZXRhYmxlUmVxdWVzdBodLmt2aW5zdGFuY2UudjEuRGVsZXRhYmxlUmVwbHkSQgoGRm9yZ2V0Ehwua3ZpbnN0YW5jZS52MS5Gb3JnZXRSZXF1ZXN0Ghoua3ZpbnN0YW5jZS52MS5Gb3JnZXRSZXBseRJCCgZQYXJhbXMSHC5rdmluc3RhbmNlLnYxLlBhcmFtc1JlcXVlc3QaGi5rdmluc3RhbmNlLnYxLlBhcmFtc1JlcGx5MpcBCgdLdkFkbWluEkIKBkZvbGxvdxIcLmt2aW5zdGFuY2UudjEuRm9sbG93UmVxdWVzdBoaLmt2aW5zdGFuY2UudjEuRm9sbG93UmVwbHkSSAoIVW5mb2xsb3cSHi5rdmluc3RhbmNlLnYxLlVuZm9sbG93UmVxdWVzdBocLmt2aW5zdGFuY2UudjEuVW5mb2xsb3dSZXBseUJdWltnaXRodWIuY29tLzBnZm91bmRhdGlvbi8wZy1zdG9yYWdlLXYyLzBnLXN0b3JhZ2UtY29tbW9uL3Byb3RvL2dlbi9rdmluc3RhbmNldjE7a3ZpbnN0YW5jZXYxYgZwcm90bzM");
 
 /**
- * @generated from message kvinstance.v1.StatusRequest
+ * signature is 65 bytes r‖s‖v: ZgKvRead or ZgKvOwner, by method.
+ *
+ * @generated from message kvinstance.v1.Auth
  */
-export type StatusRequest = Message<"kvinstance.v1.StatusRequest"> & {
+export type Auth = Message<"kvinstance.v1.Auth"> & {
+  /**
+   * @generated from field: uint64 issued_at = 1;
+   */
+  issuedAt: bigint;
+
+  /**
+   * @generated from field: bytes signature = 2;
+   */
+  signature: Uint8Array;
 };
 
 /**
- * Describes the message kvinstance.v1.StatusRequest.
- * Use `create(StatusRequestSchema)` to create a new message.
+ * Describes the message kvinstance.v1.Auth.
+ * Use `create(AuthSchema)` to create a new message.
  */
-export const StatusRequestSchema: GenMessage<StatusRequest> = /*@__PURE__*/
+export const AuthSchema: GenMessage<Auth> = /*@__PURE__*/
   messageDesc(file_kvinstance_v1_instance, 0);
 
 /**
- * @generated from message kvinstance.v1.StatusResponse
+ * The client's relayer Upload statement; its label is always "zg-kv".
+ *
+ * @generated from message kvinstance.v1.WriteHeader
  */
-export type StatusResponse = Message<"kvinstance.v1.StatusResponse"> & {
+export type WriteHeader = Message<"kvinstance.v1.WriteHeader"> & {
   /**
-   * @generated from field: uint64 applied = 1;
+   * @generated from field: bytes owner = 1;
    */
-  applied: bigint;
+  owner: Uint8Array;
 
   /**
-   * @generated from field: bool halted = 2;
+   * @generated from field: bytes data_hash = 2;
    */
-  halted: boolean;
+  dataHash: Uint8Array;
 
   /**
-   * @generated from field: string halt_reason = 3;
+   * @generated from field: uint64 size = 3;
    */
-  haltReason: string;
+  size: bigint;
 
   /**
-   * operator is the address the instance commits as.
-   *
-   * @generated from field: string operator = 4;
+   * @generated from field: uint64 signed_at = 4;
    */
-  operator: string;
+  signedAt: bigint;
+
+  /**
+   * @generated from field: bytes signature = 5;
+   */
+  signature: Uint8Array;
 };
 
 /**
- * Describes the message kvinstance.v1.StatusResponse.
- * Use `create(StatusResponseSchema)` to create a new message.
+ * Describes the message kvinstance.v1.WriteHeader.
+ * Use `create(WriteHeaderSchema)` to create a new message.
  */
-export const StatusResponseSchema: GenMessage<StatusResponse> = /*@__PURE__*/
+export const WriteHeaderSchema: GenMessage<WriteHeader> = /*@__PURE__*/
   messageDesc(file_kvinstance_v1_instance, 1);
 
 /**
- * @generated from message kvinstance.v1.BeginRequest
+ * The header first; data parts at most MaxPartSize each.
+ *
+ * @generated from message kvinstance.v1.WritePart
  */
-export type BeginRequest = Message<"kvinstance.v1.BeginRequest"> & {
+export type WritePart = Message<"kvinstance.v1.WritePart"> & {
   /**
-   * @generated from field: uint64 min_commit = 1;
+   * @generated from oneof kvinstance.v1.WritePart.part
    */
-  minCommit: bigint;
-
-  /**
-   * @generated from field: bool fresh = 2;
-   */
-  fresh: boolean;
+  part: {
+    /**
+     * @generated from field: kvinstance.v1.WriteHeader header = 1;
+     */
+    value: WriteHeader;
+    case: "header";
+  } | {
+    /**
+     * @generated from field: bytes data = 2;
+     */
+    value: Uint8Array;
+    case: "data";
+  } | { case: undefined; value?: undefined };
 };
 
 /**
- * Describes the message kvinstance.v1.BeginRequest.
- * Use `create(BeginRequestSchema)` to create a new message.
+ * Describes the message kvinstance.v1.WritePart.
+ * Use `create(WritePartSchema)` to create a new message.
  */
-export const BeginRequestSchema: GenMessage<BeginRequest> = /*@__PURE__*/
+export const WritePartSchema: GenMessage<WritePart> = /*@__PURE__*/
   messageDesc(file_kvinstance_v1_instance, 2);
 
 /**
- * @generated from message kvinstance.v1.BeginResponse
+ * @generated from message kvinstance.v1.WriteReply
  */
-export type BeginResponse = Message<"kvinstance.v1.BeginResponse"> & {
+export type WriteReply = Message<"kvinstance.v1.WriteReply"> & {
   /**
-   * @generated from field: uint64 snapshot = 1;
+   * @generated from field: kvinstance.v1.WriteVerdict verdict = 1;
    */
-  snapshot: bigint;
+  verdict: WriteVerdict;
+
+  /**
+   * UPLOADED: the record's version (file id − 1).
+   *
+   * @generated from field: uint64 position = 2;
+   */
+  position: bigint;
+
+  /**
+   * INVALID (and CONFLICT's index): set only as visibility allows.
+   *
+   * @generated from field: kvinstance.v1.Reason reason = 3;
+   */
+  reason: Reason;
+
+  /**
+   * @generated from field: uint32 entry_index = 4;
+   */
+  entryIndex: number;
 };
 
 /**
- * Describes the message kvinstance.v1.BeginResponse.
- * Use `create(BeginResponseSchema)` to create a new message.
+ * Describes the message kvinstance.v1.WriteReply.
+ * Use `create(WriteReplySchema)` to create a new message.
  */
-export const BeginResponseSchema: GenMessage<BeginResponse> = /*@__PURE__*/
+export const WriteReplySchema: GenMessage<WriteReply> = /*@__PURE__*/
   messageDesc(file_kvinstance_v1_instance, 3);
 
 /**
+ * at 0 reads at the stream's applied position.
+ *
  * @generated from message kvinstance.v1.GetRequest
  */
 export type GetRequest = Message<"kvinstance.v1.GetRequest"> & {
@@ -122,9 +164,9 @@ export type GetRequest = Message<"kvinstance.v1.GetRequest"> & {
   at: bigint;
 
   /**
-   * @generated from field: bool fresh = 4;
+   * @generated from field: kvinstance.v1.Auth auth = 4;
    */
-  fresh: boolean;
+  auth?: Auth | undefined;
 };
 
 /**
@@ -135,9 +177,7 @@ export const GetRequestSchema: GenMessage<GetRequest> = /*@__PURE__*/
   messageDesc(file_kvinstance_v1_instance, 4);
 
 /**
- * GetPart is one message of a Get's reply. The first carries found, version
- * (the commit that last wrote the key), at (the commit the read reflects)
- * and size; later ones carry data only.
+ * The first part carries the metadata; later parts data only.
  *
  * @generated from message kvinstance.v1.GetPart
  */
@@ -153,9 +193,9 @@ export type GetPart = Message<"kvinstance.v1.GetPart"> & {
   version: bigint;
 
   /**
-   * @generated from field: uint64 at = 3;
+   * @generated from field: uint64 applied = 3;
    */
-  at: bigint;
+  applied: bigint;
 
   /**
    * @generated from field: uint64 size = 4;
@@ -176,11 +216,6 @@ export const GetPartSchema: GenMessage<GetPart> = /*@__PURE__*/
   messageDesc(file_kvinstance_v1_instance, 5);
 
 /**
- * ScanRequest reads [from, to) (an empty to: to the end), or the keys with
- * prefix instead, at most limit of them, last first when reverse. at is the
- * snapshot (0: the applied number), and cursor the previous page's, which
- * carries on at the same at.
- *
  * @generated from message kvinstance.v1.ScanRequest
  */
 export type ScanRequest = Message<"kvinstance.v1.ScanRequest"> & {
@@ -223,6 +258,11 @@ export type ScanRequest = Message<"kvinstance.v1.ScanRequest"> & {
    * @generated from field: bytes cursor = 8;
    */
   cursor: Uint8Array;
+
+  /**
+   * @generated from field: kvinstance.v1.Auth auth = 9;
+   */
+  auth?: Auth | undefined;
 };
 
 /**
@@ -233,9 +273,6 @@ export const ScanRequestSchema: GenMessage<ScanRequest> = /*@__PURE__*/
   messageDesc(file_kvinstance_v1_instance, 6);
 
 /**
- * ScanEntry is one live key. value is set when inline; otherwise size is
- * the value's length, for a Get.
- *
  * @generated from message kvinstance.v1.ScanEntry
  */
 export type ScanEntry = Message<"kvinstance.v1.ScanEntry"> & {
@@ -260,9 +297,9 @@ export type ScanEntry = Message<"kvinstance.v1.ScanEntry"> & {
   value: Uint8Array;
 
   /**
-   * @generated from field: bool inline = 5;
+   * @generated from field: bool value_omitted = 5;
    */
-  inline: boolean;
+  valueOmitted: boolean;
 };
 
 /**
@@ -273,391 +310,138 @@ export const ScanEntrySchema: GenMessage<ScanEntry> = /*@__PURE__*/
   messageDesc(file_kvinstance_v1_instance, 7);
 
 /**
- * ScanResponse is one page: at is its snapshot, cursor empty at the end.
- *
- * @generated from message kvinstance.v1.ScanResponse
+ * @generated from message kvinstance.v1.ScanReply
  */
-export type ScanResponse = Message<"kvinstance.v1.ScanResponse"> & {
+export type ScanReply = Message<"kvinstance.v1.ScanReply"> & {
   /**
    * @generated from field: repeated kvinstance.v1.ScanEntry entries = 1;
    */
   entries: ScanEntry[];
 
   /**
-   * @generated from field: uint64 at = 2;
+   * @generated from field: uint64 applied = 2;
    */
-  at: bigint;
+  applied: bigint;
 
   /**
+   * Empty: done.
+   *
    * @generated from field: bytes cursor = 3;
    */
   cursor: Uint8Array;
 };
 
 /**
- * Describes the message kvinstance.v1.ScanResponse.
- * Use `create(ScanResponseSchema)` to create a new message.
+ * Describes the message kvinstance.v1.ScanReply.
+ * Use `create(ScanReplySchema)` to create a new message.
  */
-export const ScanResponseSchema: GenMessage<ScanResponse> = /*@__PURE__*/
+export const ScanReplySchema: GenMessage<ScanReply> = /*@__PURE__*/
   messageDesc(file_kvinstance_v1_instance, 8);
 
 /**
- * ReadSet is what a transaction read in one stream: its raw keys (the
- * instance hashes them), or the whole stream for a scan.
- *
- * @generated from message kvinstance.v1.ReadSet
+ * @generated from message kvinstance.v1.OutcomeRequest
  */
-export type ReadSet = Message<"kvinstance.v1.ReadSet"> & {
+export type OutcomeRequest = Message<"kvinstance.v1.OutcomeRequest"> & {
   /**
-   * @generated from field: bytes stream = 1;
+   * @generated from field: bytes owner = 1;
+   */
+  owner: Uint8Array;
+
+  /**
+   * @generated from field: bytes stream = 2;
    */
   stream: Uint8Array;
 
   /**
-   * @generated from field: repeated bytes keys = 2;
+   * @generated from field: uint64 position = 3;
    */
-  keys: Uint8Array[];
+  position: bigint;
 
   /**
-   * @generated from field: bool whole_stream = 3;
+   * @generated from field: kvinstance.v1.Auth auth = 4;
    */
-  wholeStream: boolean;
+  auth?: Auth | undefined;
 };
 
 /**
- * Describes the message kvinstance.v1.ReadSet.
- * Use `create(ReadSetSchema)` to create a new message.
+ * Describes the message kvinstance.v1.OutcomeRequest.
+ * Use `create(OutcomeRequestSchema)` to create a new message.
  */
-export const ReadSetSchema: GenMessage<ReadSet> = /*@__PURE__*/
+export const OutcomeRequestSchema: GenMessage<OutcomeRequest> = /*@__PURE__*/
   messageDesc(file_kvinstance_v1_instance, 9);
 
 /**
- * CommitHeader opens a Commit: the snapshot read at and the reads. record,
- * when set, is an earlier attempt's record to resolve, and declaration the
- * hash its uploaded event carried. salt is 16 random bytes a client draws for
- * each Commit attempt. A guarded instance refuses a header whose salt is not
- * exactly 16 bytes INVALID_ARGUMENT, before the Commit takes a slot; an open
- * instance ignores it. A signed call binds the header's SHA-256, and the salt
- * keeps a logged statement from being matched by a header rebuilt from guesses
- * (kv-remote-access-design.md §4.2).
- *
- * @generated from message kvinstance.v1.CommitHeader
+ * @generated from message kvinstance.v1.OutcomeReply
  */
-export type CommitHeader = Message<"kvinstance.v1.CommitHeader"> & {
+export type OutcomeReply = Message<"kvinstance.v1.OutcomeReply"> & {
   /**
-   * @generated from field: uint64 snapshot = 1;
+   * @generated from field: kvinstance.v1.OutcomeKind kind = 1;
    */
-  snapshot: bigint;
+  kind: OutcomeKind;
 
   /**
-   * @generated from field: repeated kvinstance.v1.ReadSet reads = 2;
+   * @generated from field: kvinstance.v1.Reason reason = 2;
    */
-  reads: ReadSet[];
+  reason: Reason;
 
   /**
-   * @generated from field: uint64 record = 3;
+   * @generated from field: uint32 entry_index = 3;
    */
-  record: bigint;
+  entryIndex: number;
 
   /**
-   * @generated from field: bytes declaration = 4;
+   * @generated from field: uint64 applied = 4;
    */
-  declaration: Uint8Array;
-
-  /**
-   * @generated from field: bytes salt = 5;
-   */
-  salt: Uint8Array;
+  applied: bigint;
 };
 
 /**
- * Describes the message kvinstance.v1.CommitHeader.
- * Use `create(CommitHeaderSchema)` to create a new message.
+ * Describes the message kvinstance.v1.OutcomeReply.
+ * Use `create(OutcomeReplySchema)` to create a new message.
  */
-export const CommitHeaderSchema: GenMessage<CommitHeader> = /*@__PURE__*/
+export const OutcomeReplySchema: GenMessage<OutcomeReply> = /*@__PURE__*/
   messageDesc(file_kvinstance_v1_instance, 10);
 
 /**
- * CommitWrite is one write: a delete, or a put of size bytes that the
- * following data parts carry.
- *
- * @generated from message kvinstance.v1.CommitWrite
+ * @generated from message kvinstance.v1.Right
  */
-export type CommitWrite = Message<"kvinstance.v1.CommitWrite"> & {
+export type Right = Message<"kvinstance.v1.Right"> & {
   /**
-   * @generated from field: bytes stream = 1;
+   * @generated from field: bytes account = 1;
    */
-  stream: Uint8Array;
+  account: Uint8Array;
 
   /**
-   * @generated from field: bytes key = 2;
+   * @generated from field: uint32 bits = 2;
    */
-  key: Uint8Array;
-
-  /**
-   * @generated from field: bool delete = 3;
-   */
-  delete: boolean;
-
-  /**
-   * @generated from field: uint64 size = 4;
-   */
-  size: bigint;
+  bits: number;
 };
 
 /**
- * Describes the message kvinstance.v1.CommitWrite.
- * Use `create(CommitWriteSchema)` to create a new message.
+ * Describes the message kvinstance.v1.Right.
+ * Use `create(RightSchema)` to create a new message.
  */
-export const CommitWriteSchema: GenMessage<CommitWrite> = /*@__PURE__*/
+export const RightSchema: GenMessage<Right> = /*@__PURE__*/
   messageDesc(file_kvinstance_v1_instance, 11);
 
 /**
- * CommitPart is one message of a Commit: the header first, then each write
- * followed by its data, in pieces of at most 1 MiB, then end; after the
- * uploaded event, the ack.
- *
- * @generated from message kvinstance.v1.CommitPart
- */
-export type CommitPart = Message<"kvinstance.v1.CommitPart"> & {
-  /**
-   * @generated from oneof kvinstance.v1.CommitPart.part
-   */
-  part: {
-    /**
-     * @generated from field: kvinstance.v1.CommitHeader header = 1;
-     */
-    value: CommitHeader;
-    case: "header";
-  } | {
-    /**
-     * @generated from field: kvinstance.v1.CommitWrite write = 2;
-     */
-    value: CommitWrite;
-    case: "write";
-  } | {
-    /**
-     * @generated from field: bytes data = 3;
-     */
-    value: Uint8Array;
-    case: "data";
-  } | {
-    /**
-     * end: the writes are complete.
-     *
-     * @generated from field: kvinstance.v1.CommitEnd end = 4;
-     */
-    value: CommitEnd;
-    case: "end";
-  } | {
-    /**
-     * ack: the caller holds the record uploaded named.
-     *
-     * @generated from field: kvinstance.v1.CommitAck ack = 5;
-     */
-    value: CommitAck;
-    case: "ack";
-  } | { case: undefined; value?: undefined };
-};
-
-/**
- * Describes the message kvinstance.v1.CommitPart.
- * Use `create(CommitPartSchema)` to create a new message.
- */
-export const CommitPartSchema: GenMessage<CommitPart> = /*@__PURE__*/
-  messageDesc(file_kvinstance_v1_instance, 12);
-
-/**
- * CommitEnd ends a Commit's writes.
- *
- * @generated from message kvinstance.v1.CommitEnd
- */
-export type CommitEnd = Message<"kvinstance.v1.CommitEnd"> & {
-};
-
-/**
- * Describes the message kvinstance.v1.CommitEnd.
- * Use `create(CommitEndSchema)` to create a new message.
- */
-export const CommitEndSchema: GenMessage<CommitEnd> = /*@__PURE__*/
-  messageDesc(file_kvinstance_v1_instance, 13);
-
-/**
- * CommitAck acknowledges the uploaded event's record.
- *
- * @generated from message kvinstance.v1.CommitAck
- */
-export type CommitAck = Message<"kvinstance.v1.CommitAck"> & {
-  /**
-   * @generated from field: uint64 record = 1;
-   */
-  record: bigint;
-};
-
-/**
- * Describes the message kvinstance.v1.CommitAck.
- * Use `create(CommitAckSchema)` to create a new message.
- */
-export const CommitAckSchema: GenMessage<CommitAck> = /*@__PURE__*/
-  messageDesc(file_kvinstance_v1_instance, 14);
-
-/**
- * CommitEvent is one message of a Commit's reply: the uploaded event, then
- * the reply.
- *
- * @generated from message kvinstance.v1.CommitEvent
- */
-export type CommitEvent = Message<"kvinstance.v1.CommitEvent"> & {
-  /**
-   * @generated from oneof kvinstance.v1.CommitEvent.event
-   */
-  event: {
-    /**
-     * @generated from field: kvinstance.v1.CommitUploaded uploaded = 1;
-     */
-    value: CommitUploaded;
-    case: "uploaded";
-  } | {
-    /**
-     * @generated from field: kvinstance.v1.CommitReply reply = 2;
-     */
-    value: CommitReply;
-    case: "reply";
-  } | { case: undefined; value?: undefined };
-};
-
-/**
- * Describes the message kvinstance.v1.CommitEvent.
- * Use `create(CommitEventSchema)` to create a new message.
- */
-export const CommitEventSchema: GenMessage<CommitEvent> = /*@__PURE__*/
-  messageDesc(file_kvinstance_v1_instance, 15);
-
-/**
- * CommitUploaded names the transaction's record: a caller whose call breaks
- * after it resolves with this record and declaration, the hash of the Commit
- * the instance declares, opaque to the caller.
- *
- * @generated from message kvinstance.v1.CommitUploaded
- */
-export type CommitUploaded = Message<"kvinstance.v1.CommitUploaded"> & {
-  /**
-   * @generated from field: uint64 record = 1;
-   */
-  record: bigint;
-
-  /**
-   * @generated from field: bytes declaration = 2;
-   */
-  declaration: Uint8Array;
-};
-
-/**
- * Describes the message kvinstance.v1.CommitUploaded.
- * Use `create(CommitUploadedSchema)` to create a new message.
- */
-export const CommitUploadedSchema: GenMessage<CommitUploaded> = /*@__PURE__*/
-  messageDesc(file_kvinstance_v1_instance, 16);
-
-/**
- * CommitReply is the decision. commit is the commit number when committed
- * (the snapshot for a transaction that wrote nothing). On an abort,
- * conflict_commit, conflict_stream and conflict_key (a 16-byte key hash,
- * empty for a scanned or dropped stream) name the conflict, and detail the
- * reason. unknown: no answer came within the retry window; record is the
- * record to resolve with, and a commit shows up through replay either way.
- *
- * @generated from message kvinstance.v1.CommitReply
- */
-export type CommitReply = Message<"kvinstance.v1.CommitReply"> & {
-  /**
-   * @generated from field: kv.v1.Outcome outcome = 1;
-   */
-  outcome: Outcome;
-
-  /**
-   * @generated from field: uint64 commit = 2;
-   */
-  commit: bigint;
-
-  /**
-   * @generated from field: uint64 conflict_commit = 3;
-   */
-  conflictCommit: bigint;
-
-  /**
-   * @generated from field: bytes conflict_stream = 4;
-   */
-  conflictStream: Uint8Array;
-
-  /**
-   * @generated from field: bytes conflict_key = 5;
-   */
-  conflictKey: Uint8Array;
-
-  /**
-   * @generated from field: string detail = 6;
-   */
-  detail: string;
-
-  /**
-   * @generated from field: bool unknown = 7;
-   */
-  unknown: boolean;
-
-  /**
-   * @generated from field: uint64 record = 8;
-   */
-  record: bigint;
-
-  /**
-   * refusal is a REFUSED reply's whole Refusal, the layout's
-   * (transactional-kv-design.md §13), retry false: its own REFUSED, or a
-   * definite refusal of the first Commit attempt that the instance settled by
-   * releasing the record; for an account refusal its account_reason,
-   * resets_at and console_url (storage-accounts-design.md §10.3, D9).
-   *
-   * @generated from field: layout.v1.Refusal refusal = 9;
-   */
-  refusal?: Refusal | undefined;
-};
-
-/**
- * Describes the message kvinstance.v1.CommitReply.
- * Use `create(CommitReplySchema)` to create a new message.
- */
-export const CommitReplySchema: GenMessage<CommitReply> = /*@__PURE__*/
-  messageDesc(file_kvinstance_v1_instance, 17);
-
-/**
- * CreateStreamRequest names a new stream of the operator's.
- *
- * @generated from message kvinstance.v1.CreateStreamRequest
- */
-export type CreateStreamRequest = Message<"kvinstance.v1.CreateStreamRequest"> & {
-  /**
-   * @generated from field: string name = 1;
-   */
-  name: string;
-};
-
-/**
- * Describes the message kvinstance.v1.CreateStreamRequest.
- * Use `create(CreateStreamRequestSchema)` to create a new message.
- */
-export const CreateStreamRequestSchema: GenMessage<CreateStreamRequest> = /*@__PURE__*/
-  messageDesc(file_kvinstance_v1_instance, 18);
-
-/**
- * StreamRequest names a stream by its 16-byte id.
- *
  * @generated from message kvinstance.v1.StreamRequest
  */
 export type StreamRequest = Message<"kvinstance.v1.StreamRequest"> & {
   /**
-   * @generated from field: bytes stream = 1;
+   * @generated from field: bytes owner = 1;
+   */
+  owner: Uint8Array;
+
+  /**
+   * @generated from field: bytes stream = 2;
    */
   stream: Uint8Array;
+
+  /**
+   * @generated from field: kvinstance.v1.Auth auth = 3;
+   */
+  auth?: Auth | undefined;
 };
 
 /**
@@ -665,142 +449,518 @@ export type StreamRequest = Message<"kvinstance.v1.StreamRequest"> & {
  * Use `create(StreamRequestSchema)` to create a new message.
  */
 export const StreamRequestSchema: GenMessage<StreamRequest> = /*@__PURE__*/
+  messageDesc(file_kvinstance_v1_instance, 12);
+
+/**
+ * @generated from message kvinstance.v1.StreamReply
+ */
+export type StreamReply = Message<"kvinstance.v1.StreamReply"> & {
+  /**
+   * @generated from field: bool exists = 1;
+   */
+  exists: boolean;
+
+  /**
+   * @generated from field: uint64 created_at = 2;
+   */
+  createdAt: bigint;
+
+  /**
+   * @generated from field: bool public = 3;
+   */
+  public: boolean;
+
+  /**
+   * @generated from field: repeated kvinstance.v1.Right rights = 4;
+   */
+  rights: Right[];
+
+  /**
+   * @generated from field: uint64 applied = 5;
+   */
+  applied: bigint;
+
+  /**
+   * @generated from field: bool halted = 6;
+   */
+  halted: boolean;
+};
+
+/**
+ * Describes the message kvinstance.v1.StreamReply.
+ * Use `create(StreamReplySchema)` to create a new message.
+ */
+export const StreamReplySchema: GenMessage<StreamReply> = /*@__PURE__*/
+  messageDesc(file_kvinstance_v1_instance, 13);
+
+/**
+ * @generated from message kvinstance.v1.StatusRequest
+ */
+export type StatusRequest = Message<"kvinstance.v1.StatusRequest"> & {
+  /**
+   * @generated from field: bytes owner = 1;
+   */
+  owner: Uint8Array;
+
+  /**
+   * @generated from field: kvinstance.v1.Auth auth = 2;
+   */
+  auth?: Auth | undefined;
+};
+
+/**
+ * Describes the message kvinstance.v1.StatusRequest.
+ * Use `create(StatusRequestSchema)` to create a new message.
+ */
+export const StatusRequestSchema: GenMessage<StatusRequest> = /*@__PURE__*/
+  messageDesc(file_kvinstance_v1_instance, 14);
+
+/**
+ * @generated from message kvinstance.v1.HaltedStream
+ */
+export type HaltedStream = Message<"kvinstance.v1.HaltedStream"> & {
+  /**
+   * @generated from field: bytes stream = 1;
+   */
+  stream: Uint8Array;
+
+  /**
+   * @generated from field: uint64 position = 2;
+   */
+  position: bigint;
+};
+
+/**
+ * Describes the message kvinstance.v1.HaltedStream.
+ * Use `create(HaltedStreamSchema)` to create a new message.
+ */
+export const HaltedStreamSchema: GenMessage<HaltedStream> = /*@__PURE__*/
+  messageDesc(file_kvinstance_v1_instance, 15);
+
+/**
+ * @generated from message kvinstance.v1.StatusReply
+ */
+export type StatusReply = Message<"kvinstance.v1.StatusReply"> & {
+  /**
+   * @generated from field: uint64 applied = 1;
+   */
+  applied: bigint;
+
+  /**
+   * @generated from field: uint64 complete_through = 2;
+   */
+  completeThrough: bigint;
+
+  /**
+   * The first position of the unfinished row the walker waits on; unset: none.
+   *
+   * @generated from field: optional uint64 waiting_on = 3;
+   */
+  waitingOn?: bigint | undefined;
+
+  /**
+   * @generated from field: repeated kvinstance.v1.HaltedStream halted = 4;
+   */
+  halted: HaltedStream[];
+
+  /**
+   * "": not halted.
+   *
+   * @generated from field: string owner_halt = 5;
+   */
+  ownerHalt: string;
+};
+
+/**
+ * Describes the message kvinstance.v1.StatusReply.
+ * Use `create(StatusReplySchema)` to create a new message.
+ */
+export const StatusReplySchema: GenMessage<StatusReply> = /*@__PURE__*/
+  messageDesc(file_kvinstance_v1_instance, 16);
+
+/**
+ * @generated from message kvinstance.v1.DeletableRequest
+ */
+export type DeletableRequest = Message<"kvinstance.v1.DeletableRequest"> & {
+  /**
+   * @generated from field: bytes owner = 1;
+   */
+  owner: Uint8Array;
+
+  /**
+   * @generated from field: uint64 from_position = 2;
+   */
+  fromPosition: bigint;
+
+  /**
+   * @generated from field: uint32 limit = 3;
+   */
+  limit: number;
+
+  /**
+   * @generated from field: kvinstance.v1.Auth auth = 4;
+   */
+  auth?: Auth | undefined;
+};
+
+/**
+ * Describes the message kvinstance.v1.DeletableRequest.
+ * Use `create(DeletableRequestSchema)` to create a new message.
+ */
+export const DeletableRequestSchema: GenMessage<DeletableRequest> = /*@__PURE__*/
+  messageDesc(file_kvinstance_v1_instance, 17);
+
+/**
+ * @generated from message kvinstance.v1.DeletableEntry
+ */
+export type DeletableEntry = Message<"kvinstance.v1.DeletableEntry"> & {
+  /**
+   * @generated from field: uint64 position = 1;
+   */
+  position: bigint;
+
+  /**
+   * @generated from field: bytes data_hash = 2;
+   */
+  dataHash: Uint8Array;
+};
+
+/**
+ * Describes the message kvinstance.v1.DeletableEntry.
+ * Use `create(DeletableEntrySchema)` to create a new message.
+ */
+export const DeletableEntrySchema: GenMessage<DeletableEntry> = /*@__PURE__*/
+  messageDesc(file_kvinstance_v1_instance, 18);
+
+/**
+ * @generated from message kvinstance.v1.DeletableReply
+ */
+export type DeletableReply = Message<"kvinstance.v1.DeletableReply"> & {
+  /**
+   * @generated from field: repeated kvinstance.v1.DeletableEntry entries = 1;
+   */
+  entries: DeletableEntry[];
+
+  /**
+   * @generated from field: bool more = 2;
+   */
+  more: boolean;
+};
+
+/**
+ * Describes the message kvinstance.v1.DeletableReply.
+ * Use `create(DeletableReplySchema)` to create a new message.
+ */
+export const DeletableReplySchema: GenMessage<DeletableReply> = /*@__PURE__*/
   messageDesc(file_kvinstance_v1_instance, 19);
 
 /**
- * MemberRequest changes the role of the principal principal_id in a stream,
- * on the operator's authority.
- *
- * @generated from message kvinstance.v1.MemberRequest
+ * @generated from message kvinstance.v1.ForgetRequest
  */
-export type MemberRequest = Message<"kvinstance.v1.MemberRequest"> & {
+export type ForgetRequest = Message<"kvinstance.v1.ForgetRequest"> & {
   /**
-   * @generated from field: bytes stream = 1;
+   * @generated from field: bytes owner = 1;
    */
-  stream: Uint8Array;
+  owner: Uint8Array;
 
   /**
-   * @generated from field: string principal_id = 2;
+   * @generated from field: repeated uint64 positions = 2;
    */
-  principalId: string;
+  positions: bigint[];
+
+  /**
+   * @generated from field: kvinstance.v1.Auth auth = 3;
+   */
+  auth?: Auth | undefined;
 };
 
 /**
- * Describes the message kvinstance.v1.MemberRequest.
- * Use `create(MemberRequestSchema)` to create a new message.
+ * Describes the message kvinstance.v1.ForgetRequest.
+ * Use `create(ForgetRequestSchema)` to create a new message.
  */
-export const MemberRequestSchema: GenMessage<MemberRequest> = /*@__PURE__*/
+export const ForgetRequestSchema: GenMessage<ForgetRequest> = /*@__PURE__*/
   messageDesc(file_kvinstance_v1_instance, 20);
 
 /**
- * WriterCapRequest sets or clears the cap of the writer principal_id in a
- * stream: max_record_bytes_per_day when capped, no cap otherwise.
- *
- * @generated from message kvinstance.v1.WriterCapRequest
+ * @generated from message kvinstance.v1.ForgetReply
  */
-export type WriterCapRequest = Message<"kvinstance.v1.WriterCapRequest"> & {
-  /**
-   * @generated from field: bytes stream = 1;
-   */
-  stream: Uint8Array;
-
-  /**
-   * @generated from field: string principal_id = 2;
-   */
-  principalId: string;
-
-  /**
-   * @generated from field: bool capped = 3;
-   */
-  capped: boolean;
-
-  /**
-   * @generated from field: uint64 max_record_bytes_per_day = 4;
-   */
-  maxRecordBytesPerDay: bigint;
+export type ForgetReply = Message<"kvinstance.v1.ForgetReply"> & {
 };
 
 /**
- * Describes the message kvinstance.v1.WriterCapRequest.
- * Use `create(WriterCapRequestSchema)` to create a new message.
+ * Describes the message kvinstance.v1.ForgetReply.
+ * Use `create(ForgetReplySchema)` to create a new message.
  */
-export const WriterCapRequestSchema: GenMessage<WriterCapRequest> = /*@__PURE__*/
+export const ForgetReplySchema: GenMessage<ForgetReply> = /*@__PURE__*/
   messageDesc(file_kvinstance_v1_instance, 21);
 
 /**
- * OfferRequest offers a stream to the account to_account.
- *
- * @generated from message kvinstance.v1.OfferRequest
+ * @generated from message kvinstance.v1.ParamsRequest
  */
-export type OfferRequest = Message<"kvinstance.v1.OfferRequest"> & {
-  /**
-   * @generated from field: bytes stream = 1;
-   */
-  stream: Uint8Array;
-
-  /**
-   * @generated from field: string to_account = 2;
-   */
-  toAccount: string;
+export type ParamsRequest = Message<"kvinstance.v1.ParamsRequest"> & {
 };
 
 /**
- * Describes the message kvinstance.v1.OfferRequest.
- * Use `create(OfferRequestSchema)` to create a new message.
+ * Describes the message kvinstance.v1.ParamsRequest.
+ * Use `create(ParamsRequestSchema)` to create a new message.
  */
-export const OfferRequestSchema: GenMessage<OfferRequest> = /*@__PURE__*/
+export const ParamsRequestSchema: GenMessage<ParamsRequest> = /*@__PURE__*/
   messageDesc(file_kvinstance_v1_instance, 22);
 
 /**
- * Instance is a KV instance's API (transactional-kv-design.md §3.1), what an
- * app's SDK calls. It is stateless: Begin returns a snapshot, reads take the
- * commit they read at, the SDK keeps a transaction's read set and buffered
- * writes, and Commit carries them all in one client-streamed call. No
- * transaction lives on the instance, so none can leak.
- *
- * An open instance (tls = "none", the default) listens on loopback alone and
- * acts as its operator for whoever reaches it, as a local daemon does. A
- * guarded one (tls = "files" or "proxy") admits only calls signed by a live
- * storage key of its own account, each call bounded by the key's level
- * (kv-remote-access-design.md): the signature and the statement it signs
- * travel in the x-0g-signature, x-0g-signed-at, x-0g-body-sha256 and
- * x-0g-instance metadata entries. Every caller still acts as the operator at
- * the layout.
- *
- * @generated from service kvinstance.v1.Instance
+ * @generated from message kvinstance.v1.ParamsReply
  */
-export const Instance: GenService<{
+export type ParamsReply = Message<"kvinstance.v1.ParamsReply"> & {
   /**
-   * Status is the instance's applied commit number and whether its replay
-   * halted (a log entry of a format version it does not know, or a store
-   * from another log). A halted instance still serves reads.
+   * The layout's chunk size; 0: the node has not read the layout yet.
    *
-   * @generated from rpc kvinstance.v1.Instance.Status
+   * @generated from field: uint64 chunk_size = 1;
    */
-  status: {
-    methodKind: "unary";
-    input: typeof StatusRequestSchema;
-    output: typeof StatusResponseSchema;
+  chunkSize: bigint;
+};
+
+/**
+ * Describes the message kvinstance.v1.ParamsReply.
+ * Use `create(ParamsReplySchema)` to create a new message.
+ */
+export const ParamsReplySchema: GenMessage<ParamsReply> = /*@__PURE__*/
+  messageDesc(file_kvinstance_v1_instance, 23);
+
+/**
+ * @generated from message kvinstance.v1.FollowRequest
+ */
+export type FollowRequest = Message<"kvinstance.v1.FollowRequest"> & {
+  /**
+   * @generated from field: bytes owner = 1;
+   */
+  owner: Uint8Array;
+
+  /**
+   * Stream names; empty: all.
+   *
+   * @generated from field: repeated string streams = 2;
+   */
+  streams: string[];
+};
+
+/**
+ * Describes the message kvinstance.v1.FollowRequest.
+ * Use `create(FollowRequestSchema)` to create a new message.
+ */
+export const FollowRequestSchema: GenMessage<FollowRequest> = /*@__PURE__*/
+  messageDesc(file_kvinstance_v1_instance, 24);
+
+/**
+ * @generated from message kvinstance.v1.FollowReply
+ */
+export type FollowReply = Message<"kvinstance.v1.FollowReply"> & {
+};
+
+/**
+ * Describes the message kvinstance.v1.FollowReply.
+ * Use `create(FollowReplySchema)` to create a new message.
+ */
+export const FollowReplySchema: GenMessage<FollowReply> = /*@__PURE__*/
+  messageDesc(file_kvinstance_v1_instance, 25);
+
+/**
+ * @generated from message kvinstance.v1.UnfollowRequest
+ */
+export type UnfollowRequest = Message<"kvinstance.v1.UnfollowRequest"> & {
+  /**
+   * @generated from field: bytes owner = 1;
+   */
+  owner: Uint8Array;
+};
+
+/**
+ * Describes the message kvinstance.v1.UnfollowRequest.
+ * Use `create(UnfollowRequestSchema)` to create a new message.
+ */
+export const UnfollowRequestSchema: GenMessage<UnfollowRequest> = /*@__PURE__*/
+  messageDesc(file_kvinstance_v1_instance, 26);
+
+/**
+ * @generated from message kvinstance.v1.UnfollowReply
+ */
+export type UnfollowReply = Message<"kvinstance.v1.UnfollowReply"> & {
+};
+
+/**
+ * Describes the message kvinstance.v1.UnfollowReply.
+ * Use `create(UnfollowReplySchema)` to create a new message.
+ */
+export const UnfollowReplySchema: GenMessage<UnfollowReply> = /*@__PURE__*/
+  messageDesc(file_kvinstance_v1_instance, 27);
+
+/**
+ * @generated from enum kvinstance.v1.OutcomeKind
+ */
+export enum OutcomeKind {
+  /**
+   * @generated from enum value: OUTCOME_KIND_UNSPECIFIED = 0;
+   */
+  UNSPECIFIED = 0,
+
+  /**
+   * @generated from enum value: OUTCOME_KIND_UNFOLLOWED = 1;
+   */
+  UNFOLLOWED = 1,
+
+  /**
+   * @generated from enum value: OUTCOME_KIND_PENDING = 2;
+   */
+  PENDING = 2,
+
+  /**
+   * @generated from enum value: OUTCOME_KIND_NONE = 3;
+   */
+  NONE = 3,
+
+  /**
+   * @generated from enum value: OUTCOME_KIND_COMMITTED = 4;
+   */
+  COMMITTED = 4,
+
+  /**
+   * @generated from enum value: OUTCOME_KIND_CONFLICT = 5;
+   */
+  CONFLICT = 5,
+
+  /**
+   * @generated from enum value: OUTCOME_KIND_DENIED = 6;
+   */
+  DENIED = 6,
+
+  /**
+   * @generated from enum value: OUTCOME_KIND_INVALID = 7;
+   */
+  INVALID = 7,
+}
+
+/**
+ * Describes the enum kvinstance.v1.OutcomeKind.
+ */
+export const OutcomeKindSchema: GenEnum<OutcomeKind> = /*@__PURE__*/
+  enumDesc(file_kvinstance_v1_instance, 0);
+
+/**
+ * The replay rule's codes.
+ *
+ * @generated from enum kvinstance.v1.Reason
+ */
+export enum Reason {
+  /**
+   * @generated from enum value: REASON_UNSPECIFIED = 0;
+   */
+  UNSPECIFIED = 0,
+
+  /**
+   * @generated from enum value: REASON_FORMAT = 1;
+   */
+  FORMAT = 1,
+
+  /**
+   * @generated from enum value: REASON_STREAM_ID = 2;
+   */
+  STREAM_ID = 2,
+
+  /**
+   * @generated from enum value: REASON_STREAM_EXISTS = 3;
+   */
+  STREAM_EXISTS = 3,
+
+  /**
+   * @generated from enum value: REASON_OWNER_TARGET = 4;
+   */
+  OWNER_TARGET = 4,
+
+  /**
+   * @generated from enum value: REASON_NOT_OWNER = 5;
+   */
+  NOT_OWNER = 5,
+
+  /**
+   * @generated from enum value: REASON_NO_WRITE = 6;
+   */
+  NO_WRITE = 6,
+
+  /**
+   * @generated from enum value: REASON_NO_READ = 7;
+   */
+  NO_READ = 7,
+
+  /**
+   * @generated from enum value: REASON_NO_ADMIN = 8;
+   */
+  NO_ADMIN = 8,
+}
+
+/**
+ * Describes the enum kvinstance.v1.Reason.
+ */
+export const ReasonSchema: GenEnum<Reason> = /*@__PURE__*/
+  enumDesc(file_kvinstance_v1_instance, 1);
+
+/**
+ * @generated from enum kvinstance.v1.WriteVerdict
+ */
+export enum WriteVerdict {
+  /**
+   * @generated from enum value: WRITE_VERDICT_UNSPECIFIED = 0;
+   */
+  UNSPECIFIED = 0,
+
+  /**
+   * @generated from enum value: WRITE_VERDICT_UPLOADED = 1;
+   */
+  UPLOADED = 1,
+
+  /**
+   * @generated from enum value: WRITE_VERDICT_CONFLICT = 2;
+   */
+  CONFLICT = 2,
+
+  /**
+   * @generated from enum value: WRITE_VERDICT_INVALID = 3;
+   */
+  INVALID = 3,
+
+  /**
+   * Denied or a missing stream: one answer.
+   *
+   * @generated from enum value: WRITE_VERDICT_REFUSED = 4;
+   */
+  REFUSED = 4,
+}
+
+/**
+ * Describes the enum kvinstance.v1.WriteVerdict.
+ */
+export const WriteVerdictSchema: GenEnum<WriteVerdict> = /*@__PURE__*/
+  enumDesc(file_kvinstance_v1_instance, 2);
+
+/**
+ * The KV node's API. A node replays each followed owner's "zg-kv" uploads and
+ * serves what it applied. Accounts are 16 bytes (UUID), streams 32 bytes.
+ *
+ * Get, Scan, Outcome and Stream carry a ZgKvRead signature in auth; Status,
+ * Deletable and Forget a ZgKvOwner signature. Write carries the client's own
+ * relayer Upload statement, which the node forwards and never signs.
+ *
+ * @generated from service kvinstance.v1.KvNode
+ */
+export const KvNode: GenService<{
+  /**
+   * @generated from rpc kvinstance.v1.KvNode.Write
+   */
+  write: {
+    methodKind: "client_streaming";
+    input: typeof WritePartSchema;
+    output: typeof WriteReplySchema;
   },
   /**
-   * Begin returns the snapshot a transaction reads at: the applied number,
-   * after syncing to min_commit when it is ahead, or to the layout's last
-   * commit when fresh. A min_commit past the layout's last is OUT_OF_RANGE.
-   *
-   * @generated from rpc kvinstance.v1.Instance.Begin
-   */
-  begin: {
-    methodKind: "unary";
-    input: typeof BeginRequestSchema;
-    output: typeof BeginResponseSchema;
-  },
-  /**
-   * Get streams a key's value as of commit at (0: the applied number). The
-   * first part carries the metadata, later parts the value in pieces of at
-   * most 1 MiB. fresh, or an at past the applied number, syncs first; an at
-   * past the layout's last commit is OUT_OF_RANGE.
-   *
-   * @generated from rpc kvinstance.v1.Instance.Get
+   * @generated from rpc kvinstance.v1.KvNode.Get
    */
   get: {
     methodKind: "server_streaming";
@@ -808,162 +968,88 @@ export const Instance: GenService<{
     output: typeof GetPartSchema;
   },
   /**
-   * Scan returns live keys in order at one snapshot, a page at a time. A
-   * value up to the instance's [kv] scan_value_limit comes inline; a larger
-   * one comes as its size, for a Get at the same at.
-   *
-   * @generated from rpc kvinstance.v1.Instance.Scan
+   * @generated from rpc kvinstance.v1.KvNode.Scan
    */
   scan: {
     methodKind: "unary";
     input: typeof ScanRequestSchema;
-    output: typeof ScanResponseSchema;
+    output: typeof ScanReplySchema;
   },
   /**
-   * Commit runs a transaction: a header (the snapshot and the reads), then
-   * each write, a put followed by data parts summing to its size. The
-   * instance checks the reads against what it has applied (the pre-check)
-   * and uploads the record. The reply is a stream: an uploaded event once the
-   * record is uploaded — none for a transaction that wrote nothing, one the
-   * pre-check aborted, or a resolve — which the caller answers with an ack
-   * naming the record before the instance makes any Commit attempt; then the
-   * reply, which ends the call. The caller sends end after the writes and
-   * keeps its side open. A stream that ends or breaks before the ack commits
-   * nothing: the instance releases the record. Once acknowledged, the Commit
-   * runs to its decision whatever the caller does, retrying an unknown
-   * outcome with the same record. A transaction that wrote nothing commits at
-   * its snapshot without an upload. A halted instance refuses with
-   * FAILED_PRECONDITION.
-   *
-   * A header naming a record and its declaration resolves an earlier attempt
-   * whose outcome was unknown: its writes carry their sizes and no data, in
-   * their original order, and the instance commits that record again rather
-   * than uploading another, so the answer is the original one. A resolve
-   * whose reads and writes declare anything else is INVALID_ARGUMENT.
-   *
-   * @generated from rpc kvinstance.v1.Instance.Commit
+   * @generated from rpc kvinstance.v1.KvNode.Outcome
    */
-  commit: {
-    methodKind: "bidi_streaming";
-    input: typeof CommitPartSchema;
-    output: typeof CommitEventSchema;
-  },
-  /**
-   * The stream calls forward to the layout's KVService with the instance's
-   * operator as the caller (transactional-kv-design.md §7, §8).
-   *
-   * @generated from rpc kvinstance.v1.Instance.CreateStream
-   */
-  createStream: {
+  outcome: {
     methodKind: "unary";
-    input: typeof CreateStreamRequestSchema;
-    output: typeof StreamInfoSchema;
+    input: typeof OutcomeRequestSchema;
+    output: typeof OutcomeReplySchema;
   },
   /**
-   * @generated from rpc kvinstance.v1.Instance.GetStream
+   * @generated from rpc kvinstance.v1.KvNode.Stream
    */
-  getStream: {
+  stream: {
     methodKind: "unary";
     input: typeof StreamRequestSchema;
-    output: typeof StreamInfoSchema;
+    output: typeof StreamReplySchema;
   },
   /**
-   * @generated from rpc kvinstance.v1.Instance.GrantAdmin
+   * @generated from rpc kvinstance.v1.KvNode.Status
    */
-  grantAdmin: {
+  status: {
     methodKind: "unary";
-    input: typeof MemberRequestSchema;
-    output: typeof StreamInfoSchema;
+    input: typeof StatusRequestSchema;
+    output: typeof StatusReplySchema;
   },
   /**
-   * RenounceAdmin drops the operator's own admin role.
+   * @generated from rpc kvinstance.v1.KvNode.Deletable
+   */
+  deletable: {
+    methodKind: "unary";
+    input: typeof DeletableRequestSchema;
+    output: typeof DeletableReplySchema;
+  },
+  /**
+   * @generated from rpc kvinstance.v1.KvNode.Forget
+   */
+  forget: {
+    methodKind: "unary";
+    input: typeof ForgetRequestSchema;
+    output: typeof ForgetReplySchema;
+  },
+  /**
+   * Unauthenticated, and takes no admission slot.
    *
-   * @generated from rpc kvinstance.v1.Instance.RenounceAdmin
+   * @generated from rpc kvinstance.v1.KvNode.Params
    */
-  renounceAdmin: {
+  params: {
     methodKind: "unary";
-    input: typeof StreamRequestSchema;
-    output: typeof StreamInfoSchema;
-  },
-  /**
-   * @generated from rpc kvinstance.v1.Instance.GrantWriter
-   */
-  grantWriter: {
-    methodKind: "unary";
-    input: typeof MemberRequestSchema;
-    output: typeof StreamInfoSchema;
-  },
-  /**
-   * @generated from rpc kvinstance.v1.Instance.RevokeWriter
-   */
-  revokeWriter: {
-    methodKind: "unary";
-    input: typeof MemberRequestSchema;
-    output: typeof StreamInfoSchema;
-  },
-  /**
-   * SetWriterCap sets (capped true, 0 included) or clears (capped false) the
-   * writer principal_id's record bytes a day, on the operator's authority.
-   *
-   * @generated from rpc kvinstance.v1.Instance.SetWriterCap
-   */
-  setWriterCap: {
-    methodKind: "unary";
-    input: typeof WriterCapRequestSchema;
-    output: typeof StreamInfoSchema;
-  },
-  /**
-   * RevokeAdmin removes principal_id's admin role; only the owner may.
-   *
-   * @generated from rpc kvinstance.v1.Instance.RevokeAdmin
-   */
-  revokeAdmin: {
-    methodKind: "unary";
-    input: typeof MemberRequestSchema;
-    output: typeof StreamInfoSchema;
-  },
-  /**
-   * OfferOwnership offers the stream to the account to_account; only the
-   * owner may.
-   *
-   * @generated from rpc kvinstance.v1.Instance.OfferOwnership
-   */
-  offerOwnership: {
-    methodKind: "unary";
-    input: typeof OfferRequestSchema;
-    output: typeof StreamInfoSchema;
-  },
-  /**
-   * WithdrawOffer withdraws the owner's pending offer.
-   *
-   * @generated from rpc kvinstance.v1.Instance.WithdrawOffer
-   */
-  withdrawOffer: {
-    methodKind: "unary";
-    input: typeof StreamRequestSchema;
-    output: typeof StreamInfoSchema;
-  },
-  /**
-   * AcceptOwnership makes the operator's account the owner of a stream
-   * offered to it.
-   *
-   * @generated from rpc kvinstance.v1.Instance.AcceptOwnership
-   */
-  acceptOwnership: {
-    methodKind: "unary";
-    input: typeof StreamRequestSchema;
-    output: typeof StreamInfoSchema;
-  },
-  /**
-   * DropStream drops the stream at once; only the owner may.
-   *
-   * @generated from rpc kvinstance.v1.Instance.DropStream
-   */
-  dropStream: {
-    methodKind: "unary";
-    input: typeof StreamRequestSchema;
-    output: typeof StreamInfoSchema;
+    input: typeof ParamsRequestSchema;
+    output: typeof ParamsReplySchema;
   },
 }> = /*@__PURE__*/
   serviceDesc(file_kvinstance_v1_instance, 0);
+
+/**
+ * Served only on the node's admin address (loopback).
+ *
+ * @generated from service kvinstance.v1.KvAdmin
+ */
+export const KvAdmin: GenService<{
+  /**
+   * @generated from rpc kvinstance.v1.KvAdmin.Follow
+   */
+  follow: {
+    methodKind: "unary";
+    input: typeof FollowRequestSchema;
+    output: typeof FollowReplySchema;
+  },
+  /**
+   * @generated from rpc kvinstance.v1.KvAdmin.Unfollow
+   */
+  unfollow: {
+    methodKind: "unary";
+    input: typeof UnfollowRequestSchema;
+    output: typeof UnfollowReplySchema;
+  },
+}> = /*@__PURE__*/
+  serviceDesc(file_kvinstance_v1_instance, 1);
 

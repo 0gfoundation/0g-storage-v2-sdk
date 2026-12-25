@@ -11,10 +11,7 @@
     "isolatedModules": true,
     "verbatimModuleSyntax": true,
     "skipLibCheck": true,
-    "noEmit": true,
-    // examples/ import the package by its name, which Node resolves to the
-    // build; the type check reads the source.
-    "paths": { "@0glabs/0g-storage-v2-ts-sdk": ["./src/index.ts"] }
+    "noEmit": true
   },
-  "include": ["src", "test", "e2e", "examples", "*.config.ts"]
+  "include": ["src", "test", "e2e", "*.config.ts"]
 }

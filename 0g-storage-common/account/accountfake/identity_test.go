@@ -185,17 +185,18 @@ func TestFakeControlsPanicOnMistakes(t *testing.T) {
 		"an unknown principal removed":      func() { f.RemovePrincipal("nope") },
 		"an unknown key revoked":            func() { f.RevokeKey("nope") },
 		"an unknown key expired":            func() { f.ExpireKey("nope", f.now()) },
-		"a limit at an unknown account":     func() { f.SetLimit(LevelAccount, "nope", "kv", 0) },
-		"a limit at an unknown principal":   func() { f.SetLimit(LevelPrincipal, "nope", "kv", 0) },
-		"a limit at an unknown key":         func() { f.SetLimit(LevelKey, "nope", "kv", 0) },
-		"a limit at an unknown level":       func() { f.SetLimit("org", a, "kv", 0) },
+		"a limit at an unknown account":     func() { f.SetLimit(LevelAccount, "nope", "hot", 0) },
+		"a limit at an unknown principal":   func() { f.SetLimit(LevelPrincipal, "nope", "hot", 0) },
+		"a limit at an unknown key":         func() { f.SetLimit(LevelKey, "nope", "hot", 0) },
+		"a limit at an unknown level":       func() { f.SetLimit("org", a, "hot", 0) },
 		"a limit the product lacks":         func() { f.SetLimit(LevelKey, k, "egress", 0) },
 		"storage's stored_bytes":            func() { f.SetLimit(LevelKey, k, "stored_bytes", 1) },
-		"a flag of 2":                       func() { f.SetLimit(LevelKey, k, "kv", 2) },
+		"storage's kv":                      func() { f.SetLimit(LevelKey, k, "kv", 0) }, // RM-29: storage registers none
+		"a flag of 2":                       func() { f.SetLimit(LevelKey, k, "hot", 2) },
 		"a quantity below 0":                func() { f.SetLimit(LevelKey, k, "bytes", -1) },
 		"a quantity past its ceiling":       func() { f.SetLimit(LevelKey, k, "bytes", 1<<40+1) },
 		"a rate past its ceiling":           func() { f.SetLimit(LevelKey, k, "hot_tickets_per_minute", 6001) },
-		"a limit at another product's key":  func() { f.SetLimit(LevelKey, compute, "kv", 0) },
+		"a limit at another product's key":  func() { f.SetLimit(LevelKey, compute, "hot", 0) },
 	} {
 		if !panics(control) {
 			t.Errorf("%s: no panic", name)
@@ -226,7 +227,7 @@ func TestFakeKeepsAnEventPerChange(t *testing.T) {
 		{func() { o.f.RemovePrincipal(o.p) }, account.KindPrincipal, o.p},
 		{func() { o.f.RevokeKey(o.k) }, account.KindKey, o.k},
 		{func() { o.f.ExpireKey(o.k, o.f.now()) }, account.KindKey, o.k},
-		{func() { o.f.SetLimit(LevelAccount, o.a, "kv", 1) }, account.KindAccount, o.a},
+		{func() { o.f.SetLimit(LevelAccount, o.a, "hot", 1) }, account.KindAccount, o.a},
 		{func() { o.f.SetLimit(LevelPrincipal, o.p, "hot_tickets_per_minute", 0) }, account.KindPrincipal, o.p},
 		{func() { o.f.SetLimit(LevelKey, o.k, "hot_tickets_per_minute", 6000) }, account.KindKey, o.k},
 		{func() { o.f.SetProductLimits(nil) }, account.KindProduct, "storage"},
@@ -274,7 +275,7 @@ func TestFakeKeyLookup(t *testing.T) {
 		if got.Principal != wantPrincipal || got.Account != wantAccount {
 			t.Errorf("%s: %+v of %+v, want %+v of %+v", address, got.Principal, got.Account, wantPrincipal, wantAccount)
 		}
-		wantFlags := map[string]bool{"upload": false, "delete": true, "hot": true, "kv": true, "read": true, "publish": true}
+		wantFlags := map[string]bool{"upload": false, "delete": true, "hot": true, "read": true, "publish": true}
 		wantLimits := map[string]account.Bounds{"hot_tickets_per_minute": {Account: 6000, Principal: 60, Key: 6000}}
 		if !maps.Equal(got.Flags, wantFlags) || !maps.Equal(got.Limits, wantLimits) {
 			t.Errorf("%s: flags %v, limits %v; want %v, %v", address, got.Flags, got.Limits, wantFlags, wantLimits)
@@ -302,7 +303,7 @@ func TestFakeKeyLookup(t *testing.T) {
 	if status != http.StatusOK || got.Key == nil {
 		t.Fatalf("a billing manager's key lookup: %d, key %+v; want 200 and its key", status, got.Key)
 	}
-	off := map[string]bool{"upload": false, "delete": false, "hot": false, "kv": false, "read": false, "publish": false}
+	off := map[string]bool{"upload": false, "delete": false, "hot": false, "read": false, "publish": false}
 	if !got.Key.Revoked || got.Principal.Role != "billing" || !maps.Equal(got.Flags, off) || !got.Account.EmailBound ||
 		got.Cursor != o.f.Head() {
 		t.Errorf("a billing manager's key: revoked %v, role %q, flags %v, email bound %v, cursor %d; want true, billing, %v, true, %d",
@@ -414,14 +415,14 @@ func TestFakeEvaluatesBoundsAsTheService(t *testing.T) {
 func TestFakeEvaluatesTheAccountAsTheService(t *testing.T) {
 	off := false
 	limits := []Limit{
-		{Name: "kv", Kind: "flag", PrincipalDefault: ptr(0), KeyDefault: ptr(0)},
+		{Name: "read", Kind: "flag", PrincipalDefault: ptr(0), KeyDefault: ptr(0)},
 		{Name: "hot", Kind: "flag", AccountDefault: ptr(0)},
 		{Name: "beta", Kind: "flag", Allowed: &off},
 		{Name: "bytes", Kind: "quantity", Unit: "bytes", Ceiling: 1000, AccountDefault: ptr(300),
 			PrincipalDefault: ptr(20), KeyDefault: ptr(5)},
 		{Name: "rpm", Kind: "rate", Unit: "requests/minute", Ceiling: 1000},
 	}
-	flags := func(kv, hot bool) map[string]bool { return map[string]bool{"kv": kv, "hot": hot, "beta": false} }
+	flags := func(read, hot bool) map[string]bool { return map[string]bool{"read": read, "hot": hot, "beta": false} }
 	bounds := func(bytes, rpm int64) map[string]int64 { return map[string]int64{"bytes": bytes, "rpm": rpm} }
 	for name, c := range map[string]struct {
 		account map[string]int64
@@ -429,8 +430,8 @@ func TestFakeEvaluatesTheAccountAsTheService(t *testing.T) {
 		bounds  map[string]int64
 	}{
 		"nothing set":      {nil, flags(true, false), bounds(300, 1000)},
-		"the account off":  {map[string]int64{"kv": 0}, flags(false, false), bounds(300, 1000)},
-		"the account on":   {map[string]int64{"kv": 1, "hot": 1, "beta": 1}, flags(true, true), bounds(300, 1000)},
+		"the account off":  {map[string]int64{"read": 0}, flags(false, false), bounds(300, 1000)},
+		"the account on":   {map[string]int64{"read": 1, "hot": 1, "beta": 1}, flags(true, true), bounds(300, 1000)},
 		"values set":       {map[string]int64{"bytes": 5, "rpm": 0}, flags(true, false), bounds(5, 0)},
 		"past the ceiling": {map[string]int64{"bytes": 5000}, flags(true, false), bounds(1000, 1000)},
 	} {
@@ -455,13 +456,13 @@ func TestFakeLookupsTakeTheProductsLimits(t *testing.T) {
 	off := false
 	o.f.SetProductLimits([]Limit{
 		{Name: "beta", Kind: "flag", Allowed: &off},
-		{Name: "kv", Kind: "flag", PrincipalDefault: ptr(0)},
+		{Name: "read", Kind: "flag", PrincipalDefault: ptr(0)},
 		{Name: "rpm", Kind: "rate", Unit: "requests/minute", Ceiling: 1000, AccountDefault: ptr(300), PrincipalDefault: ptr(20),
 			KeyDefault: ptr(50)},
 	})
 	o.f.SetLimit(LevelAccount, o.a, "rpm", 100)
 	status, got := o.lookupKey(t, o.user.Hex())
-	wantFlags := map[string]bool{"beta": false, "kv": false}
+	wantFlags := map[string]bool{"beta": false, "read": false}
 	wantLimits := map[string]account.Bounds{"rpm": {Account: 100, Principal: 20, Key: 50}}
 	if status != http.StatusOK || !maps.Equal(got.Flags, wantFlags) || !maps.Equal(got.Limits, wantLimits) {
 		t.Errorf("the key's bundle: %d, flags %v, limits %v; want 200, %v, %v", status, got.Flags, got.Limits, wantFlags,
@@ -477,7 +478,7 @@ func TestFakeLookupsTakeTheProductsLimits(t *testing.T) {
 	}
 	var accounts accountsAnswer
 	status = o.post(t, "/v1/accounts:lookup", idsBody(o.a), &accounts)
-	wantFlags = map[string]bool{"beta": false, "kv": true}
+	wantFlags = map[string]bool{"beta": false, "read": true}
 	if status != http.StatusOK || len(accounts.Accounts) != 1 || !maps.Equal(accounts.Accounts[0].Flags, wantFlags) ||
 		!maps.Equal(accounts.Accounts[0].Limits, map[string]int64{"rpm": 100}) {
 		t.Errorf("the account's entry: %d, %+v; want 200, flags %v, limits rpm 100, no principal's default", status,
@@ -496,7 +497,7 @@ func TestFakeLookupsTakeTheProductsLimits(t *testing.T) {
 func TestFakePrincipalAndAccountLookups(t *testing.T) {
 	o := newOrg(t)
 	svc := o.f.Principal(o.a, "service", "")
-	o.f.SetLimit(LevelAccount, o.a, "kv", 0)
+	o.f.SetLimit(LevelAccount, o.a, "hot", 0)
 	var principals principalsAnswer
 	if status := o.post(t, "/v1/principals:lookup", idsBody(svc, "not-one", svc), &principals); status != http.StatusOK {
 		t.Fatalf("principals lookup: %d", status)
@@ -506,7 +507,7 @@ func TestFakePrincipalAndAccountLookups(t *testing.T) {
 	}
 	b := principals.Principals[0]
 	wantPrincipal := account.Principal{ID: svc, Kind: "service", Status: "active"}
-	wantFlags := map[string]bool{"upload": true, "delete": true, "hot": true, "kv": false, "read": true, "publish": true}
+	wantFlags := map[string]bool{"upload": true, "delete": true, "hot": false, "read": true, "publish": true}
 	wantBounds := map[string]account.Bounds{"hot_tickets_per_minute": {Account: 6000, Principal: 6000, Key: 6000}}
 	wantEntry := account.VerdictEntry{AccountID: o.a, PrincipalID: svc}
 	if b.Key != nil || b.Principal != wantPrincipal || b.Account.ID != o.a || !maps.Equal(b.Flags, wantFlags) ||

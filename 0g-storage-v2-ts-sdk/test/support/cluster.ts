@@ -5,8 +5,9 @@ import { equal, leaf, unpack } from "../../src/datahash.js";
 import type { Env } from "../../src/env.js";
 import {
   CompleteUploadResponseSchema, DeleteFileResponseSchema, EndReadGrantsResponseSchema, FileStatus, GetFileByHashResponseSchema, GetFileResponseSchema,
-  GetLayoutResponseSchema, ListFilesResponseSchema, NextTokensResponseSchema, SetFileVisibilityResponseSchema, SubmitUploadResponseSchema,
-  type GetPricesResponse, type GetStandingResponse,
+  GetLayoutResponseSchema, GrantUploadResponseSchema, ListFilesResponseSchema, ListUploadGrantsResponseSchema, ListUploadsResponseSchema, NextTokensResponseSchema, RevokeUploadResponseSchema,
+  SetFileVisibilityResponseSchema, SubmitUploadResponseSchema,
+  OwnerState, type GetPricesResponse, type GetStandingResponse,
 } from "../../src/gen/layout/v1/layout_pb.js";
 import { EntryState, RefusalReason as NodeReason } from "../../src/gen/storage/v1/storage_pb.js";
 import { Placement, nodesOf, project, type Layout, type LayoutApi, type NodeRef } from "../../src/layout.js";
@@ -31,6 +32,10 @@ export class FakeNode {
 interface FakeFile {
   fileId: bigint;
   user: string;
+  // The owner its submit named ("" for the user's own) and its label (empty
+  // for none): a file is deduped per owner and label.
+  owner: string;
+  label: Uint8Array;
   size: bigint;
   dataHash: Uint8Array;
   leaves: Uint8Array[];
@@ -50,13 +55,19 @@ interface FakeFile {
 
 // FakeCluster is a layout and its nodes in memory, behind the same
 // interfaces the flows use: LayoutApi and NodeTransport. It places, reserves
-// and probes as the layout does, simply.
+// and probes as the layout does, simply. A lookup by hash and a delete take
+// a label; every other by-hash call, and the listing, address unlabelled
+// files only.
 export class FakeCluster {
   readonly nodes = new Map<bigint, FakeNode>();
   readonly files: FakeFile[] = [];
   layout: Layout;
   nextPos = 0n;
   calls: string[] = [];
+  // What each SubmitUpload named beyond the content, and what each DeleteFile
+  // named beyond its hash (expectedFileId 0 for none).
+  readonly submits: { owner: string; label: Uint8Array }[] = [];
+  readonly deletes: { label: Uint8Array; expectedFileId: bigint }[] = [];
   // Hooks on the layout's calls: answer with an error, or undefined to go on.
   // SubmitUpload waits for its hook, so a test can change the file first.
   onSubmit: (() => Fault | Promise<Fault>) | undefined;
@@ -74,6 +85,15 @@ export class FakeCluster {
   // EndReadGrants, with an error instead.
   readonly visibilityCalls: { user: string; dataHash: string; public: boolean; object: boolean }[] = [];
   onVisibility: (() => Fault) | undefined;
+  // The upload grants made, in the order first made, each with its
+  // granter; each grant call as it came, its cursor as grantee and label
+  // for a listing; and at most grantsPageSize grants a page.
+  readonly grants: { user: string; grantee: string; label: Uint8Array; dailyByteCap: bigint; createdAt: bigint; usedToday: bigint }[] = [];
+  readonly grantCalls: { call: string; user: string; grantee: string; label: Uint8Array; dailyByteCap?: bigint }[] = [];
+  grantsPageSize = 1000;
+  // What ListUploads answers, and each listing asked as it came.
+  uploadListing = create(ListUploadsResponseSchema, { state: OwnerState.ACTIVE, registryId: new Uint8Array(16) });
+  readonly listUploadsCalls: { user: string; owner: string; label: Uint8Array; fromPosition: bigint; limit: number }[] = [];
   // capability is the write capability SubmitUpload and NextTokens grant a
   // file for a range from start; empty, as an insecure layout grants.
   capability: (fileId: bigint, start: bigint) => Uint8Array = (fileId) => cap(fileId);
@@ -128,9 +148,10 @@ export class FakeCluster {
     return f;
   }
 
-  // live is user's available file with dataHash, NotFound otherwise.
+  // live is user's available unlabelled file with dataHash, NotFound
+  // otherwise.
   private live(user: string, dataHash: Uint8Array): FakeFile {
-    const f = this.files.find((x) => x.user === user && equal(x.dataHash, dataHash) && x.status === FileStatus.AVAILABLE && x.deletedAt === undefined);
+    const f = this.files.find((x) => x.user === user && x.label.length === 0 && equal(x.dataHash, dataHash) && x.status === FileStatus.AVAILABLE && x.deletedAt === undefined);
     if (!f) throw new ConnectError("no such file", Code.NotFound);
     return f;
   }
@@ -156,12 +177,15 @@ export class FakeCluster {
       const fault = await this.onSubmit?.();
       if (fault) throw fault;
       const dataHash = req.dataHash!;
-      const mine = this.files.find((f) => f.user === req.user && equal(f.dataHash, dataHash) && f.deletedAt === undefined);
+      const owner = req.owner ?? "";
+      const label = req.label ?? new Uint8Array();
+      this.submits.push({ owner, label });
+      const mine = this.files.find((f) => f.user === req.user && f.owner === owner && equal(f.label, label) && equal(f.dataHash, dataHash) && f.deletedAt === undefined);
       if (mine?.status === FileStatus.AVAILABLE) return create(SubmitUploadResponseSchema, { fileId: mine.fileId, dedup: true, chunkSize: this.layout.chunkSize });
       if (mine) return create(SubmitUploadResponseSchema, { fileId: mine.fileId, startPos: mine.startPos, chunkSize: this.layout.chunkSize, writeCapability: this.capability(mine.fileId, mine.startPos) });
       const leaves = unpack(req.chunkHashes!);
       const f: FakeFile = {
-        fileId: BigInt(this.files.length + 1), user: req.user!, size: req.fileSize!, dataHash, leaves,
+        fileId: BigInt(this.files.length + 1), user: req.user!, owner, label, size: req.fileSize!, dataHash, leaves,
         startPos: this.allocate(leaves.length), positions: [], status: FileStatus.PENDING,
         submittedAt: 1_699_999_000n + BigInt(this.files.length + 1),
       };
@@ -209,7 +233,8 @@ export class FakeCluster {
     },
     getFileByHash: async (req) => {
       this.calls.push("GetFileByHash");
-      const copies = this.files.filter((f) => equal(f.dataHash, req.dataHash!) && f.status === FileStatus.AVAILABLE && f.deletedAt === undefined).slice(0, 4);
+      const label = req.label ?? new Uint8Array();
+      const copies = this.files.filter((f) => equal(f.dataHash, req.dataHash!) && equal(f.label, label) && f.status === FileStatus.AVAILABLE && f.deletedAt === undefined).slice(0, 4);
       if (copies.length === 0) throw new ConnectError("no AVAILABLE copy", Code.NotFound);
       const f = copies[0]!;
       return create(GetFileByHashResponseSchema, {
@@ -222,7 +247,7 @@ export class FakeCluster {
       const limit = req.limit || 100;
       const before = req.beforeFileId ?? 0n;
       const mine = this.files
-        .filter((f) => f.user === req.user && f.status === FileStatus.AVAILABLE && f.deletedAt === undefined && (before === 0n || f.fileId < before))
+        .filter((f) => f.user === req.user && f.label.length === 0 && f.status === FileStatus.AVAILABLE && f.deletedAt === undefined && (before === 0n || f.fileId < before))
         .sort((a, b) => (a.fileId < b.fileId ? 1 : -1));
       const page = mine.slice(0, limit);
       return create(ListFilesResponseSchema, {
@@ -233,7 +258,10 @@ export class FakeCluster {
     deleteFile: async (req) => {
       const fault = this.onDelete?.();
       if (fault) throw fault;
-      const f = this.files.find((x) => x.user === req.user && equal(x.dataHash, req.dataHash!));
+      const label = req.label ?? new Uint8Array();
+      const expected = req.expectedFileId ?? 0n;
+      this.deletes.push({ label, expectedFileId: expected });
+      const f = this.files.find((x) => x.user === req.user && equal(x.label, label) && equal(x.dataHash, req.dataHash!) && (expected === 0n || x.fileId === expected));
       if (!f) throw new ConnectError("no such file", Code.NotFound);
       const now = f.deletedAt === undefined;
       f.deletedAt ??= 1_700_000_000n;
@@ -262,6 +290,36 @@ export class FakeCluster {
       const f = this.live(req.user!, req.dataHash!);
       f.grantsCutoff = max(f.grantsCutoff ?? 0n, nowSecs());
       return create(EndReadGrantsResponseSchema, { fileId: f.fileId, grantsCutoff: f.grantsCutoff });
+    },
+    // A grant replaces the cap of the same grantee and label and keeps
+    // when it was first made.
+    grantUpload: async (req) => {
+      const [user, grantee, label, dailyByteCap] = [req.user!, req.grantee!, req.label ?? new Uint8Array(), req.dailyByteCap ?? 0n];
+      this.grantCalls.push({ call: "GrantUpload", user, grantee, label, dailyByteCap });
+      let g = this.grants.find((x) => x.user === user && x.grantee === grantee && equal(x.label, label));
+      if (g) g.dailyByteCap = dailyByteCap;
+      else this.grants.push((g = { user, grantee, label, dailyByteCap, createdAt: 1_700_000_000n + BigInt(this.grants.length), usedToday: 0n }));
+      return create(GrantUploadResponseSchema, { createdAt: g.createdAt });
+    },
+    revokeUpload: async (req) => {
+      const [user, grantee, label] = [req.user!, req.grantee!, req.label ?? new Uint8Array()];
+      this.grantCalls.push({ call: "RevokeUpload", user, grantee, label });
+      const i = this.grants.findIndex((x) => x.user === user && x.grantee === grantee && equal(x.label, label));
+      if (i >= 0) this.grants.splice(i, 1);
+      return create(RevokeUploadResponseSchema, { revoked: i >= 0 });
+    },
+    listUploadGrants: async (req) => {
+      const [user, after, afterLabel] = [req.user!, req.afterGrantee ?? "", hex(req.afterLabel ?? new Uint8Array())];
+      this.grantCalls.push({ call: "ListUploadGrants", user, grantee: after, label: req.afterLabel ?? new Uint8Array() });
+      const later = (g: string, l: string, h: string, hl: string) => g > h || (g === h && l > hl);
+      const mine = this.grants.filter((g) => g.user === user && (after === "" || later(g.grantee, hex(g.label), after, afterLabel)))
+        .sort((a, b) => (later(a.grantee, hex(a.label), b.grantee, hex(b.label)) ? 1 : -1));
+      const page = mine.slice(0, this.grantsPageSize).map((g) => ({ grantee: g.grantee, label: g.label, dailyByteCap: g.dailyByteCap, createdAt: g.createdAt, usedToday: g.usedToday }));
+      return create(ListUploadGrantsResponseSchema, { grants: page, more: mine.length > this.grantsPageSize });
+    },
+    listUploads: async (req) => {
+      this.listUploadsCalls.push({ user: req.user!, owner: req.owner ?? "", label: req.label ?? new Uint8Array(), fromPosition: req.fromPosition ?? 0n, limit: req.limit ?? 0 });
+      return this.uploadListing;
     },
     getStanding: async (req) => {
       this.calls.push("GetStanding");

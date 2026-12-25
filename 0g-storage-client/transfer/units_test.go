@@ -154,8 +154,9 @@ func TestIsTransientFollowsTheRefusalsRetry(t *testing.T) {
 		{"no retry under Unavailable", refused(codes.Unavailable, storagev1.RefusalReason_REFUSAL_REASON_NODE_BUSY, false), false},
 		{"layout retry budget", fmt.Errorf("placement: NextTokens: %w", layoutRefusalErr(codes.ResourceExhausted, layoutv1.RefusalReason_REFUSAL_REASON_RETRY_BUDGET)), false},
 		{"layout pending cap", layoutRefusalErr(codes.ResourceExhausted, layoutv1.RefusalReason_REFUSAL_REASON_PENDING_CAP), false},
-		{"layout stream unknown", layoutRefusalErr(codes.NotFound, layoutv1.RefusalReason_REFUSAL_REASON_STREAM_UNKNOWN), false},
-		{"layout refusal under Unavailable", layoutRefusalErr(codes.Unavailable, layoutv1.RefusalReason_REFUSAL_REASON_NOT_A_WRITER), false},
+		// RM-48: a reason the layout never retries, under other codes.
+		{"layout refusal under NotFound", layoutRefusalErr(codes.NotFound, layoutv1.RefusalReason_REFUSAL_REASON_PENDING_CAP), false},
+		{"layout refusal under Unavailable", layoutRefusalErr(codes.Unavailable, layoutv1.RefusalReason_REFUSAL_REASON_PENDING_CAP), false},
 		{"layout stripe down", layoutRefusalErr(codes.Unavailable, layoutv1.RefusalReason_REFUSAL_REASON_STRIPE_DOWN), true},
 		{"layout seal wave", reconfigPendingErr(), true},
 		{"bare ResourceExhausted", status.Error(codes.ResourceExhausted, "overloaded"), true},
@@ -599,11 +600,11 @@ func TestRetryControlPlaneDoesNotRetryCapacityExhaustion(t *testing.T) {
 	}
 }
 
-// V-11: a layout refusal whose retry is false — a limit the caller reached,
-// a stream refusal, an account refusal — is returned at once under every
-// code it is sent with, ResourceExhausted and Unavailable included: the same
-// request is refused the same way until someone acts, so a retry only
-// delays the answer and then calls it "still unavailable". The refusal is
+// V-11, RM-48: a layout refusal whose retry is false — a limit the caller
+// reached, an account refusal — is returned at once under every code it is
+// sent with, ResourceExhausted and Unavailable included: the same request is
+// refused the same way until someone acts, so a retry only delays the answer
+// and then calls it "still unavailable". The refusal is
 // returned as is, its detail intact.
 func TestRetryControlPlaneDoesNotRetryLayoutRefusals(t *testing.T) {
 	opts, err := Options{ControlPlaneWait: 300 * time.Millisecond, ControlPlaneBackoff: 5 * time.Millisecond}.withDefaults()
@@ -613,11 +614,8 @@ func TestRetryControlPlaneDoesNotRetryLayoutRefusals(t *testing.T) {
 	for _, refusal := range []error{
 		layoutRefusalErr(codes.ResourceExhausted, layoutv1.RefusalReason_REFUSAL_REASON_RETRY_BUDGET),
 		layoutRefusalErr(codes.ResourceExhausted, layoutv1.RefusalReason_REFUSAL_REASON_PENDING_CAP),
-		layoutRefusalErr(codes.ResourceExhausted, layoutv1.RefusalReason_REFUSAL_REASON_KV_RECORD_CAP),
-		layoutRefusalErr(codes.NotFound, layoutv1.RefusalReason_REFUSAL_REASON_STREAM_UNKNOWN),
 		placement.RefuseAccount(codes.FailedPrecondition, "no_funds", 0, "https://console.example", "fake: refused, no_funds"),
-		layoutRefusalErr(codes.PermissionDenied, layoutv1.RefusalReason_REFUSAL_REASON_NOT_A_WRITER),
-		layoutRefusalErr(codes.Unavailable, layoutv1.RefusalReason_REFUSAL_REASON_STREAM_DROPPED),
+		layoutRefusalErr(codes.Unavailable, layoutv1.RefusalReason_REFUSAL_REASON_PENDING_CAP),
 		// V-11: the seal wave's phrase without its Refusal is no seal wave.
 		status.Error(codes.FailedPrecondition, reconfigPendingMsg),
 	} {
