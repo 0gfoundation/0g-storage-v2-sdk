@@ -1,5 +1,5 @@
 export { DEFAULT_SHARE_EXPIRES_IN_SECS, StorageClient, TESTNET } from "./client.js";
-export type { Balance, ConnectOptions, Deletion, FileInfo, ListOptions, ListUploadsOptions, Link, LinksEnded, ListedFile, ListedUpload, Listing, Published, UploadGrant, UploadListing, UploadObjectOptions } from "./client.js";
+export type { Balance, ConnectOptions, Deletion, FileInfo, ListOptions, ListUploadsOptions, Link, LinksEnded, ListedFile, ListedUpload, Listing, LogReaderGrant, Published, UploadGrant, UploadListing, UploadObjectOptions } from "./client.js";
 export { AccountServiceError, registerKey } from "./register.js";
 export type { RegisterOptions, RegisteredKey, SignIn } from "./register.js";
 export type { ObjectDeletion, ObjectResult } from "./objects.js";

@@ -39,7 +39,7 @@ func TestKvNodeFields(t *testing.T) {
 		{&kv1.StatusRequest{}, map[string]int32{"owner": 1, "auth": 2}},
 		{&kv1.HaltedStream{}, map[string]int32{"stream": 1, "position": 2}},
 		{&kv1.StatusReply{}, map[string]int32{
-			"applied": 1, "complete_through": 2, "waiting_on": 3, "halted": 4, "owner_halt": 5,
+			"applied": 1, "complete_through": 2, "waiting_on": 3, "halted": 4, "owner_halt": 5, "wait": 6, // KG-01
 		}},
 		{&kv1.DeletableRequest{}, map[string]int32{"owner": 1, "from_position": 2, "limit": 3, "auth": 4}},
 		{&kv1.DeletableEntry{}, map[string]int32{"position": 1, "data_hash": 2}},
@@ -47,7 +47,7 @@ func TestKvNodeFields(t *testing.T) {
 		{&kv1.ForgetRequest{}, map[string]int32{"owner": 1, "positions": 2, "auth": 3}},
 		{&kv1.ForgetReply{}, map[string]int32{}},
 		{&kv1.ParamsRequest{}, map[string]int32{}},
-		{&kv1.ParamsReply{}, map[string]int32{"chunk_size": 1}},
+		{&kv1.ParamsReply{}, map[string]int32{"chunk_size": 1, "account_id": 2}}, // KG-01
 		{&kv1.FollowRequest{}, map[string]int32{"owner": 1, "streams": 2}},
 		{&kv1.FollowReply{}, map[string]int32{}},
 		{&kv1.UnfollowRequest{}, map[string]int32{"owner": 1}},
@@ -62,6 +62,17 @@ func TestKvNodeFields(t *testing.T) {
 	// waiting_on tells "none" from position 0, so it carries presence.
 	if f := (&kv1.StatusReply{}).ProtoReflect().Descriptor().Fields().ByName("waiting_on"); !f.HasPresence() {
 		t.Error("StatusReply.waiting_on must be optional")
+	}
+	// KG-01: the node's account and its wait are plain strings ("" = none).
+	for _, f := range []protoreflect.FieldDescriptor{
+		(&kv1.ParamsReply{}).ProtoReflect().Descriptor().Fields().ByName("account_id"),
+		(&kv1.StatusReply{}).ProtoReflect().Descriptor().Fields().ByName("wait"),
+	} {
+		if f == nil {
+			t.Error("ParamsReply.account_id or StatusReply.wait is missing")
+		} else if f.Kind() != protoreflect.StringKind || f.HasPresence() || f.IsList() {
+			t.Errorf("%s must be a plain string", f.FullName())
+		}
 	}
 }
 

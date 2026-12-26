@@ -3,6 +3,7 @@ package sdk_test
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -33,7 +34,8 @@ func noGuess(t *testing.T, n *fakenode.Node) {
 // the node answers a kind other than pending, or when ctx ends. An
 // unfollowed answer is no fate: the record may still commit (after the
 // operator's Unfollow and Follow, or at a node that follows the owner), so
-// the write keeps its position, pending, with ErrUnfollowed.
+// the write keeps its position, pending, with ErrUnfollowed, which names
+// both causes: no follow, or no grant of the node's account.
 func TestWaitEndsOnlyByAnAnswerOrTheContext(t *testing.T) {
 	t.Run("pending three times, then committed", func(t *testing.T) {
 		var asks atomic.Int32
@@ -81,7 +83,7 @@ func TestWaitEndsOnlyByAnAnswerOrTheContext(t *testing.T) {
 		})
 		r, err := dial(t, n).Put(ctx, s, []byte("k"), []byte("v"))
 		var ref *sdk.Refused
-		if !errors.Is(err, sdk.ErrUnfollowed) || errors.As(err, &ref) ||
+		if !errors.Is(err, sdk.ErrUnfollowed) || errors.As(err, &ref) || !strings.Contains(err.Error(), "log reader") ||
 			r != (sdk.Result{Position: 100, Outcome: sdk.Outcome{Kind: sdk.KindPending}}) || asks.Load() != 2 {
 			t.Fatalf("%+v %v asks %d", r, err, asks.Load())
 		}

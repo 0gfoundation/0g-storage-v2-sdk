@@ -60,6 +60,14 @@ it("refusals.json carries NO_UPLOAD_GRANT, PermissionDenied, not retried", () =>
   expect(LayoutReason.NO_UPLOAD_GRANT).toBe(30);
 });
 
+// LG-02: a read of another owner's log without its grant is refused, not
+// retried: it passes once the owner grants.
+it("refusals.json carries NOT_A_LOG_READER, PermissionDenied, not retried", () => {
+  const v = refusals.find((r) => r.reason === "REFUSAL_REASON_NOT_A_LOG_READER");
+  expect(v && [v.code, v.retry]).toEqual([Code.PermissionDenied, false]);
+  expect(LayoutReason.NOT_A_LOG_READER).toBe(32);
+});
+
 const nodeErr = (reason: NodeReason, retry = false, code = Code.FailedPrecondition, currentEpoch = 0n) =>
   new ConnectError("refused", code, undefined, [{ desc: NodeRefusalSchema, value: create(NodeRefusalSchema, { reason, retry, currentEpoch }) }]);
 

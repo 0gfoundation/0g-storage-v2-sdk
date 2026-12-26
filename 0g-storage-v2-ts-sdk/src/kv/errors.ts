@@ -36,8 +36,8 @@ export class KvRefused extends StorageError {
 // KvPendingError is a record sent at position whose outcome the node had
 // not given when the wait ended, by the caller's abort or a node error, its
 // cause, or by the node answering unfollowed (unfollowed true): it does not
-// follow the owner, or its filter leaves the stream out, so it knows no
-// fate. Its fate is unknown and it may still commit: the client re-sends
+// follow the owner, the owner has not made the node's account its log
+// reader, or its filter leaves the stream out, so it knows no fate. Its fate is unknown and it may still commit: the client re-sends
 // and deletes nothing.
 export class KvPendingError extends StorageError {
   constructor(
@@ -45,6 +45,6 @@ export class KvPendingError extends StorageError {
     cause: unknown,
     readonly unfollowed = false,
   ) {
-    super(`kv: the record at ${position} is still pending${unfollowed ? ": the node does not follow the owner" : ""}`, { cause });
+    super(`kv: the record at ${position} is still pending${unfollowed ? ": the node does not follow the owner, or the owner has not made the node's account its log reader" : ""}`, { cause });
   }
 }

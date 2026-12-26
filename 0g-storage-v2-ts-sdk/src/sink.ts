@@ -20,6 +20,10 @@ export interface DownloadOptions {
   // The account a public link names (?owner=, §5.2), sent with every
   // ticket ask.
   owner?: string;
+  // One file of owner by id, sent with every ticket ask: the one candidate,
+  // as an owner's own keys and its log readers read a labelled file
+  // (kv-replay design S6).
+  fileId?: bigint;
 }
 
 // Sink takes a download's bytes in order.

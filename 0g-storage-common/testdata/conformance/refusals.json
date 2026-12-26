@@ -113,6 +113,14 @@
       "status": "08071218726566757365643a206e6f2d75706c6f61642d6772616e741a2b0a25747970652e676f6f676c65617069732e636f6d2f6c61796f75742e76312e5265667573616c1202081e"
     },
     {
+      "name": "not-a-log-reader",
+      "code": 7,
+      "message": "refused: not-a-log-reader",
+      "reason": "REFUSAL_REASON_NOT_A_LOG_READER",
+      "retry": false,
+      "status": "08071219726566757365643a206e6f742d612d6c6f672d7265616465721a2b0a25747970652e676f6f676c65617069732e636f6d2f6c61796f75742e76312e5265667573616c12020820"
+    },
+    {
       "name": "account-no-funds",
       "code": 9,
       "message": "refused: account-no-funds",

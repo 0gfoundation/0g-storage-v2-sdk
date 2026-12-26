@@ -524,6 +524,61 @@
       }
     },
     {
+      "name": "grant-log-reader",
+      "chain_id": 16602,
+      "verifying_contract": "0x8A3366F6E2F44DaDa740Ea725C24F11a180CCEcD",
+      "kind": "GrantLogReader",
+      "label": "0x7a672d6b76",
+      "data_hash": "0x0000000000000000000000000000000000000000000000000000000000000000",
+      "file_size": 0,
+      "signed_at": 1800000000,
+      "grantee": "0193a8f0-6c1e-7a00-8000-00000000000b",
+      "separator": "0x9d350929539060f67cf5712e03d589b7edd753a7de69fa7a0779a6c3e7af1f11",
+      "struct_hash": "0x4fb5f1149e0652f49bb6bf5146f97f5ec3452db9e29b07c8072d58a3e9b8bc1d",
+      "digest": "0x67bec73112ee6f16a2c8f494a234eb821d7da34d4caa498f07d4e74dbb0af460",
+      "signature": "0x42f1ab673a4dcb2575d365f9b2fedc17daf01e1ae0961615ecb0014649fea4cf0636174678da94cee699253a5c04054ae2f2531689bd71394f9420734ad485a500",
+      "verdict": {
+        "ok": true,
+        "signer": "0x2c7536E3605D9C16a7a3D7b1898e529396a65c23"
+      }
+    },
+    {
+      "name": "revoke-log-reader",
+      "chain_id": 16602,
+      "verifying_contract": "0x8A3366F6E2F44DaDa740Ea725C24F11a180CCEcD",
+      "kind": "RevokeLogReader",
+      "label": "0x7a672d6b76",
+      "data_hash": "0x0000000000000000000000000000000000000000000000000000000000000000",
+      "file_size": 0,
+      "signed_at": 1800000000,
+      "grantee": "0193a8f0-6c1e-7a00-8000-00000000000b",
+      "separator": "0x9d350929539060f67cf5712e03d589b7edd753a7de69fa7a0779a6c3e7af1f11",
+      "struct_hash": "0x81380365e6195dde85ff62cb875b7fd08771824b334d89a96d4bd60dc9064598",
+      "digest": "0x7bc733486293a6e082df0be3e49fd5ada70a9e97fab9915984c0c05f3cd95125",
+      "signature": "0x15e70108c37744aeb125572bee515996ff4d117c7051b4210e59d8d357494f7c22700a725f06fe26965388bf8a5f6874d7c30dc482455d978cb2d9f5a7ee245900",
+      "verdict": {
+        "ok": true,
+        "signer": "0x2c7536E3605D9C16a7a3D7b1898e529396a65c23"
+      }
+    },
+    {
+      "name": "list-log-readers",
+      "chain_id": 16602,
+      "verifying_contract": "0x8A3366F6E2F44DaDa740Ea725C24F11a180CCEcD",
+      "kind": "ListLogReaders",
+      "data_hash": "0x0000000000000000000000000000000000000000000000000000000000000000",
+      "file_size": 0,
+      "signed_at": 1800000000,
+      "separator": "0x9d350929539060f67cf5712e03d589b7edd753a7de69fa7a0779a6c3e7af1f11",
+      "struct_hash": "0x7347737af0d7f202cb716c0445f524c998c1a417232b8875464c45fc109ed543",
+      "digest": "0xb4d7f13102a9ff689c8b5b3826f8d3ad5bb270cda408c41755a35ea9111991c0",
+      "signature": "0xadc0ca780ac6d3c15ab213eb1796a14c2f0d2b263dc1925974c00923bc8d803c30e83683bdd66b4c9a1d25ea93a702d54d275f1ded7920b5b99e9645e5f091d101",
+      "verdict": {
+        "ok": true,
+        "signer": "0x2c7536E3605D9C16a7a3D7b1898e529396a65c23"
+      }
+    },
+    {
       "name": "hot-download-verified-as-publish",
       "chain_id": 16602,
       "verifying_contract": "0x8A3366F6E2F44DaDa740Ea725C24F11a180CCEcD",

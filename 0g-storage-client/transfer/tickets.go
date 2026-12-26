@@ -65,9 +65,9 @@ func newCopyTickets(c *Client, fileID uint64, dataHash []byte, tickets []*layout
 	return t
 }
 
-// askingCopyTickets is one copy's ticket set holding none: its first read of
-// each range asks GetReadTickets, as a copy read without a lookup's tickets
-// (ListedFile) does.
+// askingCopyTickets is one copy's ticket set holding none: a read of a range
+// none it holds covers asks GetReadTickets. newCopyTickets fills it with a
+// lookup's tickets.
 func askingCopyTickets(c *Client, fileID uint64, dataHash []byte) *copyTickets {
 	return &copyTickets{fileID: fileID, dataHash: dataHash, clock: c.now,
 		ask: func(ctx context.Context, pos uint64, early bool) ([]*layoutv1.ReadTicket, error) {

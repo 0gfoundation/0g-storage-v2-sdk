@@ -51,6 +51,9 @@ const (
 	LayoutService_ListUploads_FullMethodName          = "/layout.v1.LayoutService/ListUploads"
 	LayoutService_SettleUpload_FullMethodName         = "/layout.v1.LayoutService/SettleUpload"
 	LayoutService_DropHoleUploads_FullMethodName      = "/layout.v1.LayoutService/DropHoleUploads"
+	LayoutService_GrantLogReader_FullMethodName       = "/layout.v1.LayoutService/GrantLogReader"
+	LayoutService_RevokeLogReader_FullMethodName      = "/layout.v1.LayoutService/RevokeLogReader"
+	LayoutService_ListLogReaders_FullMethodName       = "/layout.v1.LayoutService/ListLogReaders"
 )
 
 // LayoutServiceClient is the client API for LayoutService service.
@@ -119,7 +122,8 @@ type LayoutServiceClient interface {
 	// GetFileByHash finds AVAILABLE files by data hash, the chunk hashes once:
 	// to a key with storage.read on, its own account's copy (the file id
 	// alone); to a listed hot node holding a live hot ticket for the content,
-	// up to four copies with positions and read tickets; NotFound to anyone
+	// up to four copies, labelled or not, with positions and read tickets;
+	// NotFound to anyone
 	// else (private-reads-design.md §4.6). Read-gated.
 	GetFileByHash(ctx context.Context, in *GetFileByHashRequest, opts ...grpc.CallOption) (*GetFileByHashResponse, error)
 	// ListFiles lists the AVAILABLE files of user's account, newest first:
@@ -254,17 +258,20 @@ type LayoutServiceClient interface {
 	ListUploadGrants(ctx context.Context, in *ListUploadGrantsRequest, opts ...grpc.CallOption) (*ListUploadGrantsResponse, error)
 	// ListUploads pages one owner's uploads of one label in first-position
 	// order, unfinished ones included, every one below the answer's
-	// complete_through committed. A listed log reader calls it for any owner,
-	// for its configured labels; an owner's keys for their own account, direct
-	// or through a relayer.
+	// complete_through committed. Whoever may read the owner's log of the
+	// label calls it: a key of the owner's account, direct or through a
+	// relayer, or, direct, a key of the owner's log reader of the label,
+	// naming the owner; user names the signer, whose key needs
+	// storage.read.
 	ListUploads(ctx context.Context, in *ListUploadsRequest, opts ...grpc.CallOption) (*ListUploadsResponse, error)
 	// SettleUpload asks the layout to decide an unfinished upload's fate once
 	// it is old enough: it probes the upload's positions and makes the upload
 	// available if every chunk is provably in place, else releases it for
 	// good. Only the layout decides; the first of CompleteUpload, a settle and
-	// a reclaim to commit wins, and available is final. A listed log reader
-	// calls it for an upload of its configured labels, or the key that began
-	// the upload for its own labelled upload; direct only, never through a
+	// a reclaim to commit wins, and available is final. Whoever may read the
+	// upload's owner's log of its label calls it (a key of the owner's account
+	// or of its log reader of the label, with storage.read), or the key that
+	// began the upload; user names the signer. Direct only, never through a
 	// relayer.
 	SettleUpload(ctx context.Context, in *SettleUploadRequest, opts ...grpc.CallOption) (*SettleUploadResponse, error)
 	// DropHoleUploads pages labelled available files by file id and deletes,
@@ -272,6 +279,21 @@ type LayoutServiceClient interface {
 	// hole: a position some replica answers HOLE, or every replica EMPTY. A
 	// file it cannot probe is left and reported. Operator-gated.
 	DropHoleUploads(ctx context.Context, in *DropHoleUploadsRequest, opts ...grpc.CallOption) (*DropHoleUploadsResponse, error)
+	// GrantLogReader makes the reader account a log reader of one of user's
+	// account's labels: its keys, like the account's own, may read the
+	// account's log of the label, listing its uploads (ListUploads), settling
+	// them (SettleUpload) and downloading them through hot nodes
+	// (AuthorizeHotDownload naming the file id), billed to the account. A
+	// repeat grant keeps created_at. User-gated; the account's owner or admin
+	// keys alone, direct or through a relayer.
+	GrantLogReader(ctx context.Context, in *GrantLogReaderRequest, opts ...grpc.CallOption) (*GrantLogReaderResponse, error)
+	// RevokeLogReader ends a grant: every listing, settle and ticket ask after
+	// it is refused; a ticket already issued lives until it expires. Gated as
+	// GrantLogReader.
+	RevokeLogReader(ctx context.Context, in *RevokeLogReaderRequest, opts ...grpc.CallOption) (*RevokeLogReaderResponse, error)
+	// ListLogReaders pages the log readers user's account has admitted, by
+	// reader then label. Gated as GrantLogReader.
+	ListLogReaders(ctx context.Context, in *ListLogReadersRequest, opts ...grpc.CallOption) (*ListLogReadersResponse, error)
 }
 
 type layoutServiceClient struct {
@@ -602,6 +624,36 @@ func (c *layoutServiceClient) DropHoleUploads(ctx context.Context, in *DropHoleU
 	return out, nil
 }
 
+func (c *layoutServiceClient) GrantLogReader(ctx context.Context, in *GrantLogReaderRequest, opts ...grpc.CallOption) (*GrantLogReaderResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(GrantLogReaderResponse)
+	err := c.cc.Invoke(ctx, LayoutService_GrantLogReader_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *layoutServiceClient) RevokeLogReader(ctx context.Context, in *RevokeLogReaderRequest, opts ...grpc.CallOption) (*RevokeLogReaderResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(RevokeLogReaderResponse)
+	err := c.cc.Invoke(ctx, LayoutService_RevokeLogReader_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *layoutServiceClient) ListLogReaders(ctx context.Context, in *ListLogReadersRequest, opts ...grpc.CallOption) (*ListLogReadersResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ListLogReadersResponse)
+	err := c.cc.Invoke(ctx, LayoutService_ListLogReaders_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // LayoutServiceServer is the server API for LayoutService service.
 // All implementations must embed UnimplementedLayoutServiceServer
 // for forward compatibility.
@@ -668,7 +720,8 @@ type LayoutServiceServer interface {
 	// GetFileByHash finds AVAILABLE files by data hash, the chunk hashes once:
 	// to a key with storage.read on, its own account's copy (the file id
 	// alone); to a listed hot node holding a live hot ticket for the content,
-	// up to four copies with positions and read tickets; NotFound to anyone
+	// up to four copies, labelled or not, with positions and read tickets;
+	// NotFound to anyone
 	// else (private-reads-design.md §4.6). Read-gated.
 	GetFileByHash(context.Context, *GetFileByHashRequest) (*GetFileByHashResponse, error)
 	// ListFiles lists the AVAILABLE files of user's account, newest first:
@@ -803,17 +856,20 @@ type LayoutServiceServer interface {
 	ListUploadGrants(context.Context, *ListUploadGrantsRequest) (*ListUploadGrantsResponse, error)
 	// ListUploads pages one owner's uploads of one label in first-position
 	// order, unfinished ones included, every one below the answer's
-	// complete_through committed. A listed log reader calls it for any owner,
-	// for its configured labels; an owner's keys for their own account, direct
-	// or through a relayer.
+	// complete_through committed. Whoever may read the owner's log of the
+	// label calls it: a key of the owner's account, direct or through a
+	// relayer, or, direct, a key of the owner's log reader of the label,
+	// naming the owner; user names the signer, whose key needs
+	// storage.read.
 	ListUploads(context.Context, *ListUploadsRequest) (*ListUploadsResponse, error)
 	// SettleUpload asks the layout to decide an unfinished upload's fate once
 	// it is old enough: it probes the upload's positions and makes the upload
 	// available if every chunk is provably in place, else releases it for
 	// good. Only the layout decides; the first of CompleteUpload, a settle and
-	// a reclaim to commit wins, and available is final. A listed log reader
-	// calls it for an upload of its configured labels, or the key that began
-	// the upload for its own labelled upload; direct only, never through a
+	// a reclaim to commit wins, and available is final. Whoever may read the
+	// upload's owner's log of its label calls it (a key of the owner's account
+	// or of its log reader of the label, with storage.read), or the key that
+	// began the upload; user names the signer. Direct only, never through a
 	// relayer.
 	SettleUpload(context.Context, *SettleUploadRequest) (*SettleUploadResponse, error)
 	// DropHoleUploads pages labelled available files by file id and deletes,
@@ -821,6 +877,21 @@ type LayoutServiceServer interface {
 	// hole: a position some replica answers HOLE, or every replica EMPTY. A
 	// file it cannot probe is left and reported. Operator-gated.
 	DropHoleUploads(context.Context, *DropHoleUploadsRequest) (*DropHoleUploadsResponse, error)
+	// GrantLogReader makes the reader account a log reader of one of user's
+	// account's labels: its keys, like the account's own, may read the
+	// account's log of the label, listing its uploads (ListUploads), settling
+	// them (SettleUpload) and downloading them through hot nodes
+	// (AuthorizeHotDownload naming the file id), billed to the account. A
+	// repeat grant keeps created_at. User-gated; the account's owner or admin
+	// keys alone, direct or through a relayer.
+	GrantLogReader(context.Context, *GrantLogReaderRequest) (*GrantLogReaderResponse, error)
+	// RevokeLogReader ends a grant: every listing, settle and ticket ask after
+	// it is refused; a ticket already issued lives until it expires. Gated as
+	// GrantLogReader.
+	RevokeLogReader(context.Context, *RevokeLogReaderRequest) (*RevokeLogReaderResponse, error)
+	// ListLogReaders pages the log readers user's account has admitted, by
+	// reader then label. Gated as GrantLogReader.
+	ListLogReaders(context.Context, *ListLogReadersRequest) (*ListLogReadersResponse, error)
 	mustEmbedUnimplementedLayoutServiceServer()
 }
 
@@ -926,6 +997,15 @@ func (UnimplementedLayoutServiceServer) SettleUpload(context.Context, *SettleUpl
 }
 func (UnimplementedLayoutServiceServer) DropHoleUploads(context.Context, *DropHoleUploadsRequest) (*DropHoleUploadsResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method DropHoleUploads not implemented")
+}
+func (UnimplementedLayoutServiceServer) GrantLogReader(context.Context, *GrantLogReaderRequest) (*GrantLogReaderResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method GrantLogReader not implemented")
+}
+func (UnimplementedLayoutServiceServer) RevokeLogReader(context.Context, *RevokeLogReaderRequest) (*RevokeLogReaderResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method RevokeLogReader not implemented")
+}
+func (UnimplementedLayoutServiceServer) ListLogReaders(context.Context, *ListLogReadersRequest) (*ListLogReadersResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ListLogReaders not implemented")
 }
 func (UnimplementedLayoutServiceServer) mustEmbedUnimplementedLayoutServiceServer() {}
 func (UnimplementedLayoutServiceServer) testEmbeddedByValue()                       {}
@@ -1524,6 +1604,60 @@ func _LayoutService_DropHoleUploads_Handler(srv interface{}, ctx context.Context
 	return interceptor(ctx, in, info, handler)
 }
 
+func _LayoutService_GrantLogReader_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GrantLogReaderRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(LayoutServiceServer).GrantLogReader(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: LayoutService_GrantLogReader_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(LayoutServiceServer).GrantLogReader(ctx, req.(*GrantLogReaderRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _LayoutService_RevokeLogReader_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(RevokeLogReaderRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(LayoutServiceServer).RevokeLogReader(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: LayoutService_RevokeLogReader_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(LayoutServiceServer).RevokeLogReader(ctx, req.(*RevokeLogReaderRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _LayoutService_ListLogReaders_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ListLogReadersRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(LayoutServiceServer).ListLogReaders(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: LayoutService_ListLogReaders_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(LayoutServiceServer).ListLogReaders(ctx, req.(*ListLogReadersRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // LayoutService_ServiceDesc is the grpc.ServiceDesc for LayoutService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -1658,6 +1792,18 @@ var LayoutService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "DropHoleUploads",
 			Handler:    _LayoutService_DropHoleUploads_Handler,
+		},
+		{
+			MethodName: "GrantLogReader",
+			Handler:    _LayoutService_GrantLogReader_Handler,
+		},
+		{
+			MethodName: "RevokeLogReader",
+			Handler:    _LayoutService_RevokeLogReader_Handler,
+		},
+		{
+			MethodName: "ListLogReaders",
+			Handler:    _LayoutService_ListLogReaders_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

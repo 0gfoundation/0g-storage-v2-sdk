@@ -154,6 +154,29 @@ func TestTheGuideTeachesLabelsAndUploadGrants(t *testing.T) {
 	}
 }
 
+// DK-02: TestTheGuideTeachesLogReaders pins the client README to log-reader
+// grants: the three verbs, the relayclient calls behind them, what a
+// reader's keys may do, billed to the owner, and the refusal a reader not
+// granted meets.
+func TestTheGuideTeachesLogReaders(t *testing.T) {
+	b, err := os.ReadFile("../../README.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	guide := strings.Join(strings.Fields(string(b)), " ")
+	for _, want := range []string{
+		"./client grant-log-reader -user-key user.key -reader <account id> -label zg-kv",
+		"./client log-readers -user-key user.key",
+		"./client revoke-log-reader -user-key user.key -reader <account id> -label zg-kv",
+		"`GrantLogReader(ctx, reader, label)`", "`RevokeLogReader(ctx, reader, label)`", "`ListLogReaders(ctx)`",
+		"billed to your account", "NOT_A_LOG_READER",
+	} {
+		if !strings.Contains(guide, want) {
+			t.Errorf("the guide never says %q", want)
+		}
+	}
+}
+
 // RM-04: TestTheInstallLinesNameOneRelease pins Install to a single release:
 // the archive, the source checkout and the library's go get name one version.
 // go get takes the library's packages, transfer, relayclient and register,

@@ -19,6 +19,9 @@
 //	RevokeUpload(string grantee,bytes label,uint64 signedAt)
 //	ListUploadGrants(uint64 signedAt)
 //	ListUploads(bytes label,uint64 signedAt)
+//	GrantLogReader(string reader,bytes label,uint64 signedAt)
+//	RevokeLogReader(string reader,bytes label,uint64 signedAt)
+//	ListLogReaders(uint64 signedAt)
 //
 // signed by the user's key as 65 bytes, R ‖ S ‖ V with V in {0, 1}. An
 // Upload names the account that owns the file, "" for the signer's own, and
@@ -41,7 +44,12 @@
 // account's grants, and so differs from a List in its type hash alone. A
 // ListUploads pages the signer's account's uploads under the label, in
 // position order; where it starts and how many it reads are unsigned, as
-// they only choose a page. The encoder is hand-rolled: every field is a static word but an owner, a
+// they only choose a page. A GrantLogReader makes the reader account a log
+// reader of the signer's account's label (kv-replay-design.md S6): its keys
+// may list, settle and download the account's uploads of the label, billed
+// to the account; a RevokeLogReader ends that, and a ListLogReaders reads
+// the account's log readers. A log reader's reader travels as a grantee.
+// The encoder is hand-rolled: every field is a static word but an owner, a
 // grantee and a label, which are hashed as keccak256 of their bytes, as
 // EIP-712 hashes a string and a bytes. The layout verifies the relayer's statements; the relayer checks
 // them on arrival and carries them; the Go CLI and the e2e sign them.
@@ -85,6 +93,10 @@ const (
 	revokeUploadType     = "RevokeUpload(string grantee,bytes label,uint64 signedAt)"
 	listUploadGrantsType = "ListUploadGrants(uint64 signedAt)"
 	listUploadsType      = "ListUploads(bytes label,uint64 signedAt)"
+
+	grantLogReaderType  = "GrantLogReader(string reader,bytes label,uint64 signedAt)"
+	revokeLogReaderType = "RevokeLogReader(string reader,bytes label,uint64 signedAt)"
+	listLogReadersType  = "ListLogReaders(uint64 signedAt)"
 )
 
 // The type hashes and the hashed domain strings, computed once.
@@ -109,6 +121,10 @@ var (
 	revokeUploadTypeHash     = crypto.Keccak256([]byte(revokeUploadType))
 	listUploadGrantsTypeHash = crypto.Keccak256([]byte(listUploadGrantsType))
 	listUploadsTypeHash      = crypto.Keccak256([]byte(listUploadsType))
+
+	grantLogReaderTypeHash  = crypto.Keccak256([]byte(grantLogReaderType))
+	revokeLogReaderTypeHash = crypto.Keccak256([]byte(revokeLogReaderType))
+	listLogReadersTypeHash  = crypto.Keccak256([]byte(listLogReadersType))
 )
 
 // The reasons a statement is refused before its content is compared with a
@@ -173,6 +189,14 @@ const (
 	// ListUploads covers ListUploads: the signer's account's uploads under
 	// the label.
 	ListUploads
+	// GrantLogReader covers GrantLogReader: the reader account's keys may
+	// read the signer's account's log of the label.
+	GrantLogReader
+	// RevokeLogReader covers RevokeLogReader: the log reader's grant ends.
+	RevokeLogReader
+	// ListLogReaders covers ListLogReaders: the log readers of the signer's
+	// account.
+	ListLogReaders
 )
 
 // String is the kind's EIP-712 type name; a kind relayauth does not know is
@@ -209,6 +233,12 @@ func (k Kind) String() string {
 		return "ListUploadGrants"
 	case ListUploads:
 		return "ListUploads"
+	case GrantLogReader:
+		return "GrantLogReader"
+	case RevokeLogReader:
+		return "RevokeLogReader"
+	case ListLogReaders:
+		return "ListLogReaders"
 	}
 	return fmt.Sprintf("Kind(%d)", int(k))
 }
@@ -216,24 +246,31 @@ func (k Kind) String() string {
 // namesContent reports whether k's statements name a data hash: every
 // kind's but a Standing's, a List's, the grant kinds' and a ListUploads'.
 func (k Kind) namesContent() bool {
-	return k != Standing && k != List && k != ListUploadGrants && k != ListUploads && !k.takesGrantee()
+	return k != Standing && k != List && k != ListUploadGrants && k != ListUploads && k != ListLogReaders && !k.takesGrantee()
 }
 
 // takesLabel reports whether k's statements name a label: an Upload's, a
-// Delete's, a GrantUpload's, a RevokeUpload's and a ListUploads'.
+// Delete's, a ListUploads' and every kind's that names a grantee.
 func (k Kind) takesLabel() bool {
 	return k == Upload || k == Delete || k == ListUploads || k.takesGrantee()
 }
 
 // takesGrantee reports whether k's statements name a grantee: a
-// GrantUpload's and a RevokeUpload's.
-func (k Kind) takesGrantee() bool { return k == GrantUpload || k == RevokeUpload }
+// GrantUpload's, a RevokeUpload's, and a GrantLogReader's and a
+// RevokeLogReader's, whose grantee is the reader.
+func (k Kind) takesGrantee() bool {
+	return k == GrantUpload || k == RevokeUpload || k.namesLogReader()
+}
+
+// namesLogReader reports whether k's statements name a log reader, which
+// they need, and the one label it reads, never empty.
+func (k Kind) namesLogReader() bool { return k == GrantLogReader || k == RevokeLogReader }
 
 // Statement is what a user signs. DataHash is every content kind's (an
 // Upload's, a Delete's, a HotDownload's, the visibility kinds' and a read
 // grant's, an object id for a ReadObject), Owner and FileSize an Upload's
-// alone, Label an Upload's, a Delete's, a GrantUpload's, a RevokeUpload's
-// and a ListUploads', Grantee a GrantUpload's and a RevokeUpload's,
+// alone, Label an Upload's, a Delete's, a ListUploads' and a grant's or a
+// revoke's, Grantee a grant's or a revoke's (a log reader's reader),
 // DailyByteCap a GrantUpload's alone, and ExpiresAt a read grant's alone;
 // what a kind does not take is zero.
 type Statement struct {
@@ -248,7 +285,8 @@ type Statement struct {
 	SignedAt uint64 // unix seconds
 	// ExpiresAt is a Read's or a ReadObject's expiry, unix seconds.
 	ExpiresAt uint64
-	// Grantee is the account an upload grant names, a lowercase UUID.
+	// Grantee is the account an upload grant names, or a log-reader grant's
+	// reader, a lowercase UUID.
 	Grantee string
 	// DailyByteCap is a GrantUpload's cap, bytes a UTC day; 0 is uncapped.
 	DailyByteCap uint64
@@ -321,6 +359,16 @@ func (s Statement) StructHash() common.Hash {
 	case ListUploads:
 		b = append(b, listUploadsTypeHash...)
 		b = append(b, crypto.Keccak256(s.Label)...)
+	case GrantLogReader:
+		b = append(b, grantLogReaderTypeHash...)
+		b = append(b, crypto.Keccak256([]byte(s.Grantee))...)
+		b = append(b, crypto.Keccak256(s.Label)...)
+	case RevokeLogReader:
+		b = append(b, revokeLogReaderTypeHash...)
+		b = append(b, crypto.Keccak256([]byte(s.Grantee))...)
+		b = append(b, crypto.Keccak256(s.Label)...)
+	case ListLogReaders:
+		b = append(b, listLogReadersTypeHash...)
 	default:
 		panic("relayauth: no statement of " + s.Kind.String())
 	}
@@ -379,14 +427,14 @@ func RecoverDigest(digest [32]byte, sig []byte) (common.Address, error) {
 // FromProto reads the statement a carried authorization makes, as the RPC
 // names its kind, and its signature. Nil is ErrMissing, and a read grant,
 // which no relayer carries, ErrInvalid. An owner on any kind but an Upload,
-// a label on any kind but an Upload, a Delete, a GrantUpload, a
-// RevokeUpload and a ListUploads, a grantee on any kind but a GrantUpload
-// and a RevokeUpload, and a cap on any but a GrantUpload, is ErrInvalid:
-// the signature covers none of them. A Standing, a List, a grant kind or a
-// ListUploads carrying a data hash or a file size is
+// a label on any kind but an Upload, a Delete, a ListUploads and a grant or
+// a revoke, a grantee on any kind but a grant or a revoke, and a cap on any
+// but a GrantUpload, is ErrInvalid: the signature covers none of them. A
+// GrantLogReader or a RevokeLogReader without its reader or its label is
+// ErrInvalid. A Standing, a List, a grant kind, a list of grants or of log
+// readers or a ListUploads carrying a data hash or a file size is
 // ErrInvalid, since none names content; for every other kind, a data hash
-// other than 32 bytes is. The signature is checked by
-// Recover.
+// other than 32 bytes is. The signature is checked by Recover.
 func FromProto(kind Kind, a *layoutv1.RelayAuthorization) (Statement, []byte, error) {
 	if a == nil {
 		return Statement{}, nil, ErrMissing
@@ -403,6 +451,8 @@ func FromProto(kind Kind, a *layoutv1.RelayAuthorization) (Statement, []byte, er
 		return Statement{}, nil, fmt.Errorf("%w: a %s with a grantee", ErrInvalid, kind)
 	case a.GetDailyByteCap() != 0 && kind != GrantUpload:
 		return Statement{}, nil, fmt.Errorf("%w: a %s with a daily byte cap", ErrInvalid, kind)
+	case kind.namesLogReader() && (a.GetGrantee() == "" || len(a.GetLabel()) == 0):
+		return Statement{}, nil, fmt.Errorf("%w: a %s without its reader or its label", ErrInvalid, kind)
 	}
 	s := Statement{Kind: kind, SignedAt: a.GetSignedAt(), Grantee: a.GetGrantee(), DailyByteCap: a.GetDailyByteCap()}
 	if len(a.GetLabel()) != 0 {
@@ -429,8 +479,8 @@ func FromProto(kind Kind, a *layoutv1.RelayAuthorization) (Statement, []byte, er
 
 // Proto is s with its signature, as a relayer carries it: the data hash of
 // every kind that names content, the owner and the file size of an Upload
-// alone, the label of an Upload, a Delete, a GrantUpload, a RevokeUpload
-// and a ListUploads, the grantee of the last two and the cap of a GrantUpload
+// alone, the label of an Upload, a Delete, a ListUploads and a grant or a
+// revoke, the grantee of a grant or a revoke and the cap of a GrantUpload
 // alone. A read grant panics: no relayer carries one, so that is its caller's bug.
 func (s Statement) Proto(sig []byte) *layoutv1.RelayAuthorization {
 	if s.Kind == Read || s.Kind == ReadObject {

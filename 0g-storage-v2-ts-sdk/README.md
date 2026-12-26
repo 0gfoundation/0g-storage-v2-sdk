@@ -14,7 +14,7 @@ any language, uses the relayer's HTTP API instead: see
 ## Install
 
 ```sh
-npm install @0glabs/0g-storage-v2-ts-sdk@0.5.0
+npm install @0glabs/0g-storage-v2-ts-sdk@0.6.0
 ```
 
 ## Quick start
@@ -361,6 +361,15 @@ await writer.upload("report.pdf", { owner: ownerAccountId, label: "inbox" });
 // A page of the account's uploads under the label, in position order, unfinished ones included.
 const { uploads, completeThrough, state, registryId } = await client.listUploads({ label: "inbox" });
 await client.revokeUpload(writerAccountId, { label: "inbox" }); // true if there was one
+
+// An owner's or admin's key makes another account its log reader of a
+// label: the reader's keys list, settle and download this account's
+// uploads of the label, billed to this account.
+await client.grantLogReader(readerAccountId, { label: "inbox" }); // { reader, label, createdAt }
+console.log(await client.listLogReaders()); // every log reader the account made
+// The reader's client lists the owner's uploads directly (no relayer).
+await reader.listUploads({ owner: ownerAccountId, label: "inbox" });
+await client.revokeLogReader(readerAccountId, { label: "inbox" }); // true if there was one
 ```
 
 - **Labels.** `upload` takes `label`; `fileStatus` and `delete` take the
@@ -371,17 +380,31 @@ await client.revokeUpload(writerAccountId, { label: "inbox" }); // true if there
 - **Grants.** Only a key of an owner or admin of the account manages its
   grants; a repeat `grantUpload` replaces the cap, and `revokeUpload` stops
   new uploads only. An upload with `owner` is the owner's file, on its bill
-  and gates, and only the owner's keys list and delete it. Without a grant
+  and gates; the owner's keys and its log readers of the label list it,
+  and only the owner's keys delete it. Without a grant
   for its label it is a `RefusedError` with `reason` `NO_UPLOAD_GRANT`;
   past the day's cap, `UPLOAD_GRANT_CAP` until its `resetsAt`, the next
   00:00 UTC, which is not retried. A refusal of the owner's account is
   worded for the owner, with no `consoleUrl`.
 - **`listUploads({ label, from, limit })`** answers `uploads` (each with
   its `fileId`, `startPos`, `available`, `uploaderAccount`, `uploaderKey`,
-  `size`, `dataHash`, `chunkHashes`, `submittedAt` and, once available,
-  `positions`), `completeThrough`, where the
+  `size`, `dataHash`, `chunkHashes` and `submittedAt`; no positions: a
+  reader downloads an upload by its `fileId`), `completeThrough`, where the
   next page's `from` starts, the account's `state`, `erasedThrough` and
-  `registryId`. Through a relayer it lists the key's own account.
+  `registryId`. Through a relayer it lists the key's own account; direct,
+  `owner` names an account that made the key's account its log reader of
+  the label.
+- **Log readers.** `grantLogReader(reader, { label })` makes the reader
+  account this account's log reader of a label (never empty): the
+  reader's keys, each with `storage.read`, list the account's uploads of
+  the label, settle them and download them through hot nodes (`download`
+  with `{ owner, fileId }`), billed to the owner, with no cap but the
+  owner's budgets and funds. A KV node's account is one ([KV](#kv)). Only
+  a key of an owner or admin manages them; a repeat grant keeps when it
+  was first made. After `revokeLogReader` the reader's keys list, settle
+  and get tickets for none of the label's uploads. A reader's listing of
+  an owner that has not granted it is a `RefusedError` with `reason`
+  `NOT_A_LOG_READER`, not retried.
 
 ## Options
 
@@ -444,6 +467,10 @@ import { KvClient, KvPendingError, KvRefused, KV_LABEL, KV_RIGHTS, kvKeySigner }
 const kv = await KvClient.connect({ node: "kv.example:7600", signer: kvKeySigner(privateKeyHex) });
 const s = kv.stream(ownerAccountId, "profiles"); // asks the node nothing
 
+// The node replays an owner that made the node's account its log reader of
+// KV_LABEL and that its operator follows: the owner grants it once.
+await ownerStorage.grantLogReader(kv.account, { label: KV_LABEL });
+
 await kv.create(s); // the owner's keys alone create a stream
 const { position, outcome } = await kv.put(s, "user/1", "Ada"); // outcome.kind "committed"
 const v = await kv.get(s, "user/1"); // { found, value, version, applied }
@@ -485,6 +512,18 @@ kv.close();
 | `maxResends` | `3` | Records a write may send again past its first: conflict re-runs and hole re-sends share it. |
 | `outcomePollMs` | `1000` | How often a write asks its record's outcome while it waits. |
 
+- **Being replayed.** A node replays an owner only when the owner has
+  made the node's account, `kv.account`, its log reader of `KV_LABEL`
+  (`grantLogReader`, [above](#labels-and-upload-grants)) and the node's
+  operator follows the owner: grant it, then ask the operator. The nodes
+  one operator runs share the account, so one grant admits them all.
+  `kv.account` is `""` until the node has looked its key up: connect
+  again. Until both, the node serves the owner as one it does not follow
+  (unfollowed). Once it follows, `status(owner)`'s `wait` says why it
+  waits on the owner: `not_a_log_reader`, the grant is missing, or
+  `owner_cannot_pay`, the owner cannot pay for the node's downloads; `""`
+  when it does not wait. Every record a node downloads is billed to the
+  owner; a revoke stops the node at its next listing.
 - **Writes.** `put`, `delete`, `create`, `grant`, `revoke`, `setPublic`
   and `drop` are blind records, reading nothing; `run` sends one record of
   its reads and writes, and nothing when it writes nothing (`undefined`).
@@ -507,7 +546,8 @@ kv.close();
   throws `KvPendingError` with the record's `position`: its fate is
   unknown, the record may still commit, and the client sends and deletes
   nothing. Ask `kv.outcome(s, position)` later. A node that answers
-  unfollowed does not follow the owner and knows no fate: the wait ends
+  unfollowed does not follow the owner, or the owner has not made its
+  account a log reader, and knows no fate: the wait ends
   in a `KvPendingError` with `unfollowed` true, and the record must never
   be sent again. Any other error from a write (the node
   lost mid-write, your `signal` firing during the upload, a failed upload)
@@ -814,10 +854,11 @@ video.src = linkOf(dataHash, { grant });
 
 A hot download is read from a hot node, fast, and billed per GiB to the
 file's account. The page asks the relayer for a ticket, `POST
-/v1/hot/{dataHash}` with `{avoid, grant?, objectList?, owner?}`: signed as a
-`HotDownload` with a key, or with neither signature header, anonymous, for
-a public file or with a grant. A request with either header is signed and
-must verify. It reads the ticket's URL with `fetch`.
+/v1/hot/{dataHash}` with `{avoid, grant?, objectList?, owner?, fileId?}`
+(`fileId` names one file of `owner`'s, as a labelled file is read): signed
+as a `HotDownload` with a key, or with neither signature header,
+anonymous, for a public file or with a grant. A request with either header
+is signed and must verify. It reads the ticket's URL with `fetch`.
 
 ```js
 // hotTicket asks for a ticket to read a file from a hot node, avoiding the

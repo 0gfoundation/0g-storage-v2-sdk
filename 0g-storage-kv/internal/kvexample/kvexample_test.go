@@ -5,6 +5,7 @@ import (
 	"context"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/ethereum/go-ethereum/common"
 	"google.golang.org/grpc"
@@ -16,6 +17,7 @@ import (
 	"github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-common/kvrecord"
 	kvinstancev1 "github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-common/proto/gen/kvinstancev1"
 	"github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-kv/internal/kvexample"
+	"github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-kv/sdk"
 )
 
 // The example's lines as the SDK suite drives them: its domain, an
@@ -85,6 +87,40 @@ func TestExampleLines(t *testing.T) {
 	}
 	if got := i.Files(owner); !slices.Equal(got, ids[1:]) {
 		t.Fatalf("Files after a released and an available upload = %v, want %v", got, ids[1:])
+	}
+}
+
+// Task 2.11 (EG-05's rule in the example): Follow makes the node's account
+// the owner's log reader before the node follows, so the node lists and
+// replays the owner's upload: the owner's Status shows it applied.
+func TestExampleFollowAdmitsTheNode(t *testing.T) {
+	i := kvexample.Start(t)
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	i.Register(10)
+	i.SettleAge(0)
+	owner := kvexample.Account(10)
+	i.Follow(owner)
+	row := bytes.Repeat([]byte{0xff}, 76)
+	f, err := i.Uploader(10, kvexample.Available).UploadLabelled(ctx, owner.String(), []byte(kvkeys.Label), bytes.NewReader(row), int64(len(row)))
+	if err != nil {
+		t.Fatalf("UploadLabelled: %v", err)
+	}
+	cl, err := sdk.Dial(ctx, i.Addr(), kvexample.Key(10), sdk.Options{Domain: i.Domain(), Insecure: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cl.Close()
+	for {
+		st, err := cl.Status(ctx, owner)
+		if err == nil && st.Applied >= f {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatalf("Status = %+v, %v; want the upload at %d applied", st, err, f-1)
+		case <-time.After(10 * time.Millisecond):
+		}
 	}
 }
 

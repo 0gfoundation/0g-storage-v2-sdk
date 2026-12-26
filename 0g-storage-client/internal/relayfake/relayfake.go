@@ -123,14 +123,15 @@ type Asked struct {
 
 // TicketAsk is what a hot ticket request carried: its signer (zero when
 // Anonymous, sent with neither signature header), the providers whose hot
-// nodes it avoids, its body's grant, owner and object list, and when the
-// fake received it.
+// nodes it avoids, its body's grant, owner, file id and object list, and
+// when the fake received it.
 type TicketAsk struct {
 	User       common.Address
 	Anonymous  bool
 	Avoid      []uint64
 	Grant      string
 	Owner      string
+	FileID     uint64
 	ObjectList []byte
 	At         time.Time
 }
@@ -258,6 +259,9 @@ type Relayer struct {
 	// GrantsPage is the most grants GET /v1/grants answers a page; 0 is the
 	// relayer's 1,000.
 	GrantsPage int
+	// LogReadersPage is the most log readers GET /v1/log-readers answers a
+	// page; 0 is the relayer's 1,000.
+	LogReadersPage int
 	// RegistryID is the registry id GET /v1/uploads names.
 	RegistryID [16]byte
 
@@ -277,12 +281,14 @@ type Relayer struct {
 	vis       map[uint64]*FileVisibility
 	visAsked  []VisibilityAsk
 	grants    map[common.Address][]relaywire.UploadGrant
+	// logReaders are the log readers each signer's account made.
+	logReaders map[common.Address][]relaywire.LogReaderGrant
 }
 
 // New starts a fake relayer of 4-byte chunks, stopped when t ends.
 func New(t testing.TB) *Relayer {
 	r := &Relayer{ChunkSize: 4, MaxFileSize: 1 << 30, MaxPartBytes: 256 << 20, tickets: map[string]ticket{}, vis: map[uint64]*FileVisibility{},
-		grants: map[common.Address][]relaywire.UploadGrant{}}
+		grants: map[common.Address][]relaywire.UploadGrant{}, logReaders: map[common.Address][]relaywire.LogReaderGrant{}}
 	r.srv = httptest.NewServer(http.HandlerFunc(r.serve))
 	t.Cleanup(r.srv.Close)
 	return r
@@ -346,7 +352,8 @@ func (r *Relayer) URL() string { return r.srv.URL }
 
 // Calls are the calls made so far: "info", "begin", "part <from>",
 // "complete", "delete", "list", "ticket", "standing", "prices", "publish",
-// "unpublish", "end grants", "grant", "revoke", "grants", "uploads".
+// "unpublish", "end grants", "grant", "revoke", "grants", "uploads",
+// "grant log reader", "revoke log reader", "log readers".
 func (r *Relayer) Calls() []string { r.mu.Lock(); defer r.mu.Unlock(); return slices.Clone(r.calls) }
 
 // Begins are what each begin asked for.
@@ -465,6 +472,9 @@ func (r *Relayer) serve(w http.ResponseWriter, req *http.Request) {
 	mux.HandleFunc("PUT /v1/grants/{grantee}", func(w http.ResponseWriter, req *http.Request) { r.grantUpload(w, req, body) })
 	mux.HandleFunc("DELETE /v1/grants/{grantee}", r.revokeUpload)
 	mux.HandleFunc("GET /v1/grants", r.listUploadGrants)
+	mux.HandleFunc("PUT /v1/log-readers/{reader}", r.grantLogReader)
+	mux.HandleFunc("DELETE /v1/log-readers/{reader}", r.revokeLogReader)
+	mux.HandleFunc("GET /v1/log-readers", r.listLogReaders)
 	mux.HandleFunc("GET /v1/uploads", r.listUploads)
 	// A route the relayer does not have is its JSON 404, as the free
 	// download and a file's info are.
@@ -723,7 +733,7 @@ func (r *Relayer) ticket(w http.ResponseWriter, req *http.Request, body []byte) 
 		r.refuse(w, Refusal{Status: 400, Code: "InvalidArgument"}, nil)
 		return
 	}
-	a := TicketAsk{Anonymous: true, Grant: b.Grant, Owner: b.Owner, ObjectList: b.ObjectList, At: r.now()}
+	a := TicketAsk{Anonymous: true, Grant: b.Grant, Owner: b.Owner, FileID: uint64(b.FileID), ObjectList: b.ObjectList, At: r.now()}
 	if req.Header.Values("X-0G-Signature") != nil || req.Header.Values("X-0G-Signed-At") != nil {
 		user, ok := r.signer(w, req, func(at uint64) relayauth.Statement {
 			return relayauth.Statement{Kind: relayauth.HotDownload, DataHash: hash, SignedAt: at}

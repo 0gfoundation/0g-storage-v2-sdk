@@ -148,7 +148,7 @@ func (c *Client) pause(ctx context.Context) error {
 // nothing else is read. A halted or unserved owner, or a busy node, keeps
 // the wait (see ownerWaits); any other node error ends it, as does an
 // unfollowed answer, with ErrUnfollowed: no fate, only the node's say that
-// it does not follow the owner.
+// it does not hold the owner (no follow, or no grant of its account).
 func (c *Client) wait(ctx context.Context, s Stream, position uint64) (Outcome, error) {
 	for {
 		o, err := c.Outcome(ctx, s, position)

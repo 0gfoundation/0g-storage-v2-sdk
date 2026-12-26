@@ -50,12 +50,9 @@ func (r *Relayer) listUploads(w http.ResponseWriter, req *http.Request) {
 		}
 		l := relaywire.ListedUpload{FileID: relaywire.Decimal(u.FileID), StartPos: relaywire.Decimal(u.StartPos), Status: relaywire.UploadPending,
 			UploaderAccount: AccountID(u.User), UploaderKey: u.User.Hex(), FileSize: u.Size, DataHash: relaywire.Hash(u.DataHash),
-			ChunkHashes: datahash.Pack(u.Leaves), SubmittedAt: 1_790_000_000 + int64(u.FileID), Positions: []relaywire.Decimal{}}
+			ChunkHashes: datahash.Pack(u.Leaves), SubmittedAt: 1_790_000_000 + int64(u.FileID)}
 		if u.Available {
 			l.Status = relaywire.UploadAvailable
-			for i := range u.Leaves {
-				l.Positions = append(l.Positions, relaywire.Decimal(u.Stored[i]))
-			}
 		}
 		a.Uploads = append(a.Uploads, l)
 	}

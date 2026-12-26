@@ -43,14 +43,15 @@ export interface Refusal {
 
 // TicketAsk is what a hot ticket request carried: its signer, none when
 // anonymous (sent with neither signature header); the providers it avoided;
-// its body's grant, owner and object list; and when the fake received it,
-// on its own clock.
+// its body's grant, owner, file id and object list; and when the fake
+// received it, on its own clock.
 export interface TicketAsk {
   user?: string;
   anonymous: boolean;
   avoid: bigint[];
   grant?: string;
   owner?: string;
+  fileId?: bigint;
   objectList?: Uint8Array;
   at: number;
 }
@@ -75,6 +76,15 @@ export interface FakeGrant {
   dailyByteCap: bigint;
   createdAt: number;
   usedToday: bigint;
+}
+
+// FakeLogReader is a log reader as the fake keeps it: the signer who made
+// it, its reader and label, and when it was first made, unix seconds.
+export interface FakeLogReader {
+  user: string;
+  reader: string;
+  label: Uint8Array;
+  createdAt: number;
 }
 
 // VisibilityKind is the statement a visibility request is signed with.
@@ -226,9 +236,20 @@ export class FakeRelayer {
   readonly listGrantAsks: string[] = [];
   grantsPageSize = 1000;
   onGrantsPage: ((a: { grants: unknown[]; more: boolean }) => void) | undefined;
-  // What GET /v1/uploads answers, and each listing as it came, its signer
-  // recovered from the statement over its label.
+  // The log readers made, in the order first made; each grant or revoke as
+  // it came, its signer recovered from the statement over its reader and
+  // label; each listing's query; at most logReadersPageSize a page;
+  // onLogReadersPage may change a page before it is sent.
+  readonly logReaders: FakeLogReader[] = [];
+  readonly logReaderAsks: { user: string; method: string; reader: string; query: string }[] = [];
+  readonly listLogReaderAsks: string[] = [];
+  logReadersPageSize = 1000;
+  onLogReadersPage: ((a: { readers: unknown[]; more: boolean }) => void) | undefined;
+  // What GET /v1/uploads answers, or uploadsRefusal instead when set, and
+  // each listing as it came, its signer recovered from the statement over
+  // its label.
   uploadListing: Record<string, unknown> = { uploads: [], completeThrough: "0", state: "active", erasedThrough: "0", registryId: "00".repeat(16) };
+  uploadsRefusal: Refusal | undefined;
   readonly uploadsAsks: { user: string; query: string }[] = [];
   url = "";
   private readonly tickets = new Map<string, { provider: bigint; dataHash: string }>();
@@ -539,14 +560,49 @@ export class FakeRelayer {
       const user = signer((signedAt) => ({ kind: "ListUploads", label, signedAt }));
       if (!user) return;
       this.uploadsAsks.push({ user, query: url.searchParams.toString() });
+      if (this.uploadsRefusal) return refuse(this.uploadsRefusal);
       return answer(200, this.uploadListing);
+    }
+    if ((m = route.match(/^(PUT|DELETE) \/v1\/log-readers\/([^/]+)$/))) {
+      // A repeat grant keeps when it was first made; a revoke answers
+      // whether there was one.
+      const put = m[1] === "PUT";
+      this.calls.push(put ? "grant log reader" : "revoke log reader");
+      const reader = decodeURIComponent(m[2]!);
+      const label = unhex(url.searchParams.get("label") ?? "");
+      const user = signer((signedAt) => ({ kind: put ? "GrantLogReader" : "RevokeLogReader", reader, label, signedAt }));
+      if (!user) return;
+      this.logReaderAsks.push({ user, method: m[1]!, reader, query: url.searchParams.toString() });
+      const i = this.logReaders.findIndex((g) => g.user === user && g.reader === reader && equal(g.label, label));
+      if (!put) {
+        if (i >= 0) this.logReaders.splice(i, 1);
+        return answer(200, { revoked: i >= 0 });
+      }
+      const g = i >= 0 ? this.logReaders[i]! : { user, reader, label, createdAt: 1_790_000_000 + this.logReaders.length };
+      if (i < 0) this.logReaders.push(g);
+      return answer(200, logReaderJSON(g));
+    }
+    if (route === "GET /v1/log-readers") {
+      this.calls.push("log readers");
+      const user = signer((signedAt) => ({ kind: "ListLogReaders", signedAt }));
+      if (!user) return;
+      this.listLogReaderAsks.push(url.searchParams.toString());
+      const after = [url.searchParams.get("afterReader") ?? "", url.searchParams.get("afterLabel") ?? ""] as const;
+      const order = (g: FakeLogReader) => [g.reader, hex(g.label)] as const;
+      const later = (a: readonly [string, string], b: readonly [string, string]) => a[0] > b[0] || (a[0] === b[0] && a[1] > b[1]);
+      const mine = this.logReaders.filter((g) => g.user === user && (after[0] === "" || later(order(g), after)))
+        .sort((a, b) => (later(order(a), order(b)) ? 1 : -1));
+      const a = { readers: mine.slice(0, this.logReadersPageSize).map(logReaderJSON) as unknown[], more: mine.length > this.logReadersPageSize };
+      this.onLogReadersPage?.(a);
+      return answer(200, a);
     }
     if ((m = route.match(/^POST \/v1\/hot\/([0-9a-f]{64})$/))) {
       this.calls.push("ticket");
       const dataHash = unhex(m[1]!);
-      const b = JSON.parse(body.toString()) as { avoid?: string[]; grant?: string; owner?: string; objectList?: string };
+      const b = JSON.parse(body.toString()) as { avoid?: string[]; grant?: string; owner?: string; fileId?: string; objectList?: string };
       const ask: TicketAsk = {
         anonymous: true, avoid: (b.avoid ?? []).map(BigInt), ...(b.grant !== undefined && { grant: b.grant }), ...(b.owner !== undefined && { owner: b.owner }),
+        ...(b.fileId !== undefined && { fileId: BigInt(b.fileId) }),
         ...(b.objectList !== undefined && { objectList: new Uint8Array(Buffer.from(b.objectList, "base64")) }), at: this.now(),
       };
       // An ask is anonymous only with neither signature header.
@@ -650,6 +706,11 @@ export class FakeRelayer {
 // grantJSON is g as the relayer answers a grant.
 function grantJSON(g: FakeGrant): Record<string, unknown> {
   return { grantee: g.grantee, label: hex(g.label), dailyByteCap: g.dailyByteCap.toString(), createdAt: g.createdAt, usedToday: g.usedToday.toString() };
+}
+
+// logReaderJSON is g as the relayer answers a log reader.
+function logReaderJSON(g: FakeLogReader): Record<string, unknown> {
+  return { reader: g.reader, label: hex(g.label), createdAt: g.createdAt };
 }
 
 // runs is the runs of set entries, as half-open ranges.

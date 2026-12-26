@@ -1,15 +1,15 @@
 # 0g-storage-kv
 
 A key-value store on 0G Storage. Every write is a record: a file the owner's
-account uploads under the label `zg-kv`. KV nodes replay each followed owner's
-records in storage's order and answer reads. Storage alone decides a record's
+account uploads under the label `zg-kv`. KV nodes replay the records of each
+owner that admits them, in storage's order, and answer reads. Storage alone decides a record's
 fate (available or released); a node only reports what replay made of it.
 `sdk` is the Go client of one node; `cmd/kvload` drives a node from the shell.
 
 ## Install
 
 ```bash
-go get github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-kv/sdk@v0.5.0
+go get github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-kv/sdk@v0.6.0
 ```
 
 `kvload` comes in every release archive beside `client` (the client
@@ -32,6 +32,38 @@ node on `127.0.0.1`). Dial asks the node's `Params` once, so a wrong address
 or an unverified node fails here. Every read and `Outcome`/`Info` call is
 signed as `ZgKvRead`; `Status`, `Deletable` and Cleanup's forget as `ZgKvOwner`,
 answered for keys of the owner account alone.
+
+## Being replayed
+
+A node is an ordinary storage client: it lists an owner's records and
+downloads them through hot nodes, billed to the owner, as the owner's log
+reader of `zg-kv`. It replays an owner only when both hold, so the owner
+takes two steps:
+
+1. Make the node's account its log reader, with a key of an owner or admin
+   of the owner account. `c.Account()` is that account, as the node's
+   `Params` answered at Dial (`""` until the node has looked its key up:
+   Dial again):
+
+   ```sh
+   client grant-log-reader -reader <node account id> -label zg-kv -user-key owner.key
+   ```
+
+   The nodes one operator runs share the account, so one grant admits them
+   all.
+2. Ask the node's operator to follow the owner.
+
+Until both, the node serves the owner as one it does not follow: a write
+through it is refused, a read denied, and a wait ends `sdk.ErrUnfollowed`.
+`c.Status(ctx, owner)` tells the owner why a node it follows waits on it
+(`Status.Wait`, `kvload status`'s `wait` line): `not_a_log_reader`, the
+grant is missing, or `owner_cannot_pay`, the owner cannot pay for the
+node's downloads; `""` when it does not wait.
+Every record a node downloads is billed to the owner, and a node replaying
+from position 0 (a new node, a re-follow) pays again. A revoke
+(`client revoke-log-reader`) stops the node at its next listing; once the
+revoke has stood an hour, by default, the node drops the owner's state,
+and a later grant replays the owner from 0.
 
 ## Owner and writers
 
@@ -89,7 +121,8 @@ wait that ends without an outcome returns `r.Position` with `KindPending`:
 the record may still commit. Keep the position and ask later with
 `c.Outcome(ctx, s, position)`; nothing is re-sent or deleted. `kvload put`
 prints `pending <position>` for it. A node that answers `unfollowed` does not
-follow the owner and knows no fate: the wait ends the same way, with
+follow the owner, or the owner has not made its account a log reader, and
+knows no fate: the wait ends the same way, with
 `sdk.ErrUnfollowed`, and the record may still commit, so never send it again.
 Any other error from a write (a `Write` that broke, a direct upload that
 failed, the context ending during the upload) leaves the record's fate

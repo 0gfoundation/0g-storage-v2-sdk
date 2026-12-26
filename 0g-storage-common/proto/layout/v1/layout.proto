@@ -71,7 +71,8 @@ service LayoutService {
   // GetFileByHash finds AVAILABLE files by data hash, the chunk hashes once:
   // to a key with storage.read on, its own account's copy (the file id
   // alone); to a listed hot node holding a live hot ticket for the content,
-  // up to four copies with positions and read tickets; NotFound to anyone
+  // up to four copies, labelled or not, with positions and read tickets;
+  // NotFound to anyone
   // else (private-reads-design.md §4.6). Read-gated.
   rpc GetFileByHash(GetFileByHashRequest) returns (GetFileByHashResponse);
 
@@ -230,18 +231,21 @@ service LayoutService {
 
   // ListUploads pages one owner's uploads of one label in first-position
   // order, unfinished ones included, every one below the answer's
-  // complete_through committed. A listed log reader calls it for any owner,
-  // for its configured labels; an owner's keys for their own account, direct
-  // or through a relayer.
+  // complete_through committed. Whoever may read the owner's log of the
+  // label calls it: a key of the owner's account, direct or through a
+  // relayer, or, direct, a key of the owner's log reader of the label,
+  // naming the owner; user names the signer, whose key needs
+  // storage.read.
   rpc ListUploads(ListUploadsRequest) returns (ListUploadsResponse);
 
   // SettleUpload asks the layout to decide an unfinished upload's fate once
   // it is old enough: it probes the upload's positions and makes the upload
   // available if every chunk is provably in place, else releases it for
   // good. Only the layout decides; the first of CompleteUpload, a settle and
-  // a reclaim to commit wins, and available is final. A listed log reader
-  // calls it for an upload of its configured labels, or the key that began
-  // the upload for its own labelled upload; direct only, never through a
+  // a reclaim to commit wins, and available is final. Whoever may read the
+  // upload's owner's log of its label calls it (a key of the owner's account
+  // or of its log reader of the label, with storage.read), or the key that
+  // began the upload; user names the signer. Direct only, never through a
   // relayer.
   rpc SettleUpload(SettleUploadRequest) returns (SettleUploadResponse);
 
@@ -250,6 +254,24 @@ service LayoutService {
   // hole: a position some replica answers HOLE, or every replica EMPTY. A
   // file it cannot probe is left and reported. Operator-gated.
   rpc DropHoleUploads(DropHoleUploadsRequest) returns (DropHoleUploadsResponse);
+
+  // GrantLogReader makes the reader account a log reader of one of user's
+  // account's labels: its keys, like the account's own, may read the
+  // account's log of the label, listing its uploads (ListUploads), settling
+  // them (SettleUpload) and downloading them through hot nodes
+  // (AuthorizeHotDownload naming the file id), billed to the account. A
+  // repeat grant keeps created_at. User-gated; the account's owner or admin
+  // keys alone, direct or through a relayer.
+  rpc GrantLogReader(GrantLogReaderRequest) returns (GrantLogReaderResponse);
+
+  // RevokeLogReader ends a grant: every listing, settle and ticket ask after
+  // it is refused; a ticket already issued lives until it expires. Gated as
+  // GrantLogReader.
+  rpc RevokeLogReader(RevokeLogReaderRequest) returns (RevokeLogReaderResponse);
+
+  // ListLogReaders pages the log readers user's account has admitted, by
+  // reader then label. Gated as GrantLogReader.
+  rpc ListLogReaders(ListLogReadersRequest) returns (ListLogReadersResponse);
 }
 
 // GetLayoutRequest is empty (no parameters needed for the current layout).
@@ -379,6 +401,12 @@ enum RefusalReason {
   // the UTC day. ResourceExhausted, not retried: resets_at is the next
   // 00:00 UTC, when the cap's day starts afresh.
   REFUSAL_REASON_UPLOAD_GRANT_CAP = 31;
+  // A read of another owner's log (a listing, a settle's grant check, a
+  // ticket for a file of the owner's label) by a key whose account holds
+  // storage.read and whose committed read found no grant from the owner to
+  // that account for the label. PermissionDenied, not retried: it passes
+  // once the owner grants.
+  REFUSAL_REASON_NOT_A_LOG_READER = 32;
 }
 
 // Refusal is the detail every refusal for a reason carries in its status
@@ -612,7 +640,9 @@ message GetFileResponse {
 // GetFileByHashRequest names the content to find by its data hash and label.
 message GetFileByHashRequest {
   bytes data_hash = 1;
-  // label is the label of the files to find: empty finds unlabelled files.
+  // label is the label of the files to find: empty finds unlabelled files,
+  // or, for a hot node, every copy, labelled or not (a ticketed hash is
+  // looked up regardless of label); a hot node naming a label finds none.
   bytes label = 2;
 }
 
@@ -901,7 +931,9 @@ message AuthorizeHotDownloadRequest {
   RelayAuthorization authorization = 2;
   // avoid_provider_ids are hot nodes the client failed on (§3.5), skipped
   // in the ranking as nodes at capacity are; ignored for an outside reader,
-  // whose ticket another account pays for (private-reads-design.md §8.1).
+  // whose ticket another account pays for (private-reads-design.md §8.1),
+  // other than an owner's log reader, whom the owner chose
+  // (kv-replay-design.md S6).
   repeated uint64 avoid_provider_ids = 3;
   // grant is a Read or ReadObject grant the reader presents
   // (private-reads-design.md §6): it grants its signer's account's file of
@@ -916,6 +948,12 @@ message AuthorizeHotDownloadRequest {
   // owner_account_id narrows the public and object-publish candidates to
   // that account's: a public link's ?owner= (private-reads-design.md §4.3).
   string owner_account_id = 6;
+  // file_id, when nonzero, names that one file: its data hash must match,
+  // and no other candidate is considered. It is how a labelled file, whose
+  // hash names no unique file, is read: by a key of its owner's account on
+  // the own-reader path, or by a key of the owner's log reader of the file's
+  // label on the outside-reader path, whose avoid_provider_ids are honoured.
+  uint64 file_id = 7;
 }
 
 // AuthorizeHotDownloadResponse is the ticket the layout recorded and signed
@@ -1182,7 +1220,7 @@ enum OwnerState {
 // ListUploadsRequest asks for owner's uploads of label whose first reserved
 // position is from_position or above.
 message ListUploadsRequest {
-  string user = 1;          // the owner path: the signing key's address; empty for a log reader
+  string user = 1;          // the signing key's address: the owner's or its log reader's key
   string owner = 2;         // the owner account id, a lowercase UUID; "" = user's own account
   bytes label = 3;          // 1–32 bytes; an empty label is refused InvalidArgument
   uint64 from_position = 4; // inclusive
@@ -1203,7 +1241,10 @@ message ListedUpload {
   bytes data_hash = 7;
   bytes chunk_hashes = 8;         // 32 bytes per chunk, packed in chunk order
   int64 submitted_at = 9;         // unix seconds, the layout's clock
-  repeated uint64 positions = 10; // AVAILABLE only: chunk i at positions[i]
+  // A reader downloads an upload through a hot node by its file id
+  // (AuthorizeHotDownload), so a listing carries no positions.
+  reserved 10;
+  reserved "positions";
 }
 
 // ListUploadsResponse is one page. Every upload of the owner below
@@ -1222,9 +1263,13 @@ message ListUploadsResponse {
   bytes registry_id = 5;             // 16 bytes
 }
 
-// SettleUploadRequest names the upload to settle.
+// SettleUploadRequest names the upload to settle and its signer.
 message SettleUploadRequest {
   uint64 file_id = 1;
+  // user is the signing key's address: the key that began the upload, a
+  // key of the upload's owner's account, or a key of the owner's log reader
+  // of its label.
+  string user = 2;
 }
 
 // SettleResult is the upload's fate as the layout recorded it.
@@ -1233,7 +1278,7 @@ enum SettleResult {
   SETTLE_RESULT_AVAILABLE = 1; // available, by this settle or before it
   SETTLE_RESULT_RELEASED = 2;  // released for good: its chunks were not all in place
   SETTLE_RESULT_TOO_YOUNG = 3; // not old enough to decide yet: ask again after wait_ms
-  SETTLE_RESULT_GONE = 4;      // a log reader's: no such upload, or none of its labels (a key is refused PermissionDenied)
+  SETTLE_RESULT_GONE = 4;      // no such upload, or one this key may not settle
 }
 
 // SettleUploadResponse answers a settle.
@@ -1255,4 +1300,57 @@ message DropHoleUploadsResponse {
   repeated uint64 unprobed = 2; // a replica unreachable or epoch-behind: left, reported
   uint64 next_after_file_id = 3; // the last file examined
   bool done = 4; // fewer than limit were examined: no later page
+}
+
+// GrantLogReaderRequest makes reader a log reader of user's account's label
+// (kv-replay-design.md S6): reader's keys, like the account's own, may then
+// read the account's log of label, its downloads billed to the account.
+message GrantLogReaderRequest {
+  string user = 1;   // the signing key; the owner is its account
+  string reader = 2; // account id, a lowercase UUID, not user's own
+  bytes label = 3;   // 1–32 bytes; an empty label is refused InvalidArgument
+  // authorization is user's GrantLogReader statement, from a relayer only.
+  RelayAuthorization authorization = 4;
+}
+
+message GrantLogReaderResponse {
+  int64 created_at = 1; // unix seconds: when the grant was first made
+}
+
+// RevokeLogReaderRequest revokes user's account's grant to reader for label.
+message RevokeLogReaderRequest {
+  string user = 1;
+  string reader = 2;
+  bytes label = 3;
+  // authorization is user's RevokeLogReader statement, from a relayer only.
+  RelayAuthorization authorization = 4;
+}
+
+message RevokeLogReaderResponse {
+  bool revoked = 1; // false: there was none
+}
+
+// ListLogReadersRequest pages user's account's log readers after the cursor
+// (after_reader, after_label), exclusive; an empty cursor starts at the
+// first.
+message ListLogReadersRequest {
+  string user = 1;
+  string after_reader = 2;
+  bytes after_label = 3;
+  // authorization is user's ListLogReaders statement, from a relayer only.
+  RelayAuthorization authorization = 4;
+}
+
+// LogReader is one grant an account has made.
+message LogReader {
+  string reader = 1;
+  bytes label = 2;
+  int64 created_at = 3; // unix seconds
+}
+
+// ListLogReadersResponse holds at most 1,000 grants, in (reader, label)
+// order; more says a later page holds others.
+message ListLogReadersResponse {
+  repeated LogReader readers = 1;
+  bool more = 2;
 }

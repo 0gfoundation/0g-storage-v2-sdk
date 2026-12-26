@@ -126,6 +126,16 @@ describe("the README", () => {
     expect(fetched).toEqual(["https://hot.example/t"]);
   });
 
+  // DK-02: an owner's log readers: the three calls, what a reader's keys
+  // may do, billed to the owner, a listing naming the owner, and the
+  // refusal a reader not granted meets.
+  it("teaches log readers", async () => {
+    const guide = (await readFile(fileURLToPath(new URL("../README.md", import.meta.url)), "utf8")).split(/\s+/).join(" ");
+    for (const want of ["client.grantLogReader(readerAccountId, { label: \"inbox\" })", "client.revokeLogReader(readerAccountId, { label: \"inbox\" })", "client.listLogReaders()", "reader.listUploads({ owner: ownerAccountId, label: \"inbox\" })", "billed to the owner", "NOT_A_LOG_READER"]) {
+      expect(guide).toContain(want);
+    }
+  });
+
   // TS-24: the KV section teaches the client of a KV node: connect, direct
   // writes through storage, the re-send budget, cleanup, the label, a wait
   // ended pending and the signal ending it. None of the old client's names.
@@ -135,7 +145,9 @@ describe("the README", () => {
     expect(start).toBeGreaterThan(0);
     const end = guide.indexOf("\n## ", start + 1);
     const kv = guide.slice(start, end < 0 ? undefined : end);
-    for (const want of ["KvClient.connect(", "storage:", "maxResends", "cleanup(", "KV_LABEL", "KvPendingError", "signal"]) {
+    // DK-02: the node's account, which the owner makes its log reader; K8:
+    // status' wait, why the node waits on the owner.
+    for (const want of ["KvClient.connect(", "storage:", "maxResends", "cleanup(", "KV_LABEL", "KvPendingError", "signal", "kv.account", "grantLogReader(kv.account, { label: KV_LABEL })", "`wait`", "not_a_log_reader", "owner_cannot_pay"]) {
       expect(kv).toContain(want);
     }
     const pkg = JSON.parse(await readFile(fileURLToPath(new URL("../package.json", import.meta.url)), "utf8")) as { description: string };

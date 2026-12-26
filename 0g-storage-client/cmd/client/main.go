@@ -16,6 +16,9 @@
 //	client grant       -grantee <account id> [-label <text>] [-daily-cap <bytes>] -user-key <path> [-relayer <url>]
 //	client revoke      -grantee <account id> [-label <text>] -user-key <path> [-relayer <url>]
 //	client grants      -user-key <path> [-relayer <url>]
+//	client grant-log-reader -reader <account id> -label <text> -user-key <path> [-relayer <url>]
+//	client log-readers -user-key <path> [-relayer <url>]
+//	client revoke-log-reader -reader <account id> -label <text> -user-key <path> [-relayer <url>]
 //	client uploads     -label <text> [-from <position>] [-limit <n>] -user-key <path> [-relayer <url>]
 //	client address     -user-key <path>
 //	client balance     -user-key <path> [-console <url>] [-relayer <url>]
@@ -61,10 +64,15 @@
 // no manifest. grant lets another account's keys upload files, under a
 // label, that the key's account owns and pays for (upload -owner names
 // it), capped at a daily byte count or not; revoke ends a grant, and grants
-// lists the account's. uploads prints a page of the account's uploads under
+// lists the account's. grant-log-reader makes another account the key's
+// account's log reader of a label: its keys list, settle and read the
+// account's uploads of the label, billed to the account (a KV node's
+// account, for one); revoke-log-reader ends that, and log-readers lists the
+// account's. uploads prints a page of the account's uploads under
 // a label, in position order, unfinished ones included, and where the page
 // is complete through. With -relayer, upload, delete, list, balance,
-// publish, unpublish, end-links, grant, revoke, grants and uploads go
+// publish, unpublish, end-links, grant, revoke, grants, grant-log-reader,
+// log-readers, revoke-log-reader and uploads go
 // through a relayer over HTTPS instead: an upload sends each byte once, and the
 // relayer writes the replicas; every request that changes state is signed
 // with the user key under -chain-id and -payouts.
@@ -175,6 +183,12 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return runRevoke(args[1:], stdout, stderr)
 	case "grants":
 		return runGrants(args[1:], stdout, stderr)
+	case "grant-log-reader":
+		return runGrantLogReader(args[1:], stdout, stderr)
+	case "log-readers":
+		return runLogReaders(args[1:], stdout, stderr)
+	case "revoke-log-reader":
+		return runRevokeLogReader(args[1:], stdout, stderr)
 	case "uploads":
 		return runUploads(args[1:], stdout, stderr)
 	case "address":
@@ -214,6 +228,9 @@ func usage(w io.Writer) {
   client grant       -grantee <account id> [-label <text>] [-daily-cap <bytes>] -user-key <path> [-relayer <url>]
   client revoke      -grantee <account id> [-label <text>] -user-key <path> [-relayer <url>]
   client grants      -user-key <path> [-relayer <url>]
+  client grant-log-reader -reader <account id> -label <text> -user-key <path> [-relayer <url>]
+  client log-readers -user-key <path> [-relayer <url>]
+  client revoke-log-reader -reader <account id> -label <text> -user-key <path> [-relayer <url>]
   client uploads     -label <text> [-from <position>] [-limit <n>] -user-key <path> [-relayer <url>]
   client address     -user-key <path>
   client balance     -user-key <path> [-console <url>] [-relayer <url>]
@@ -236,7 +253,7 @@ Transport (every verb that dials the layout, secure by default):
   -insecure-transport       dial the layout service and nodes over plaintext,
                             skipping verification (dev only)
 
-Relayer (upload, download, delete, list, balance, share, publish, unpublish, end-links, grant, revoke, grants, uploads):
+Relayer (upload, download, delete, list, balance, share, publish, unpublish, end-links, grant, revoke, grants, grant-log-reader, log-readers, revoke-log-reader, uploads):
   -relayer <url>            go through this relayer: https://host, or http:// for
                             a loopback host; empty is the direct path, which
                             download and share have not (default: the

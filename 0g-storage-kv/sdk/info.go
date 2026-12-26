@@ -49,6 +49,11 @@ type Status struct {
 	WaitingOn                *uint64 // the first position of the unfinished row replay waits on; nil: none
 	Halted                   []HaltedStream
 	OwnerHalt                string // "": not halted
+	// Wait is why the node waits on the owner (K8): "" (it does not),
+	// "not_a_log_reader" (the owner has not made the node's account its log
+	// reader of "zg-kv") or "owner_cannot_pay" (the owner cannot pay for the
+	// node's hot downloads).
+	Wait string
 }
 
 // Deletable is a record the node lists as deletable (K10): its file is id
@@ -140,7 +145,7 @@ func (c *Client) Status(ctx context.Context, owner AccountID) (Status, error) {
 	if err != nil {
 		return Status{}, err
 	}
-	st := Status{Applied: r.GetApplied(), CompleteThrough: r.GetCompleteThrough(), OwnerHalt: r.GetOwnerHalt()}
+	st := Status{Applied: r.GetApplied(), CompleteThrough: r.GetCompleteThrough(), OwnerHalt: r.GetOwnerHalt(), Wait: r.GetWait()}
 	if r.WaitingOn != nil {
 		w := r.GetWaitingOn()
 		st.WaitingOn = &w
