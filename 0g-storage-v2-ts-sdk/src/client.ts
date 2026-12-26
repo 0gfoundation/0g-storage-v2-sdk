@@ -204,12 +204,24 @@ export interface UploadGrant {
   usedToday: bigint;
 }
 
+// LogReaderGrant is a log reader an account made (kv-replay design S6):
+// the keys of the reader account, each with storage.read, may list, settle
+// and read through hot nodes the account's uploads under label, the reads
+// billed to the account. createdAt is when it was first made, to the
+// second.
+export interface LogReaderGrant {
+  reader: string;
+  label: Uint8Array;
+  createdAt: Date;
+}
+
 // ListUploadsOptions names a page of listUploads: an account's uploads
 // under label, 1 to 32 bytes, from position from (0n when absent), at most
 // limit of them (absent or 0: the layout's page). owner is the account,
-// absent for the key's own: a listed log reader's key names any owner of a
-// label it is listed for, and only on the direct path, as a relayed
-// listing's statement names none.
+// absent for the key's own: a key names an owner that made the key's
+// account its log reader of label (kv-replay design S6), only on the direct
+// path, as a relayed listing's statement names none. Another owner is a
+// RefusedError, NOT_A_LOG_READER.
 export interface ListUploadsOptions {
   owner?: string;
   label: Label;
@@ -238,10 +250,10 @@ export interface UploadListing {
 // ListedUpload is one upload a listing names, unfinished or available: its
 // file id (startPos + 1n) and first reserved position, the account and key
 // that uploaded it, its size, data hash and leaves in chunk order, when the
-// layout admitted it, to the second, and, once available, each chunk's
-// position. Available is final: only the owner's delete removes such an
-// upload, and an unfinished one ends available or released by the layout
-// alone.
+// layout admitted it, to the second. A reader downloads it by its file id
+// through a hot node. Available is final: only the owner's delete removes
+// such an upload, and an unfinished one ends available or released by the
+// layout alone.
 export interface ListedUpload {
   fileId: bigint;
   startPos: bigint;
@@ -252,7 +264,6 @@ export interface ListedUpload {
   dataHash: string;
   chunkHashes: Uint8Array[];
   submittedAt: Date;
-  positions: bigint[];
 }
 
 // Parts are what a client is made of; tests make one over fakes. relayer,
@@ -382,7 +393,9 @@ export class StorageClient {
   // key signs, billed per byte to the key's account; or another's public
   // file, or one opts.grant opens, billed to its owner, on tickets the key
   // signs or, without userKey, anonymous (private-reads-design.md §12.1).
-  // opts.owner is the account a public link names. The whole is checked
+  // opts.owner is the account a public link names; opts.fileId one of its
+  // files by id, which an owner's own keys and its log readers read a
+  // labelled file by (kv-replay design S6). The whole is checked
   // against dataHash as it arrives. It needs a relayer.
   // To a path, it writes a temporary file beside it and renames it once
   // complete; to a stream, it writes in order and leaves it open, and a
@@ -391,8 +404,8 @@ export class StorageClient {
     return this.run("download", opts.signal, (signal) => {
       const h = typeof dataHash === "string" ? fromHex(dataHash) : dataHash;
       const r = this.hotRelayer("a download");
-      const { grant, owner, ...rest } = opts;
-      const fill = (sink: Sink) => downloadHot(r, h, sink, this.#parts.env.tuning, { ...rest, signal }, undefined, { grant, owner });
+      const { grant, owner, fileId, ...rest } = opts;
+      const fill = (sink: Sink) => downloadHot(r, h, sink, this.#parts.env.tuning, { ...rest, signal }, undefined, { grant, owner, fileId });
       return typeof dest === "string" ? intoPath(dest, fill) : fill(streamSink(dest, signal));
     });
   }
@@ -720,6 +733,66 @@ export class StorageClient {
     };
   }
 
+  // grantLogReader makes the reader account the key's account's log reader
+  // of opts.label, 1 to 32 bytes (kv-replay design S6): the reader's keys,
+  // each with storage.read, may list and settle the account's uploads under
+  // the label and read them through hot nodes, the reads billed to the
+  // account. A repeat grant keeps when it was made. Only a key of the
+  // account's owner or an admin manages its log readers. Through the relayer
+  // when there is one, else direct.
+  async grantLogReader(reader: string, opts: { label: Label }): Promise<LogReaderGrant> {
+    return this.run("grant log reader", undefined, async (signal) => {
+      const user = this.requireUser("grantLogReader");
+      const label = logReaderLabel(opts.label);
+      const { env, relayer } = this.#parts;
+      if (relayer) return relayer.grantLogReader(reader, label, signal);
+      const r = await retryControlPlane(env.tuning, isTransient, () => env.layout.grantLogReader({ user, reader, label }, { signal }), signal);
+      return { reader, label, createdAt: new Date(Number(r.createdAt) * 1000) };
+    });
+  }
+
+  // revokeLogReader revokes the key's account's log-reader grant to reader
+  // under opts.label, as grantLogReader grants it, and answers whether there
+  // was one. Once it commits, the reader's keys list, settle and read none
+  // of the account's uploads under the label.
+  async revokeLogReader(reader: string, opts: { label: Label }): Promise<boolean> {
+    return this.run("revoke log reader", undefined, async (signal) => {
+      const user = this.requireUser("revokeLogReader");
+      const label = logReaderLabel(opts.label);
+      const { env, relayer } = this.#parts;
+      if (relayer) return relayer.revokeLogReader(reader, label, signal);
+      const r = await retryControlPlane(env.tuning, isTransient, () => env.layout.revokeLogReader({ user, reader, label }, { signal }), signal);
+      return r.revoked;
+    });
+  }
+
+  // listLogReaders lists every log reader the key's account made, in
+  // (reader, label) order, page after page.
+  async listLogReaders(): Promise<LogReaderGrant[]> {
+    return this.run("list log readers", undefined, async (signal) => {
+      const user = this.requireUser("listLogReaders");
+      const readers: LogReaderGrant[] = [];
+      for (let after: LogReaderGrant | undefined; ;) {
+        const page = await this.logReaders(user, after, signal);
+        readers.push(...page.readers);
+        if (!page.more) return readers;
+        if (page.readers.length === 0) throw new StorageError("an empty page of log readers said more follow");
+        after = page.readers[page.readers.length - 1];
+      }
+    });
+  }
+
+  // logReaders is a page of user's account's log readers after the one
+  // after, or from the first, and whether more follow: through the relayer
+  // when there is one, else direct.
+  private async logReaders(user: string, after: LogReaderGrant | undefined, signal: AbortSignal): Promise<{ readers: LogReaderGrant[]; more: boolean }> {
+    const { env, relayer } = this.#parts;
+    if (relayer) return relayer.logReaders(after, signal);
+    const req = { user, afterReader: after?.reader ?? "", afterLabel: after?.label ?? new Uint8Array() };
+    const r = await retryControlPlane(env.tuning, isTransient, () => env.layout.listLogReaders(req, { signal }), signal);
+    return { readers: r.readers.map((g) => ({ reader: g.reader, label: g.label, createdAt: new Date(Number(g.createdAt) * 1000) })), more: r.more };
+  }
+
   // balance is the standing of the user's key's account: through the
   // relayer when there is one, signed with the key; else the layout's, over
   // the connection the key binds; with the prices in effect from the same,
@@ -853,6 +926,14 @@ function published(p: Published): { public: true; url?: string } {
   return { public: true, ...(p.url !== undefined && { url: p.url }) };
 }
 
+// logReaderLabel is a log reader's label's bytes: 1 to 32 of them, a
+// UsageError otherwise.
+function logReaderLabel(label: Label): Uint8Array {
+  const b = labelOf(label);
+  if (b.length === 0) throw new UsageError("a log reader reads one label: name it");
+  return b;
+}
+
 // OWNER_STATES names the owner states a listing reports.
 const OWNER_STATES = new Map<OwnerState, UploadListing["state"]>([[OwnerState.ACTIVE, "active"], [OwnerState.CLOSING, "closing"], [OwnerState.ERASING, "erasing"]]);
 
@@ -871,7 +952,7 @@ function uploadListingOf(r: ListUploadsResponse): UploadListing {
       }
       return {
         fileId: u.fileId, startPos: u.startPos, available: u.status === FileStatus.AVAILABLE, uploaderAccount: u.uploaderAccount, uploaderKey: getAddress(u.uploaderKey),
-        size: u.fileSize, dataHash: toHex(u.dataHash), chunkHashes: unpack(u.chunkHashes), submittedAt: new Date(Number(u.submittedAt) * 1000), positions: [...u.positions],
+        size: u.fileSize, dataHash: toHex(u.dataHash), chunkHashes: unpack(u.chunkHashes), submittedAt: new Date(Number(u.submittedAt) * 1000),
       };
     }),
     completeThrough: r.completeThrough, state, erasedThrough: r.erasedThrough, registryId: toHex(r.registryId),

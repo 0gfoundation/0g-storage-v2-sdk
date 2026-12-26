@@ -70,7 +70,7 @@ func TestHelpNamesUploads(t *testing.T) {
 	})
 	for _, want := range []string{
 		"client uploads     -label <text> [-from <position>] [-limit <n>] -user-key <path> [-relayer <url>]\n",
-		", grants, uploads):\n",
+		", revoke-log-reader, uploads):\n",
 	} {
 		if code != 0 || !strings.Contains(help, want) {
 			t.Errorf("client -h lacks %q:\n%s", want, help)

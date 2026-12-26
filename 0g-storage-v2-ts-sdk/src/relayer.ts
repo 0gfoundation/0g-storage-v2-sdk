@@ -1,7 +1,7 @@
 import { MAX_CHUNK_SIZE } from "./layout.js";
 import { getAddress, isAddress } from "ethers";
 import { Agent, fetch, type Response } from "undici";
-import type { Deletion, ListedUpload, Listing, UploadGrant, UploadListing } from "./client.js";
+import type { Deletion, ListedUpload, Listing, LogReaderGrant, UploadGrant, UploadListing } from "./client.js";
 import { loopbackHost } from "./address.js";
 import { toHex, unpack } from "./datahash.js";
 import { RelayerError, StorageError, UsageError, isRelayerTransient, type ChunkRange, type RelayerAnswer } from "./errors.js";
@@ -103,15 +103,19 @@ export interface HotTicket {
 
 // HotAsk is what a hot ticket request's body carries (private-reads-design.md
 // §8.1): the providers whose nodes failed the download, which the layout
-// skips for a ticket the reader's own account pays for; a read grant, its
+// skips for a ticket the reader's own account pays for or an owner's log
+// reader's (kv-replay design S6); a read grant, its
 // 152-character encoding (§6.1); an object's piece list, for a piece read
-// under the object's grant or publish (§6.3); and the account to read from
-// (§4.3). Each is left out when empty.
+// under the object's grant or publish (§6.3); the account to read from
+// (§4.3); and one file of that account by id, the one candidate, as an
+// owner's own keys and its log readers read a labelled file (kv-replay
+// design S6). Each is left out when empty.
 export interface HotAsk {
   avoid: bigint[];
   grant?: string | undefined;
   objectList?: Uint8Array | undefined;
   owner?: string | undefined;
+  fileId?: bigint | undefined;
 }
 
 // Visibility is a file's visibility after a change (private-reads-design.md
@@ -369,6 +373,42 @@ export class RelayerClient {
     return { grants: a.grants.map(grantOf), more: a.more === true };
   }
 
+  // grantLogReader is PUT /v1/log-readers/{reader}?label=, signed as a
+  // GrantLogReader over both: the signer's account makes reader its log
+  // reader of label (kv-replay design S6).
+  async grantLogReader(reader: string, label: Uint8Array, signal?: AbortSignal): Promise<LogReaderGrant> {
+    await this.signing(signal);
+    const a = await this.retrying(() => this.request({
+      method: "PUT", path: logReaderPath(reader, label), signal, statement: (signedAt) => ({ kind: "GrantLogReader", reader, label, signedAt }),
+    }), signal);
+    return logReaderOf(a);
+  }
+
+  // revokeLogReader is DELETE /v1/log-readers/{reader}?label=, signed as a
+  // RevokeLogReader: whether the signer's account had that grant to revoke.
+  async revokeLogReader(reader: string, label: Uint8Array, signal?: AbortSignal): Promise<boolean> {
+    await this.signing(signal);
+    const a = record(await this.retrying(() => this.request({
+      method: "DELETE", path: logReaderPath(reader, label), signal, statement: (signedAt) => ({ kind: "RevokeLogReader", reader, label, signedAt }),
+    }), signal));
+    if (typeof a.revoked !== "boolean") throw malformed("want revoked, a boolean");
+    return a.revoked;
+  }
+
+  // logReaders is GET /v1/log-readers?afterReader=&afterLabel=, signed as a
+  // ListLogReaders: a page of the signer's account's log readers in
+  // (reader, label) order after the given one's, or from the first, and
+  // whether more follow.
+  async logReaders(after: LogReaderGrant | undefined, signal?: AbortSignal): Promise<{ readers: LogReaderGrant[]; more: boolean }> {
+    await this.signing(signal);
+    const q = new URLSearchParams(after && { afterReader: after.reader, afterLabel: toHex(after.label) });
+    const a = record(await this.retrying(() => this.request({
+      method: "GET", path: `v1/log-readers${q.size > 0 ? `?${q}` : ""}`, signal, statement: (signedAt) => ({ kind: "ListLogReaders", signedAt }),
+    }), signal));
+    if (!Array.isArray(a.readers)) throw malformed("want readers");
+    return { readers: a.readers.map(logReaderOf), more: a.more === true };
+  }
+
   // uploads is GET /v1/uploads?label=&from=&limit= (kv-replay-design.md §4
   // S4), signed as a ListUploads over the label: a page of the signer's
   // account's uploads under label from position from, at most limit of them
@@ -457,10 +497,11 @@ export class RelayerClient {
   // is malformed: whoever sees the ticket in it can bill the user.
   async hotTicket(dataHash: Uint8Array, ask: HotAsk, signal?: AbortSignal): Promise<HotTicket> {
     if (this.key) await this.signing(signal);
-    const { avoid, grant, objectList, owner } = ask;
+    const { avoid, grant, objectList, owner, fileId } = ask;
     const body = JSON.stringify({
       ...(avoid.length > 0 && { avoid: avoid.map(String) }), ...(grant && { grant }),
       ...(objectList && objectList.length > 0 && { objectList: Buffer.from(objectList).toString("base64") }), ...(owner && { owner }),
+      ...(fileId && { fileId: fileId.toString() }),
     });
     const passes = (e: unknown) => isRelayerTransient(e) && (e as RelayerError).answer.reason !== "NO_HOT_NODE";
     const a = record(await this.retrying(() => this.request({
@@ -724,18 +765,29 @@ function grantOf(v: unknown): UploadGrant {
   return { grantee: g.grantee, label: new Uint8Array(Buffer.from(g.label, "hex")), dailyByteCap: decimal(g.dailyByteCap), createdAt: new Date(int(g.createdAt) * 1000), usedToday: decimal(g.usedToday) };
 }
 
+// logReaderPath is the log-reader route's path for reader and label.
+const logReaderPath = (reader: string, label: Uint8Array) => `v1/log-readers/${encodeURIComponent(reader)}?label=${toHex(label)}`;
+
+// logReaderOf reads a log reader as the relayer answers one.
+function logReaderOf(v: unknown): LogReaderGrant {
+  const g = record(v);
+  if (typeof g.reader !== "string") throw malformed("want reader, a string");
+  if (typeof g.label !== "string" || !/^([0-9a-f]{2})+$/.test(g.label)) throw malformed(`${JSON.stringify(g.label)} is not a log reader's label`);
+  return { reader: g.reader, label: new Uint8Array(Buffer.from(g.label, "hex")), createdAt: new Date(int(g.createdAt) * 1000) };
+}
+
 // listedUploadOf reads an upload a listing names.
 function listedUploadOf(v: unknown): ListedUpload {
   const u = record(v);
   if (u.status !== "pending" && u.status !== "available") throw malformed(`${JSON.stringify(u.status)} is not an upload's status`);
   if (typeof u.uploaderAccount !== "string" || typeof u.uploaderKey !== "string" || !isAddress(u.uploaderKey)) throw malformed("want uploaderAccount, a string, and uploaderKey, an address");
   if (typeof u.dataHash !== "string" || !/^[0-9a-f]{64}$/.test(u.dataHash)) throw malformed(`${JSON.stringify(u.dataHash)} is not a data hash`);
-  if (typeof u.chunkHashes !== "string" || !Array.isArray(u.positions)) throw malformed("want chunkHashes, base64, and positions");
+  if (typeof u.chunkHashes !== "string") throw malformed("want chunkHashes, base64");
   const leaves = Buffer.from(u.chunkHashes, "base64");
   if (leaves.length % 32 !== 0) throw malformed(`chunk hashes of ${leaves.length} bytes`);
   return {
     fileId: decimal(u.fileId), startPos: decimal(u.startPos), available: u.status === "available", uploaderAccount: u.uploaderAccount, uploaderKey: getAddress(u.uploaderKey),
-    size: BigInt(int(u.fileSize)), dataHash: u.dataHash, chunkHashes: unpack(new Uint8Array(leaves)), submittedAt: new Date(int(u.submittedAt) * 1000), positions: u.positions.map(decimal),
+    size: BigInt(int(u.fileSize)), dataHash: u.dataHash, chunkHashes: unpack(new Uint8Array(leaves)), submittedAt: new Date(int(u.submittedAt) * 1000),
   };
 }
 

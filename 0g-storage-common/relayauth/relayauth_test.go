@@ -590,17 +590,20 @@ func TestGrantStatementsRoundTrip(t *testing.T) {
 	}
 }
 
-// GR-23: only a GrantUpload and a RevokeUpload name a grantee, only a
-// GrantUpload a cap, and a ListUploadGrants no label: any other kind carried
-// with one is invalid, and Proto carries none for it.
+// GR-23, LG-03: only a GrantUpload, a RevokeUpload, a GrantLogReader and a
+// RevokeLogReader name a grantee (a log reader's is its reader), only a
+// GrantUpload a cap, and a ListUploadGrants and a ListLogReaders no label:
+// any other kind carried with one is invalid, and Proto carries none for it.
 func TestOnlyGrantStatementsCarryGranteeOrCap(t *testing.T) {
 	kinds := []Statement{testUpload, testDelete, testHot, testStanding, testList, testPublish, testPublishObject,
-		testUnpublish, testEndReadGrants, testRevokeUpload, testListGrants}
+		testUnpublish, testEndReadGrants, testRevokeUpload, testListGrants, testGrantLogReader, testRevokeLogReader,
+		testListLogReaders}
 	for _, st := range kinds {
+		takes := st.Kind == RevokeUpload || st.Kind == GrantLogReader || st.Kind == RevokeLogReader
 		withCap := st.Proto(nil)
 		withCap.DailyByteCap = 1
 		bad := map[string]*layoutv1.RelayAuthorization{"a cap": withCap}
-		if st.Kind != RevokeUpload {
+		if !takes {
 			withGrantee := st.Proto(nil)
 			withGrantee.Grantee = testGrantee
 			bad["a grantee"] = withGrantee
@@ -610,18 +613,20 @@ func TestOnlyGrantStatementsCarryGranteeOrCap(t *testing.T) {
 				t.Errorf("a %s with %s: %v, want ErrInvalid", st.Kind, name, err)
 			}
 		}
-		if st.Kind != RevokeUpload {
+		if !takes {
 			st.Grantee = testGrantee
 		}
 		st.DailyByteCap = 1
-		if a := st.Proto(nil); (st.Kind != RevokeUpload && a.GetGrantee() != "") || a.GetDailyByteCap() != 0 {
+		if a := st.Proto(nil); (!takes && a.GetGrantee() != "") || a.GetDailyByteCap() != 0 {
 			t.Errorf("a %s carries grantee %q, cap %d", st.Kind, a.GetGrantee(), a.GetDailyByteCap())
 		}
 	}
-	withLabel := testListGrants.Proto(nil)
-	withLabel.Label = []byte("zg-kv")
-	if _, _, err := FromProto(ListUploadGrants, withLabel); !errors.Is(err, ErrInvalid) {
-		t.Errorf("a ListUploadGrants with a label: %v, want ErrInvalid", err)
+	for _, st := range []Statement{testListGrants, testListLogReaders} {
+		withLabel := st.Proto(nil)
+		withLabel.Label = []byte("zg-kv")
+		if _, _, err := FromProto(st.Kind, withLabel); !errors.Is(err, ErrInvalid) {
+			t.Errorf("a %s with a label: %v, want ErrInvalid", st.Kind, err)
+		}
 	}
 }
 
@@ -632,7 +637,12 @@ func TestGrantKindsNameTheirTypes(t *testing.T) {
 	if GrantUpload != 11 || RevokeUpload != 12 || ListUploadGrants != 13 {
 		t.Errorf("kinds = %d %d %d, want 11 12 13", GrantUpload, RevokeUpload, ListUploadGrants)
 	}
-	for k, want := range map[Kind]string{GrantUpload: "GrantUpload", RevokeUpload: "RevokeUpload", ListUploadGrants: "ListUploadGrants"} {
+	// LG-03: the log-reader kinds follow ListUploads.
+	if GrantLogReader != 15 || RevokeLogReader != 16 || ListLogReaders != 17 {
+		t.Errorf("kinds = %d %d %d, want 15 16 17", GrantLogReader, RevokeLogReader, ListLogReaders)
+	}
+	for k, want := range map[Kind]string{GrantUpload: "GrantUpload", RevokeUpload: "RevokeUpload", ListUploadGrants: "ListUploadGrants",
+		GrantLogReader: "GrantLogReader", RevokeLogReader: "RevokeLogReader", ListLogReaders: "ListLogReaders"} {
 		if got := k.String(); got != want {
 			t.Errorf("String = %q, want %q", got, want)
 		}
@@ -644,6 +654,16 @@ func TestGrantKindsNameTheirTypes(t *testing.T) {
 	}
 	if got, _ := Recover(testDomain, Statement{Kind: List, SignedAt: 9}, sig); got == signer {
 		t.Fatal("a ListUploadGrants signature recovers to its signer as a List")
+	}
+	// LG-03: a ListLogReaders is neither a List nor a ListUploadGrants.
+	sig, err = Sign(testDomain, Statement{Kind: ListLogReaders, SignedAt: 9}, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, k := range []Kind{List, ListUploadGrants} {
+		if got, _ := Recover(testDomain, Statement{Kind: k, SignedAt: 9}, sig); got == signer {
+			t.Errorf("a ListLogReaders signature recovers to its signer as a %s", k)
+		}
 	}
 }
 
@@ -726,6 +746,121 @@ func TestListUploadsStatementRoundTrip(t *testing.T) {
 	} {
 		if _, _, err := FromProto(ListUploads, bad); !errors.Is(err, ErrInvalid) {
 			t.Errorf("a ListUploads with %s: %v, want ErrInvalid", name, err)
+		}
+	}
+}
+
+var (
+	testGrantLogReader  = Statement{Kind: GrantLogReader, Grantee: testGrantee, Label: []byte("zg-kv"), SignedAt: 1_800_000_000}
+	testRevokeLogReader = Statement{Kind: RevokeLogReader, Grantee: testGrantee, Label: []byte("zg-kv"), SignedAt: 1_800_000_000}
+	testListLogReaders  = Statement{Kind: ListLogReaders, SignedAt: 1_800_000_000}
+	testLogReaderStmts  = []Statement{testGrantLogReader, testRevokeLogReader, testListLogReaders}
+)
+
+// LG-03: the log-reader statements' types are exactly the spec's (§7.1), the
+// reader signed as the type's reader, their digests EIP-712's as a wallet
+// computes them, and each recovers its signer.
+func TestLogReaderStatementsAreEIP712(t *testing.T) {
+	for k, want := range map[Kind]string{
+		GrantLogReader:  "GrantLogReader(string reader,bytes label,uint64 signedAt)",
+		RevokeLogReader: "RevokeLogReader(string reader,bytes label,uint64 signedAt)",
+		ListLogReaders:  "ListLogReaders(uint64 signedAt)",
+	} {
+		got := map[Kind]string{GrantLogReader: grantLogReaderType, RevokeLogReader: revokeLogReaderType, ListLogReaders: listLogReadersType}[k]
+		if got != want {
+			t.Errorf("%s type %q, want %q", k, got, want)
+		}
+	}
+	key, addr := mustKey(t)
+	readerAndLabel := []apitypes.Type{{Name: "reader", Type: "string"}, {Name: "label", Type: "bytes"}, {Name: "signedAt", Type: "uint64"}}
+	for _, s := range testLogReaderStmts {
+		td := apitypes.TypedData{
+			Types: apitypes.Types{
+				"EIP712Domain": {
+					{Name: "name", Type: "string"}, {Name: "version", Type: "string"},
+					{Name: "chainId", Type: "uint256"}, {Name: "verifyingContract", Type: "address"},
+				},
+				"GrantLogReader":  readerAndLabel,
+				"RevokeLogReader": readerAndLabel,
+				"ListLogReaders":  {{Name: "signedAt", Type: "uint64"}},
+			},
+			PrimaryType: s.Kind.String(),
+			Domain: apitypes.TypedDataDomain{
+				Name: Name, Version: Version,
+				ChainId:           (*math.HexOrDecimal256)(new(big.Int).SetUint64(testDomain.ChainID)),
+				VerifyingContract: testDomain.VerifyingContract.Hex(),
+			},
+			Message: apitypes.TypedDataMessage{"signedAt": new(big.Int).SetUint64(s.SignedAt)},
+		}
+		if s.Kind != ListLogReaders {
+			td.Message["reader"], td.Message["label"] = s.Grantee, hexutil.Bytes(s.Label)
+		}
+		want, _, err := apitypes.TypedDataAndHash(td)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := testDomain.Digest(s); !bytes.Equal(got[:], want) {
+			t.Errorf("%s digest = %x, want EIP-712's %x", s.Kind, got, want)
+		}
+		sig, err := Sign(testDomain, s, key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, err := Recover(testDomain, s, sig); err != nil || got != addr {
+			t.Errorf("%s recovers %s (%v), want %s", s.Kind, got, err, addr)
+		}
+	}
+}
+
+// LG-03: reader and label are each part of what a GrantLogReader and a
+// RevokeLogReader sign, and neither verifies as the other or as an upload
+// grant; each log-reader statement travels through Proto and FromProto
+// unchanged, the reader as the grantee, with no owner, data hash, file size
+// or cap. A grant or a revoke without a reader or a label is invalid, as is
+// a ListLogReaders with a grantee or a label.
+func TestLogReaderStatementsRoundTrip(t *testing.T) {
+	otherReader, otherLabel := testGrantLogReader, testGrantLogReader
+	otherReader.Grantee = testOwner
+	otherLabel.Label = []byte("zg-kw")
+	asRevokeUpload := testRevokeLogReader
+	asRevokeUpload.Kind = RevokeUpload
+	seen := map[common.Hash]bool{}
+	all := []Statement{testGrantLogReader, otherReader, otherLabel, testRevokeLogReader, asRevokeUpload, testListLogReaders}
+	for _, s := range all {
+		seen[testDomain.Digest(s)] = true
+	}
+	if len(seen) != len(all) {
+		t.Errorf("%d distinct digests over %d statements", len(seen), len(all))
+	}
+	sig := bytes.Repeat([]byte{7}, 65)
+	for _, s := range testLogReaderStmts {
+		a := s.Proto(sig)
+		if len(a.GetDataHash()) != 0 || a.GetFileSize() != 0 || a.GetOwner() != "" || a.GetDailyByteCap() != 0 {
+			t.Errorf("%s carries %+v", s.Kind, a)
+		}
+		if a.GetGrantee() != s.Grantee || !bytes.Equal(a.GetLabel(), s.Label) {
+			t.Errorf("%s carries grantee %q, label %x", s.Kind, a.GetGrantee(), a.GetLabel())
+		}
+		if back, got, err := FromProto(s.Kind, a); err != nil || !same(back, s) || !bytes.Equal(got, sig) {
+			t.Errorf("%s round trip = %+v %x %v", s.Kind, back, got, err)
+		}
+		bad := map[string]*layoutv1.RelayAuthorization{
+			"a data hash": {Grantee: s.Grantee, Label: s.Label, DataHash: make([]byte, 32), SignedAt: 1},
+			"a file size": {Grantee: s.Grantee, Label: s.Label, FileSize: 1, SignedAt: 1},
+			"an owner":    {Grantee: s.Grantee, Label: s.Label, Owner: testOwner, SignedAt: 1},
+			"a cap":       {Grantee: s.Grantee, Label: s.Label, DailyByteCap: 1, SignedAt: 1},
+		}
+		if s.Kind == ListLogReaders {
+			bad["a grantee"] = &layoutv1.RelayAuthorization{Grantee: testGrantee, SignedAt: 1}
+			bad["a label"] = &layoutv1.RelayAuthorization{Label: []byte("zg-kv"), SignedAt: 1}
+		} else {
+			bad["no reader"] = &layoutv1.RelayAuthorization{Label: s.Label, SignedAt: 1}
+			bad["no label"] = &layoutv1.RelayAuthorization{Grantee: s.Grantee, SignedAt: 1}
+		}
+		for name, a := range bad {
+			if _, _, err := FromProto(s.Kind, a); !errors.Is(err, ErrInvalid) {
+				t.Errorf("a %s with %s: %v, want ErrInvalid", s.Kind, name, err)
+			}
 		}
 	}
 }

@@ -232,15 +232,17 @@ describe("outcome, info, status and deletable", () => {
     await expect(c.info(c.stream(OWNER, "s"))).rejects.toThrow(StorageError);
   });
 
-  it("maps the owner's status, waitingOn absent when unset, signed by the owner's key", async () => {
+  it("maps the owner's status, waitingOn absent when unset, the node's wait, signed by the owner's key", async () => {
     let waiting: bigint | undefined = undefined;
+    let wait = "";
     const halted = { stream: new Uint8Array(32).fill(9), position: 6n };
     const { c, node } = await client({
-      status: () => ({ applied: 90n, completeThrough: 80n, halted: [halted], ownerHalt: "", ...(waiting === undefined ? {} : { waitingOn: waiting }) }),
+      status: () => ({ applied: 90n, completeThrough: 80n, halted: [halted], ownerHalt: "", wait, ...(waiting === undefined ? {} : { waitingOn: waiting }) }),
     });
-    expect(await c.status(OWNER)).toEqual({ applied: 90n, completeThrough: 80n, waitingOn: undefined, halted: [halted], ownerHalt: "" });
+    expect(await c.status(OWNER)).toEqual({ applied: 90n, completeThrough: 80n, waitingOn: undefined, halted: [halted], ownerHalt: "", wait: "" });
     waiting = 100n;
-    expect((await c.status(OWNER)).waitingOn).toBe(100n);
+    wait = "owner_cannot_pay";
+    expect(await c.status(OWNER)).toMatchObject({ waitingOn: 100n, wait: "owner_cannot_pay" });
     expect(ownerSigner(node.calls("status")[0], "Status", argsHash.status())).toBe(await signer.getAddress());
   });
 

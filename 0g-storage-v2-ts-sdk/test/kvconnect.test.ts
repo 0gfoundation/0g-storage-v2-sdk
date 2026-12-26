@@ -84,6 +84,17 @@ describe("KvClient.connect", () => {
     expect(node.calls("params")).toHaveLength(1);
   });
 
+  // DK-01
+  it("names the node's account from params, empty before the node's lookup", async () => {
+    const id = "0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b";
+    const node = await fake({ params: () => ({ chunkSize: 4096n, accountId: id }) });
+    const c = await connect({ node: node.endpoint, signer, insecureTransport: true });
+    expect(c.account).toBe(id);
+    expect(node.calls("params")).toHaveLength(1);
+    const unread = await fake({});
+    expect((await connect({ node: unread.endpoint, signer, insecureTransport: true })).account).toBe("");
+  });
+
   it("throws a params error with its code, and a chunk size of 0", async () => {
     const unread = await fake({ params: () => { throw new ConnectError("no layout yet", Code.Unavailable); } });
     const err = await KvClient.connect({ node: unread.endpoint, signer, insecureTransport: true }).catch((e: unknown) => e);

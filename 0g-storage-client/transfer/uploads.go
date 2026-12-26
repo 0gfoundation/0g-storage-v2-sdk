@@ -30,10 +30,10 @@ type UploadListing struct {
 // ListedUpload is one upload a listing names, unfinished or Available:
 // its file id (StartPos + 1) and first reserved position, the account and
 // key that uploaded it, its size, data hash and leaves in chunk order, when
-// the layout admitted it (unix seconds, the layout's clock), and, once
-// Available, each chunk's position. Available is final: only the owner's
-// delete removes such an upload, and an unfinished one ends available or
-// released by the layout alone.
+// the layout admitted it (unix seconds, the layout's clock). A reader
+// downloads it by its file id through a hot node. Available is final: only
+// the owner's delete removes such an upload, and an unfinished one ends
+// available or released by the layout alone.
 type ListedUpload struct {
 	FileID, StartPos uint64
 	Available        bool
@@ -43,16 +43,16 @@ type ListedUpload struct {
 	DataHash         [32]byte
 	ChunkHashes      []datahash.Hash
 	SubmittedAt      int64
-	Positions        []uint64
 }
 
 // ListUploads reads one page of owner's uploads labelled label from
 // position from, at most limit rows (0, or past the layout's
 // list_page_max: list_page_max), through c's layout connection, riding out
 // a layout restart and a listing that waited too long for the owner's
-// admissions as UploadFile's control-plane calls do. A listed log reader's
-// connection names any owner of a label it is listed for; a key's lists its
-// own account, owner "" or named. auth is user's ListUploads statement,
+// admissions as UploadFile's control-plane calls do. A key's connection
+// lists its own account, owner "" or named, or names an owner that made the
+// key's account its log reader of label (kv-replay design S6), else
+// NOT_A_LOG_READER. auth is user's ListUploads statement,
 // which a relayer carries for any user (nil on a direct call, whose
 // connection presents the caller's identity). A page the client cannot
 // read whole is an error.
@@ -103,29 +103,29 @@ func uploadListing(resp *layoutv1.ListUploadsResponse) (UploadListing, error) {
 		}
 		l.Uploads[i] = ListedUpload{FileID: u.GetFileId(), StartPos: u.GetStartPos(), Available: available, UploaderAccount: u.GetUploaderAccount(),
 			UploaderKey: common.HexToAddress(u.GetUploaderKey()), FileSize: u.GetFileSize(), DataHash: [32]byte(u.GetDataHash()),
-			ChunkHashes: leaves, SubmittedAt: u.GetSubmittedAt(), Positions: u.GetPositions()}
+			ChunkHashes: leaves, SubmittedAt: u.GetSubmittedAt()}
 	}
 	return l, nil
 }
 
 // SettleUpload asks the layout to decide the unfinished upload fileID
-// (kv-replay-design.md §4 S5), riding out a layout restart as the other
-// control-plane calls do, and answers its result: AVAILABLE (by this settle
-// or before it; available is final), RELEASED (for good), TOO_YOUNG with the
-// wait left before the layout will decide, or GONE (to a log reader: no such
-// upload, or none of its labels). The layout alone decides, from its own
-// probe: a settle is only a request. A log reader's connection settles any
-// upload of its labels; a key's, only its own upload, and a key naming an
-// upload it did not begin, or one that no longer exists, is refused
-// PermissionDenied, as its CompleteUpload is.
-func (c *Client) SettleUpload(ctx context.Context, fileID uint64) (layoutv1.SettleResult, time.Duration, error) {
+// (kv-replay-design.md §4 S5) as user, the key c's connection presents,
+// riding out a layout restart as the other control-plane calls do, and
+// answers its result: AVAILABLE (by this settle or before it; available is
+// final), RELEASED (for good), TOO_YOUNG with the wait left before the
+// layout will decide, or GONE: no such upload, or one this key may not
+// settle. The layout alone decides, from its own probe: a settle is only a
+// request. The key that began an upload settles it; so does, with
+// storage.read, a key of the owner's account or of an account the owner
+// made its log reader of the upload's label (S6).
+func (c *Client) SettleUpload(ctx context.Context, user string, fileID uint64) (layoutv1.SettleResult, time.Duration, error) {
 	if err := c.pool.checkOpen(); err != nil {
 		return 0, 0, err
 	}
 	var resp *layoutv1.SettleUploadResponse
 	err := retryControlPlane(ctx, c.opts, "settle upload", isTransient, func(rc context.Context) error {
 		var e error
-		resp, e = c.svc.SettleUpload(rc, &layoutv1.SettleUploadRequest{FileId: fileID})
+		resp, e = c.svc.SettleUpload(rc, &layoutv1.SettleUploadRequest{User: user, FileId: fileID})
 		return e
 	})
 	if err != nil {

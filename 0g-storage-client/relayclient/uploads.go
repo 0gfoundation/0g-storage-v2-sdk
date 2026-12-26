@@ -75,13 +75,9 @@ func uploadListing(a relaywire.UploadListing) (transfer.UploadListing, error) {
 		if !common.IsHexAddress(u.UploaderKey) {
 			return transfer.UploadListing{}, fmt.Errorf("file %d: uploader key %q is not an address", u.FileID, u.UploaderKey)
 		}
-		positions := make([]uint64, len(u.Positions))
-		for j, p := range u.Positions {
-			positions[j] = uint64(p)
-		}
 		l.Uploads[i] = transfer.ListedUpload{FileID: uint64(u.FileID), StartPos: uint64(u.StartPos), Available: status == layoutv1.FileStatus_FILE_STATUS_AVAILABLE,
 			UploaderAccount: u.UploaderAccount, UploaderKey: common.HexToAddress(u.UploaderKey), FileSize: u.FileSize, DataHash: u.DataHash,
-			ChunkHashes: leaves, SubmittedAt: u.SubmittedAt, Positions: positions}
+			ChunkHashes: leaves, SubmittedAt: u.SubmittedAt}
 	}
 	return l, nil
 }

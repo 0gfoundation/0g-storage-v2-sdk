@@ -5,7 +5,8 @@ import { equal, leaf, unpack } from "../../src/datahash.js";
 import type { Env } from "../../src/env.js";
 import {
   CompleteUploadResponseSchema, DeleteFileResponseSchema, EndReadGrantsResponseSchema, FileStatus, GetFileByHashResponseSchema, GetFileResponseSchema,
-  GetLayoutResponseSchema, GrantUploadResponseSchema, ListFilesResponseSchema, ListUploadGrantsResponseSchema, ListUploadsResponseSchema, NextTokensResponseSchema, RevokeUploadResponseSchema,
+  GetLayoutResponseSchema, GrantLogReaderResponseSchema, GrantUploadResponseSchema, ListFilesResponseSchema, ListLogReadersResponseSchema,
+  ListUploadGrantsResponseSchema, ListUploadsResponseSchema, NextTokensResponseSchema, RevokeLogReaderResponseSchema, RevokeUploadResponseSchema,
   SetFileVisibilityResponseSchema, SubmitUploadResponseSchema,
   OwnerState, type GetPricesResponse, type GetStandingResponse,
 } from "../../src/gen/layout/v1/layout_pb.js";
@@ -91,8 +92,16 @@ export class FakeCluster {
   readonly grants: { user: string; grantee: string; label: Uint8Array; dailyByteCap: bigint; createdAt: bigint; usedToday: bigint }[] = [];
   readonly grantCalls: { call: string; user: string; grantee: string; label: Uint8Array; dailyByteCap?: bigint }[] = [];
   grantsPageSize = 1000;
-  // What ListUploads answers, and each listing asked as it came.
+  // The log readers made, in the order first made, each with its granter;
+  // each log-reader call as it came, its cursor as reader and label for a
+  // listing; and at most logReadersPageSize a page.
+  readonly logReaders: { user: string; reader: string; label: Uint8Array; createdAt: bigint }[] = [];
+  readonly logReaderCalls: { call: string; user: string; reader: string; label: Uint8Array }[] = [];
+  logReadersPageSize = 1000;
+  // What ListUploads answers, or listUploadsError instead when set, and
+  // each listing asked as it came.
   uploadListing = create(ListUploadsResponseSchema, { state: OwnerState.ACTIVE, registryId: new Uint8Array(16) });
+  listUploadsError: Error | undefined;
   readonly listUploadsCalls: { user: string; owner: string; label: Uint8Array; fromPosition: bigint; limit: number }[] = [];
   // capability is the write capability SubmitUpload and NextTokens grant a
   // file for a range from start; empty, as an insecure layout grants.
@@ -319,7 +328,32 @@ export class FakeCluster {
     },
     listUploads: async (req) => {
       this.listUploadsCalls.push({ user: req.user!, owner: req.owner ?? "", label: req.label ?? new Uint8Array(), fromPosition: req.fromPosition ?? 0n, limit: req.limit ?? 0 });
+      if (this.listUploadsError) throw this.listUploadsError;
       return this.uploadListing;
+    },
+    // A repeat grant keeps when it was first made.
+    grantLogReader: async (req) => {
+      const [user, reader, label] = [req.user!, req.reader!, req.label ?? new Uint8Array()];
+      this.logReaderCalls.push({ call: "GrantLogReader", user, reader, label });
+      let g = this.logReaders.find((x) => x.user === user && x.reader === reader && equal(x.label, label));
+      if (!g) this.logReaders.push((g = { user, reader, label, createdAt: 1_700_000_000n + BigInt(this.logReaders.length) }));
+      return create(GrantLogReaderResponseSchema, { createdAt: g.createdAt });
+    },
+    revokeLogReader: async (req) => {
+      const [user, reader, label] = [req.user!, req.reader!, req.label ?? new Uint8Array()];
+      this.logReaderCalls.push({ call: "RevokeLogReader", user, reader, label });
+      const i = this.logReaders.findIndex((x) => x.user === user && x.reader === reader && equal(x.label, label));
+      if (i >= 0) this.logReaders.splice(i, 1);
+      return create(RevokeLogReaderResponseSchema, { revoked: i >= 0 });
+    },
+    listLogReaders: async (req) => {
+      const [user, after, afterLabel] = [req.user!, req.afterReader ?? "", hex(req.afterLabel ?? new Uint8Array())];
+      this.logReaderCalls.push({ call: "ListLogReaders", user, reader: after, label: req.afterLabel ?? new Uint8Array() });
+      const later = (r: string, l: string, h: string, hl: string) => r > h || (r === h && l > hl);
+      const mine = this.logReaders.filter((g) => g.user === user && (after === "" || later(g.reader, hex(g.label), after, afterLabel)))
+        .sort((a, b) => (later(a.reader, hex(a.label), b.reader, hex(b.label)) ? 1 : -1));
+      const page = mine.slice(0, this.logReadersPageSize).map((g) => ({ reader: g.reader, label: g.label, createdAt: g.createdAt }));
+      return create(ListLogReadersResponseSchema, { readers: page, more: mine.length > this.logReadersPageSize });
     },
     getStanding: async (req) => {
       this.calls.push("GetStanding");

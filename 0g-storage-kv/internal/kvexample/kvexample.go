@@ -152,8 +152,13 @@ func (i *Instance) Domain() kvauth.Domain { return i.domain }
 // Register maps Key(k) to Account(k) at the fake accountd.
 func (i *Instance) Register(k byte) { i.run(fmt.Sprintf("account %s %s", Address(k), Account(k))) }
 
-// Follow makes the node follow every stream of owner.
-func (i *Instance) Follow(owner sdk.AccountID) { i.run("follow " + owner.String()) }
+// Follow makes the node's account owner's log reader of the label zg-kv,
+// as an owner admits a node, then makes the node follow every stream of
+// owner.
+func (i *Instance) Follow(owner sdk.AccountID) {
+	i.run("grant-log-reader " + owner.String())
+	i.run("follow " + owner.String())
+}
 
 // GrantUpload gives grantee owner's S1 grant on the label zg-kv, uncapped.
 func (i *Instance) GrantUpload(owner, grantee sdk.AccountID) {

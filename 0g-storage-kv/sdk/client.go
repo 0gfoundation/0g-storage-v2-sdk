@@ -54,6 +54,7 @@ type Client struct {
 	maxResends  int
 	outcomePoll time.Duration
 	chunkSize   uint64 // the layout's, from the node's Params at Dial
+	account     string // the node's account, from its Params at Dial
 }
 
 // Dial is a client of the KV node at node, host:port, signing with key. It
@@ -103,8 +104,15 @@ func Dial(ctx context.Context, node string, key *ecdsa.PrivateKey, opts Options)
 		return nil, fmt.Errorf("kv: the params of %s: %w", node, err)
 	}
 	c.chunkSize = p.GetChunkSize()
+	c.account = p.GetAccountId()
 	return c, nil
 }
+
+// Account is the node's own account id, lowercase UUID, as its Params
+// answered at Dial: the account an owner makes its log reader of "zg-kv"
+// (client grant-log-reader) for the node to replay it. "": the node had not
+// looked its key up yet; Dial again later.
+func (c *Client) Account() string { return c.account }
 
 // Close closes the connection to the node.
 func (c *Client) Close() error { return c.conn.Close() }

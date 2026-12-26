@@ -36,7 +36,7 @@ func TestPendingPrintsThePosition(t *testing.T) {
 
 // GO-39, GO-45: the lines operators parse, each exactly: an outcome's kind,
 // reason and entry index; status's applied, complete_through, waiting_on,
-// halted and owner_halt; a refused put's kind, reason and entry index on
+// halted, owner_halt and wait (K8: why the node waits on the owner); a refused put's kind, reason and entry index on
 // stderr, exit 1.
 func TestPrintedLines(t *testing.T) {
 	sid := sdk.StreamID(kvexample.Account(10), "s")
@@ -47,7 +47,7 @@ func TestPrintedLines(t *testing.T) {
 		},
 		Status: func(*kvinstancev1.StatusRequest) (*kvinstancev1.StatusReply, error) {
 			return &kvinstancev1.StatusReply{Applied: 9, CompleteThrough: 9, WaitingOn: &waiting,
-				Halted: []*kvinstancev1.HaltedStream{{Stream: sid[:], Position: 5}}, OwnerHalt: "x"}, nil
+				Halted: []*kvinstancev1.HaltedStream{{Stream: sid[:], Position: 5}}, OwnerHalt: "x", Wait: "not_a_log_reader"}, nil
 		},
 	}
 	addr := fakenode.Start(t, n)
@@ -57,7 +57,7 @@ func TestPrintedLines(t *testing.T) {
 	if out := mustKvload(t, cmd("outcome", "-name", "s", "-position", "100")...); out != "denied no_write 2\n" {
 		t.Errorf("outcome printed %q", out)
 	}
-	want := "applied 9\ncomplete_through 9\nwaiting_on 7\nhalted " + hex.EncodeToString(sid[:]) + " 5\nowner_halt x\n"
+	want := "applied 9\ncomplete_through 9\nwaiting_on 7\nhalted " + hex.EncodeToString(sid[:]) + " 5\nowner_halt x\nwait not_a_log_reader\n"
 	if out := mustKvload(t, cmd("status")...); out != want {
 		t.Errorf("status printed %q, want %q", out, want)
 	}

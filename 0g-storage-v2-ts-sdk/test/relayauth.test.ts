@@ -39,6 +39,7 @@ function statementOf(c: RelayCase): Statement {
     case "Standing":
     case "List":
     case "ListUploadGrants":
+    case "ListLogReaders":
       return { kind: c.kind, signedAt: BigInt(c.signed_at) };
     case "GrantUpload":
       return {
@@ -49,6 +50,9 @@ function statementOf(c: RelayCase): Statement {
       return { kind: "RevokeUpload", grantee: c.grantee ?? "", label: unhex0x(c.label ?? ""), signedAt: BigInt(c.signed_at) };
     case "ListUploads":
       return { kind: "ListUploads", label: unhex0x(c.label ?? ""), signedAt: BigInt(c.signed_at) };
+    case "GrantLogReader":
+    case "RevokeLogReader":
+      return { kind: c.kind, reader: c.grantee ?? "", label: unhex0x(c.label ?? ""), signedAt: BigInt(c.signed_at) };
     case "Read":
       return { kind: "Read", dataHash: unhex0x(c.data_hash), signedAt: BigInt(c.signed_at), expiresAt: BigInt(c.expires_at ?? 0) };
     case "ReadObject":
@@ -65,6 +69,7 @@ const SIGNED = [
   "publish", "publish-object", "unpublish", "end-read-grants", "read", "read-object",
   "upload-own", "upload-owner", "upload-labelled", "upload-owner-labelled", "delete-labelled", "delete-unlabelled",
   "grant-upload", "revoke-upload", "list-upload-grants", "list-uploads",
+  "grant-log-reader", "revoke-log-reader", "list-log-readers",
 ];
 
 describe("relay statements, against Go's vectors", () => {
@@ -295,5 +300,47 @@ describe("the ListUploads statement", () => {
     expect(recoverSigner(digest(d, st), sig)).toBe(relay.signer);
     expect(recoverSigner(digest(d, { kind: "ListUploads", label: toUtf8Bytes("zg-kw"), signedAt: 1_800_000_000n }), sig))
       .not.toBe(relay.signer);
+  });
+});
+
+describe("the log-reader statements", () => {
+  // LG-04: a GrantLogReader and a RevokeLogReader name their reader and
+  // label, a ListLogReaders its time alone; the reader and the label are
+  // hashed as keccak256 of their bytes, and each case Go signed verifies here.
+  const reader = "0193a8f0-6c1e-7a00-8000-00000000000b";
+  const label = toUtf8Bytes("zg-kv");
+  const at = 1_800_000_000n;
+
+  it("hash under the spec's types", () => {
+    for (const kind of ["GrantLogReader", "RevokeLogReader"] as const) {
+      const want = keccak256(concat([
+        id(`${kind}(string reader,bytes label,uint64 signedAt)`), keccak256(toUtf8Bytes(reader)), keccak256(label), toBeHex(at, 32),
+      ]));
+      expect("0x" + hex(structHash({ kind, reader, label, signedAt: at }))).toBe(want);
+    }
+    const list = keccak256(concat([id("ListLogReaders(uint64 signedAt)"), toBeHex(at, 32)]));
+    expect("0x" + hex(structHash({ kind: "ListLogReaders", signedAt: at }))).toBe(list);
+  });
+
+  it.each([
+    ["grant-log-reader", { kind: "GrantLogReader", reader, label, signedAt: at }],
+    ["revoke-log-reader", { kind: "RevokeLogReader", reader, label, signedAt: at }],
+    ["list-log-readers", { kind: "ListLogReaders", signedAt: at }],
+  ] as const)("%s recovers its signer", (name, st: Statement) => {
+    const c = relay.cases.find((x) => x.name === name)!;
+    expect("0x" + hex(digest(domainOf(c), st))).toBe(c.digest);
+    expect(recoverSigner(digest(domainOf(c), st), unhex0x(c.signature))).toBe(relay.signer);
+  });
+
+  it("a GrantLogReader is never a RevokeLogReader or an upload grant, nor a ListLogReaders a List", () => {
+    const d = domainOf(relay.cases.find((x) => x.name === "upload")!);
+    const key = unhex0x(relay.key);
+    const sig = sign(d, { kind: "GrantLogReader", reader, label, signedAt: 9n }, key);
+    expect(recoverSigner(digest(d, { kind: "RevokeLogReader", reader, label, signedAt: 9n }), sig)).not.toBe(relay.signer);
+    expect(recoverSigner(digest(d, { kind: "RevokeUpload", grantee: reader, label, signedAt: 9n }), sig)).not.toBe(relay.signer);
+    const list = sign(d, { kind: "ListLogReaders", signedAt: 9n }, key);
+    for (const kind of ["List", "ListUploadGrants"] as const) {
+      expect(recoverSigner(digest(d, { kind, signedAt: 9n }), list)).not.toBe(relay.signer);
+    }
   });
 });

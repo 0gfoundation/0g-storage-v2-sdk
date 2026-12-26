@@ -14,8 +14,8 @@ import (
 
 // LU-17: ListUploads signs a ListUploads statement over the label, which
 // the fake recovers to the client's key, and maps the page: the key's
-// uploads under the label from the position asked, available with their
-// positions, the pointer, the state and the registry id; a page cut short
+// uploads under the label from the position asked, available, the pointer,
+// the state and the registry id; a page cut short
 // at its limit ends complete_through after its last row.
 func TestRelayclientListUploads(t *testing.T) {
 	f := relayfake.New(t)
@@ -41,8 +41,8 @@ func TestRelayclientListUploads(t *testing.T) {
 	first, second := l.Uploads[0], l.Uploads[1]
 	if first.FileID != ids[0] || first.StartPos != 0 || !first.Available || first.UploaderKey != user || first.UploaderAccount != relayfake.AccountID(user) ||
 		first.FileSize != 8 || first.DataHash != f.Upload(ids[0]).DataHash || len(first.ChunkHashes) != 2 || first.ChunkHashes[1] != f.Upload(ids[0]).Leaves[1] ||
-		len(first.Positions) != 2 || first.Positions[1] != 1 || second.FileID != ids[1] || second.StartPos != 2 {
-		t.Fatalf("the rows = %+v; want the first upload at 0 with its leaves and positions, then the second at 2", l.Uploads)
+		second.FileID != ids[1] || second.StartPos != 2 {
+		t.Fatalf("the rows = %+v; want the first upload at 0 with its leaves, then the second at 2", l.Uploads)
 	}
 	l, err = c.ListUploads(ctx, []byte("zg-kv"), 1, 1)
 	if err != nil || len(l.Uploads) != 1 || l.Uploads[0].FileID != ids[1] || l.CompleteThrough != 4 {
@@ -63,7 +63,7 @@ func TestRelayclientListUploadsRefusesAMalformedPage(t *testing.T) {
 		`{"uploads":[],"completeThrough":"1","state":"gone","erasedThrough":"0","registryId":"0102030405060708090a0b0c0d0e0f10"}`,
 		`{"uploads":[],"completeThrough":"1","state":"active","erasedThrough":"0","registryId":"0102"}`,
 		`{"uploads":[{"fileId":"1","startPos":"0","status":"deleted","uploaderAccount":"a","uploaderKey":"0x00000000000000000000000000000000000000b2",` +
-			`"fileSize":0,"dataHash":"` + string(bytes.Repeat([]byte("0"), 64)) + `","chunkHashes":"","submittedAt":1,"positions":[]}],` +
+			`"fileSize":0,"dataHash":"` + string(bytes.Repeat([]byte("0"), 64)) + `","chunkHashes":"","submittedAt":1}],` +
 			`"completeThrough":"1","state":"active","erasedThrough":"0","registryId":"0102030405060708090a0b0c0d0e0f10"}`,
 	} {
 		url, n := scriptSigned(t, func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(body)) })

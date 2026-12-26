@@ -50,9 +50,14 @@ func (c *Client) Hot() transfer.FileReader { return c.HotWith(Access{}) }
 // Access is what a hot read carries beside the client's key, in each
 // ticket ask's body (private-reads-design.md §12.1): Grant, a read grant's
 // 152-character encoding (§6.1), which opens its signer's file; Owner, the
-// account id to read the file from, as a public link names it (§4.3).
-// Either may be empty.
-type Access struct{ Grant, Owner string }
+// account id to read the file from, as a public link names it (§4.3);
+// FileID, one file of Owner by id, the one candidate, as an owner's own
+// keys and its log readers read a labelled file (kv-replay design S6). Each
+// may be empty.
+type Access struct {
+	Grant, Owner string
+	FileID       uint64
+}
 
 // HotWith is Hot with a grant or an owner, sent on every ticket ask a read
 // makes, the first and each renewal. Its reader is a transfer.PieceOpener:
@@ -100,24 +105,24 @@ func (h hotReader) open(ctx context.Context, ask hotAsk) (transfer.File, error) 
 	return &hotFile{c: h.c, hash: ask.hash, access: ask.access, list: ask.list, size: t.FileSize, chunkSize: t.ChunkSize, t: t}, nil
 }
 
-// ticket is POST /v1/hot/{dataHash}, signed as a HotDownload when the
-// client has a key, anonymous otherwise: a ticket to read ask's file from
-// the hot node of a provider not in its avoid, its body carrying the
-// avoid, the grant, the owner and the list, asked again while it may pass.
-// A 404 is transfer.ErrNoSuchFile: no such file, or none this key, grant
-// or owner reads. A 402 OWNER_CANNOT_PAY is ErrOwnerCannotPay. A 501 is
-// ErrNoDownloads: the deployment runs no hot storage. A refusal for the
-// user's standing (any other 402: an account refusal, a verdict's stop
-// among them) or for want of a hot node to try (503 NO_HOT_NODE) is
-// ErrHotUnavailable. NO_HOT_NODE says retry; an ask avoiding no provider
-// (a first ticket, or one renewed for the same node) answered so is asked
-// again, backing off, at least its Retry-After, until Options.HotWait
-// ends, as a restarted layout has no live hot node until one reports
+// ticket is POST /v1/hot/{dataHash}, signed as a HotDownload when the client
+// has a key, anonymous otherwise: a ticket to read ask's file from the hot
+// node of a provider not in its avoid, its body carrying the avoid, the
+// grant, the owner, the file id and the list, asked again while it may pass.
+// A 404 is transfer.ErrNoSuchFile: no such file, or none this key, grant,
+// owner or file id reads. A 402 OWNER_CANNOT_PAY is ErrOwnerCannotPay. A 501
+// is ErrNoDownloads: the deployment runs no hot storage. A refusal for the
+// user's standing (any other 402: an account refusal, a verdict's stop among
+// them) or for want of a hot node to try (503 NO_HOT_NODE) is
+// ErrHotUnavailable. NO_HOT_NODE says retry; an ask avoiding no provider (a
+// first ticket, or one renewed for the same node) answered so is asked
+// again, backing off, at least its Retry-After, until Options.HotWait ends,
+// as a restarted layout has no live hot node until one reports
 // (private-reads-design.md §12.1); one avoiding a provider is final: the
-// relayer has no node left to offer. Other refusals that may pass are
-// asked again until Options.Wait ends. A grant refused READ_GRANT_INVALID
-// names the deployment's grant_max_secs among the causes. No error built
-// here shows the body, whose grant opens the file.
+// relayer has no node left to offer. Other refusals that may pass are asked
+// again until Options.Wait ends. A grant refused READ_GRANT_INVALID names
+// the deployment's grant_max_secs among the causes. No error built here
+// shows the body, whose grant opens the file.
 func (c *Client) ticket(ctx context.Context, ask hotAsk) (relaywire.HotTicket, error) {
 	var statement func(signedAt uint64) relayauth.Statement
 	if c.key != nil {
@@ -128,7 +133,7 @@ func (c *Client) ticket(ctx context.Context, ask hotAsk) (relaywire.HotTicket, e
 			return relayauth.Statement{Kind: relayauth.HotDownload, DataHash: [32]byte(ask.hash), SignedAt: signedAt}
 		}
 	}
-	b := relaywire.HotRequest{Grant: ask.access.Grant, ObjectList: ask.list, Owner: ask.access.Owner}
+	b := relaywire.HotRequest{Grant: ask.access.Grant, ObjectList: ask.list, Owner: ask.access.Owner, FileID: relaywire.Decimal(ask.access.FileID)}
 	for _, p := range ask.avoid {
 		b.Avoid = append(b.Avoid, relaywire.Decimal(p))
 	}

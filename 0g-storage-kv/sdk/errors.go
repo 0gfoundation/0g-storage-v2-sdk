@@ -10,11 +10,12 @@ import (
 var ErrShortValue = errors.New("kv: the node's value parts do not add up to its size")
 
 // ErrUnfollowed ends a write's wait at a node that answers its record's
-// outcome unfollowed: it does not follow the owner. That is no fate. The
-// record may still commit, at a node that follows the owner or here once
-// the node follows it again, so the write keeps its position with
-// KindPending and must not be sent again.
-var ErrUnfollowed = errors.New("kv: the node does not follow the owner: the record's fate is unknown and it may still commit")
+// outcome unfollowed: it does not hold the owner, because it does not
+// follow it or the owner has not made the node's account (Client.Account)
+// its log reader. That is no fate. The record may still commit, at a node
+// that holds the owner or here once it does, so the write keeps its
+// position with KindPending and must not be sent again.
+var ErrUnfollowed = errors.New("kv: the node does not follow the owner, or the owner has not made the node's account its log reader: the record's fate is unknown and it may still commit")
 
 // Kind is a record's outcome as the node reports it, or a write's pre-check
 // refusal.
@@ -29,7 +30,7 @@ const (
 	KindDenied                     // its writer lacks a right
 	KindInvalid                    // it breaks the format or the stream's rules
 	KindNone                       // nothing the caller may see at its position (K8)
-	KindUnfollowed                 // the node does not follow the stream, so it knows no fate (see ErrUnfollowed)
+	KindUnfollowed                 // the node does not hold the stream's owner, or its filter leaves the stream out, so it knows no fate (see ErrUnfollowed)
 	KindRefused                    // a write's pre-check: denied, or a missing stream, for a caller who may not see the stream (K8)
 )
 

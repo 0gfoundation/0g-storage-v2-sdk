@@ -35,9 +35,8 @@ func (l *uploadsLayout) ListUploads(_ context.Context, req *layoutv1.ListUploads
 	return l.resp, nil
 }
 
-// LU-17: a page maps every field: a pending row without positions, an
-// available one with them, the pointer, the owner's state, its erasure mark
-// and the registry id.
+// LU-17: a page maps every field: a pending row, an available one, the
+// pointer, the owner's state, its erasure mark and the registry id.
 func TestListUploadsMapsEveryField(t *testing.T) {
 	leaf := func(b byte) datahash.Hash { var h datahash.Hash; h[0] = b; return h }
 	hash := func(b byte) []byte { h := leaf(b); return h[:] }
@@ -48,7 +47,7 @@ func TestListUploadsMapsEveryField(t *testing.T) {
 			{FileId: 11, StartPos: 10, Status: layoutv1.FileStatus_FILE_STATUS_PENDING, UploaderAccount: testOwner, UploaderKey: key.Hex(),
 				FileSize: 5, DataHash: hash(0xd1), ChunkHashes: hash(0xc1), SubmittedAt: 1_793_354_400},
 			{FileId: 21, StartPos: 20, Status: layoutv1.FileStatus_FILE_STATUS_AVAILABLE, UploaderAccount: testGrantee, UploaderKey: key.Hex(),
-				FileSize: 8, DataHash: hash(0xd2), ChunkHashes: append(hash(0xc2), hash(0xc3)...), SubmittedAt: 1_793_354_401, Positions: []uint64{20, 77}},
+				FileSize: 8, DataHash: hash(0xd2), ChunkHashes: append(hash(0xc2), hash(0xc3)...), SubmittedAt: 1_793_354_401},
 		},
 		CompleteThrough: 100, State: layoutv1.OwnerState_OWNER_STATE_ACTIVE, ErasedThrough: 7, RegistryId: id[:],
 	})
@@ -57,7 +56,7 @@ func TestListUploadsMapsEveryField(t *testing.T) {
 			{FileID: 11, StartPos: 10, UploaderAccount: testOwner, UploaderKey: key, FileSize: 5, DataHash: leaf(0xd1),
 				ChunkHashes: []datahash.Hash{leaf(0xc1)}, SubmittedAt: 1_793_354_400},
 			{FileID: 21, StartPos: 20, Available: true, UploaderAccount: testGrantee, UploaderKey: key, FileSize: 8, DataHash: leaf(0xd2),
-				ChunkHashes: []datahash.Hash{leaf(0xc2), leaf(0xc3)}, SubmittedAt: 1_793_354_401, Positions: []uint64{20, 77}},
+				ChunkHashes: []datahash.Hash{leaf(0xc2), leaf(0xc3)}, SubmittedAt: 1_793_354_401},
 		},
 		CompleteThrough: 100, State: layoutv1.OwnerState_OWNER_STATE_ACTIVE, ErasedThrough: 7, RegistryID: id,
 	}
@@ -127,10 +126,10 @@ func (l *settleLayout) SettleUpload(_ context.Context, req *layoutv1.SettleUploa
 	return l.resp, nil
 }
 
-// ST-17: SettleUpload asks for the file, rides out an Unavailable, and
-// answers the layout's result with the wait it named: TOO_YOUNG's wait_ms as
-// a duration, none for any other answer; a result the client does not know
-// is an error.
+// ST-17, LG-19: SettleUpload asks for the file as the user it names, rides
+// out an Unavailable, and answers the layout's result with the wait it
+// named: TOO_YOUNG's wait_ms as a duration, none for any other answer; a
+// result the client does not know is an error.
 func TestSettleUploadMapsTheAnswer(t *testing.T) {
 	for _, tc := range []struct {
 		resp *layoutv1.SettleUploadResponse
@@ -143,16 +142,16 @@ func TestSettleUploadMapsTheAnswer(t *testing.T) {
 	} {
 		l := &settleLayout{fails: 1, resp: tc.resp}
 		c := newTestClient(t, serveVisibility(t, l), deleteOpts)
-		got, wait, err := c.SettleUpload(context.Background(), 42)
+		got, wait, err := c.SettleUpload(context.Background(), testUser, 42)
 		if err != nil || got != tc.resp.Result || wait != tc.wait {
 			t.Errorf("SettleUpload = %v, %v, %v; want %v, %v", got, wait, err, tc.resp.Result, tc.wait)
 		}
-		if len(l.reqs) != 2 || l.reqs[1].GetFileId() != 42 {
-			t.Errorf("requests = %v, want file 42, retried once", l.reqs)
+		if len(l.reqs) != 2 || !proto.Equal(l.reqs[1], &layoutv1.SettleUploadRequest{User: testUser, FileId: 42}) {
+			t.Errorf("requests = %v, want file 42 as %s, retried once", l.reqs, testUser)
 		}
 	}
 	c := newTestClient(t, serveVisibility(t, &settleLayout{resp: &layoutv1.SettleUploadResponse{}}), deleteOpts)
-	if got, _, err := c.SettleUpload(context.Background(), 42); err == nil {
+	if got, _, err := c.SettleUpload(context.Background(), testUser, 42); err == nil {
 		t.Errorf("SettleUpload = %v, want an error for an unspecified result", got)
 	}
 }

@@ -23,6 +23,9 @@ import { UsageError } from "./errors.js";
 //   RevokeUpload(string grantee,bytes label,uint64 signedAt)
 //   ListUploadGrants(uint64 signedAt)
 //   ListUploads(bytes label,uint64 signedAt)
+//   GrantLogReader(string reader,bytes label,uint64 signedAt)
+//   RevokeLogReader(string reader,bytes label,uint64 signedAt)
+//   ListLogReaders(uint64 signedAt)
 //
 // signed by the user's key as 65 bytes, R ‖ S ‖ V with V in {0, 1}. An
 // Upload names the account that owns the file, "" for the signer's own, and
@@ -40,7 +43,12 @@ import { UsageError } from "./errors.js";
 // (0 = uncapped); a RevokeUpload ends that grant; a ListUploadGrants reads
 // the signer's account's grants, and differs from a List in its type hash
 // alone. A ListUploads pages the signer's account's uploads under the label;
-// where a page starts and how many rows it holds are unsigned.
+// where a page starts and how many rows it holds are unsigned. A
+// GrantLogReader makes the reader account a log reader of the signer's
+// account's label (kv-replay-design.md S6): its keys may list, settle and
+// download the account's uploads of the label, billed to the account; a
+// RevokeLogReader ends that, and a ListLogReaders reads the account's log
+// readers.
 
 export const NAME = "0G Storage";
 export const VERSION = "1";
@@ -68,7 +76,10 @@ export interface Domain {
 // GrantUpload grants grantee uploads under label (absent or empty for none)
 // within dailyByteCap (absent or 0 for uncapped), a RevokeUpload ends that
 // grant and a ListUploadGrants lists the signer's account's grants; a
-// ListUploads lists the signer's account's uploads under label.
+// ListUploads lists the signer's account's uploads under label; a
+// GrantLogReader makes reader a log reader of label (never empty), a
+// RevokeLogReader ends that and a ListLogReaders lists the signer's
+// account's log readers.
 // signedAt and expiresAt are unix seconds.
 export type Statement =
   | { kind: "Upload"; owner?: string; label?: Uint8Array; dataHash: Uint8Array; fileSize: bigint; signedAt: bigint }
@@ -82,7 +93,9 @@ export type Statement =
   | { kind: "GrantUpload"; grantee: string; label?: Uint8Array; dailyByteCap?: bigint; signedAt: bigint }
   | { kind: "RevokeUpload"; grantee: string; label?: Uint8Array; signedAt: bigint }
   | { kind: "ListUploadGrants"; signedAt: bigint }
-  | { kind: "ListUploads"; label: Uint8Array; signedAt: bigint };
+  | { kind: "ListUploads"; label: Uint8Array; signedAt: bigint }
+  | { kind: "GrantLogReader" | "RevokeLogReader"; reader: string; label: Uint8Array; signedAt: bigint }
+  | { kind: "ListLogReaders"; signedAt: bigint };
 
 const TYPES: Record<Statement["kind"], TypedDataField[]> = {
   Upload: [
@@ -106,6 +119,9 @@ const TYPES: Record<Statement["kind"], TypedDataField[]> = {
   RevokeUpload: [{ name: "grantee", type: "string" }, { name: "label", type: "bytes" }, { name: "signedAt", type: "uint64" }],
   ListUploadGrants: [{ name: "signedAt", type: "uint64" }],
   ListUploads: [{ name: "label", type: "bytes" }, { name: "signedAt", type: "uint64" }],
+  GrantLogReader: [{ name: "reader", type: "string" }, { name: "label", type: "bytes" }, { name: "signedAt", type: "uint64" }],
+  RevokeLogReader: [{ name: "reader", type: "string" }, { name: "label", type: "bytes" }, { name: "signedAt", type: "uint64" }],
+  ListLogReaders: [{ name: "signedAt", type: "uint64" }],
 };
 
 const NO_LABEL = new Uint8Array();
@@ -128,6 +144,7 @@ function valueOf(s: Statement): Record<string, unknown> {
     case "Standing":
     case "List":
     case "ListUploadGrants":
+    case "ListLogReaders":
       return { signedAt: s.signedAt };
     case "GrantUpload":
       return { grantee: s.grantee, label: s.label ?? NO_LABEL, dailyByteCap: s.dailyByteCap ?? 0n, signedAt: s.signedAt };
@@ -135,6 +152,9 @@ function valueOf(s: Statement): Record<string, unknown> {
       return { grantee: s.grantee, label: s.label ?? NO_LABEL, signedAt: s.signedAt };
     case "ListUploads":
       return { label: s.label, signedAt: s.signedAt };
+    case "GrantLogReader":
+    case "RevokeLogReader":
+      return { reader: s.reader, label: s.label, signedAt: s.signedAt };
     case "Read":
       return { dataHash: s.dataHash, signedAt: s.signedAt, expiresAt: s.expiresAt };
     case "ReadObject":

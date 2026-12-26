@@ -226,6 +226,24 @@ func TestHotRequest(t *testing.T) {
 	}
 }
 
+// LG-18: a log reader's ticket ask names the owner and one file by id, as a
+// decimal (kv-replay design S6); the id is left out when 0.
+func TestHotRequestFileID(t *testing.T) {
+	const owner = "0b1c6a43-5f0e-4f4e-9d36-6c2f8a4b1e01"
+	req := HotRequest{Owner: owner, FileID: 1 << 60}
+	want := `{"owner":"` + owner + `","fileId":"1152921504606846976"}`
+	if got := mustJSON(t, req); got != want {
+		t.Errorf("a file-id ask = %s, want %s", got, want)
+	}
+	var back HotRequest
+	if err := json.Unmarshal([]byte(want), &back); err != nil || back.FileID != 1<<60 || back.Owner != owner {
+		t.Errorf("decoded %+v, %v", back, err)
+	}
+	if err := json.Unmarshal([]byte(`{"fileId":12}`), &back); err == nil {
+		t.Error("a file id as a number was read")
+	}
+}
+
 // The body's cap fits the widest request: 64 avoided ids at their widest, a
 // grant, a list of MaxListSize bytes and an owner's id (§8.1).
 func TestHotRequestLimitFitsAFullList(t *testing.T) {
@@ -236,7 +254,8 @@ func TestHotRequestLimitFitsAFullList(t *testing.T) {
 	for i := range avoid {
 		avoid[i] = Decimal(^uint64(0) - uint64(i))
 	}
-	widest := HotRequest{Avoid: avoid, Grant: strings.Repeat("A", 152), ObjectList: make([]byte, object.MaxListSize), Owner: strings.Repeat("a", 36)}
+	widest := HotRequest{Avoid: avoid, Grant: strings.Repeat("A", 152), ObjectList: make([]byte, object.MaxListSize), Owner: strings.Repeat("a", 36),
+		FileID: Decimal(^uint64(0))}
 	if n := len(mustJSON(t, widest)); n > HotRequestLimit {
 		t.Errorf("the widest request is %d bytes, past HotRequestLimit %d", n, HotRequestLimit)
 	}
@@ -290,6 +309,31 @@ func TestUploadGrantBodies(t *testing.T) {
 	}
 	if got := mustJSON(t, GrantRevoked{}); got != `{"revoked":false}` {
 		t.Errorf("GrantRevoked = %s", got)
+	}
+}
+
+// LG-17: a log-reader grant answers its reader, label and when it was first
+// made; a listing its grants, [] for none, with more only while it is true;
+// a revoke says whether there was a grant.
+func TestLogReaderBodies(t *testing.T) {
+	reader := "0193a8f0-6c1e-7a00-8000-00000000000b"
+	g := LogReaderGrant{Reader: reader, Label: Label("zg-kv"), CreatedAt: 1766000000}
+	want := `{"reader":"` + reader + `","label":"7a672d6b76","createdAt":1766000000}`
+	if got := mustJSON(t, g); got != want {
+		t.Errorf("LogReaderGrant = %s\nwant %s", got, want)
+	}
+	var back LogReaderGrant
+	if err := json.Unmarshal([]byte(want), &back); err != nil || back.Reader != reader || string(back.Label) != "zg-kv" || back.CreatedAt != g.CreatedAt {
+		t.Errorf("decoded %+v, %v; want %+v", back, err, g)
+	}
+	if got := mustJSON(t, LogReaders{Readers: []LogReaderGrant{{Reader: reader}}, More: true}); got != `{"readers":[{"reader":"`+reader+`","label":"","createdAt":0}],"more":true}` {
+		t.Errorf("a page with more = %s", got)
+	}
+	if got := mustJSON(t, LogReaders{Readers: []LogReaderGrant{}}); got != `{"readers":[]}` {
+		t.Errorf("the last page = %s, want no more", got)
+	}
+	if got := mustJSON(t, LogReaderRevoked{Revoked: true}); got != `{"revoked":true}` {
+		t.Errorf("LogReaderRevoked = %s", got)
 	}
 }
 
@@ -350,25 +394,25 @@ func TestPricesBody(t *testing.T) {
 	}
 }
 
-// LU-17: an upload listing spells its positions as decimals, its chunk
-// hashes in base64, its state active, closing or erasing, each upload's
-// status pending or available, its registry id as 32 lowercase hex digits,
-// and a pending upload's positions as []; it reads back as written.
+// LU-17: an upload listing spells its ids as decimals, its chunk hashes in
+// base64, its state active, closing or erasing, each upload's status pending
+// or available, and its registry id as 32 lowercase hex digits; RX-05: no
+// upload names positions. It reads back as written.
 func TestUploadListingJSON(t *testing.T) {
 	owner := "0193a8f0-6c1e-7a00-8000-00000000000a"
 	key := "0x00000000000000000000000000000000000000B2"
 	l := UploadListing{Uploads: []ListedUpload{
 		{FileID: 11, StartPos: 10, Status: UploadPending, UploaderAccount: owner, UploaderKey: key, FileSize: 5,
-			DataHash: Hash(common.HexToHash("0x01")), ChunkHashes: []byte("leaf"), SubmittedAt: 1_793_354_400, Positions: []Decimal{}},
+			DataHash: Hash(common.HexToHash("0x01")), ChunkHashes: []byte("leaf"), SubmittedAt: 1_793_354_400},
 		{FileID: 1 << 60, StartPos: 1<<60 - 1, Status: UploadAvailable, UploaderAccount: owner, UploaderKey: key, FileSize: 8,
-			DataHash: Hash(common.HexToHash("0x02")), ChunkHashes: []byte("leaf"), SubmittedAt: 1_793_354_401, Positions: []Decimal{1<<60 - 1}},
+			DataHash: Hash(common.HexToHash("0x02")), ChunkHashes: []byte("leaf"), SubmittedAt: 1_793_354_401},
 	}, CompleteThrough: 1 << 60, State: OwnerActive, ErasedThrough: 7, RegistryID: "0102030405060708090a0b0c0d0e0f10"}
-	row := func(id, start, status, hash string, size, at int, positions string) string {
+	row := func(id, start, status, hash string, size, at int) string {
 		return fmt.Sprintf(`{"fileId":%q,"startPos":%q,"status":%q,"uploaderAccount":%q,"uploaderKey":%q,"fileSize":%d,"dataHash":"%s%s",`+
-			`"chunkHashes":"bGVhZg==","submittedAt":%d,"positions":%s}`, id, start, status, owner, key, size, strings.Repeat("0", 63), hash, at, positions)
+			`"chunkHashes":"bGVhZg==","submittedAt":%d}`, id, start, status, owner, key, size, strings.Repeat("0", 63), hash, at)
 	}
-	want := `{"uploads":[` + row("11", "10", "pending", "1", 5, 1793354400, `[]`) + "," +
-		row("1152921504606846976", "1152921504606846975", "available", "2", 8, 1793354401, `["1152921504606846975"]`) +
+	want := `{"uploads":[` + row("11", "10", "pending", "1", 5, 1793354400) + "," +
+		row("1152921504606846976", "1152921504606846975", "available", "2", 8, 1793354401) +
 		`],"completeThrough":"1152921504606846976","state":"active","erasedThrough":"7","registryId":"0102030405060708090a0b0c0d0e0f10"}`
 	if got := mustJSON(t, l); got != want {
 		t.Fatalf("UploadListing = %s\nwant %s", got, want)

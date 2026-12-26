@@ -10,7 +10,8 @@ import (
 // GO-42
 // TestTheGuideMatchesTheTool pins the module's README to the SDK and the
 // tool: every kvload command it names is one, it teaches Dial, its options,
-// direct writes, MaxResends, Cleanup and a pending position, and its halts
+// direct writes, MaxResends, Cleanup and a pending position, the node's
+// account an owner grants before the operator follows it, Status' wait, and its halts
 // section gives the owner's storage client steps for a record that halted
 // its stream, which the SDK never deletes (K4, K10). It names no IP but
 // loopback's.
@@ -32,6 +33,10 @@ func TestTheGuideMatchesTheTool(t *testing.T) {
 	for _, want := range []string{
 		"sdk.Dial(", "sdk.Options{", "Uploader:", "MaxResends", "Cleanup(", "pending <position>",
 		"uploads -label zg-kv", "delete -label zg-kv -expect-file-id",
+		// DK-02: both steps for a node to replay an owner.
+		"c.Account()", "client grant-log-reader -reader <node account id> -label zg-kv", "follow",
+		// K8: Status says why the node waits on the owner.
+		"Status.Wait", "not_a_log_reader", "owner_cannot_pay",
 	} {
 		if !strings.Contains(guide, want) {
 			t.Errorf("the guide never says %q", want)

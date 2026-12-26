@@ -172,14 +172,16 @@ describe("waiting for an outcome", () => {
     expect(node.records).toHaveLength(1);
   });
 
-  // TS-15: a node that does not follow the owner knows no fate: the record
-  // may still commit, so the wait ends pending, never refused or re-sent.
+  // TS-15: a node that does not follow the owner, or that the owner has not
+  // admitted, knows no fate: the record may still commit, so the wait ends
+  // pending, never refused or re-sent, its message naming both causes.
   it("ends an unfollowed record's wait as a KvPendingError at its position, marked unfollowed, nothing re-sent", async () => {
     const { c, node, s } = await client({ write: uploads(100n), outcome: answers({ kind: OutcomeKind.UNFOLLOWED, applied: 0n }) });
     const e = await thrown(c.put(s, "k", "v"));
     expect(e).toBeInstanceOf(KvPendingError);
     expect(e).not.toBeInstanceOf(KvRefused);
     expect([(e as KvPendingError).position, (e as KvPendingError).unfollowed]).toEqual([100n, true]);
+    expect((e as KvPendingError).message).toContain("log reader");
     expect(node.calls("outcome")).toHaveLength(1);
     expect(node.records).toHaveLength(1);
     expect(node.calls("stream")).toHaveLength(0);

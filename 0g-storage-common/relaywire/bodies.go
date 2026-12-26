@@ -198,6 +198,31 @@ type GrantRevoked struct {
 	Revoked bool `json:"revoked"`
 }
 
+// LogReaderGrant is a log-reader grant the signing key's account made
+// (kv-replay design S6), as PUT /v1/log-readers/{reader}?label= answers it
+// and GET /v1/log-readers lists it: its reader, an account id whose keys may
+// list, settle and read the account's uploads of the label; the label; and
+// when it was first made, unix seconds.
+type LogReaderGrant struct {
+	Reader    string `json:"reader"`
+	Label     Label  `json:"label"`
+	CreatedAt int64  `json:"createdAt"`
+}
+
+// LogReaders is GET /v1/log-readers's answer: a page of the signing key's
+// account's log readers in (reader, label) order, and More while a later
+// page holds others, read from the last one's reader and label.
+type LogReaders struct {
+	Readers []LogReaderGrant `json:"readers"`
+	More    bool             `json:"more,omitzero"`
+}
+
+// LogReaderRevoked is DELETE /v1/log-readers/{reader}?label='s answer:
+// whether there was a grant to revoke.
+type LogReaderRevoked struct {
+	Revoked bool `json:"revoked"`
+}
+
 // UploadListing is GET /v1/uploads?label=&from=&limit='s answer
 // (kv-replay-design.md §4 S4): a page of the signing key's account's
 // uploads under the label, in first-position order, unfinished ones
@@ -218,19 +243,18 @@ type UploadListing struct {
 // ListedUpload is an upload a listing names: its file id and first reserved
 // position; its status, pending or available (UploadStatusName); the
 // account and key, a 0x-address, that uploaded it; its size, data hash and
-// leaves, packed in chunk order; when the layout admitted it, unix seconds;
-// and, available, each chunk's position, [] while pending.
+// leaves, packed in chunk order; and when the layout admitted it, unix
+// seconds.
 type ListedUpload struct {
-	FileID          Decimal   `json:"fileId"`
-	StartPos        Decimal   `json:"startPos"`
-	Status          string    `json:"status"`
-	UploaderAccount string    `json:"uploaderAccount"`
-	UploaderKey     string    `json:"uploaderKey"`
-	FileSize        int64     `json:"fileSize"`
-	DataHash        Hash      `json:"dataHash"`
-	ChunkHashes     []byte    `json:"chunkHashes"`
-	SubmittedAt     int64     `json:"submittedAt"`
-	Positions       []Decimal `json:"positions"`
+	FileID          Decimal `json:"fileId"`
+	StartPos        Decimal `json:"startPos"`
+	Status          string  `json:"status"`
+	UploaderAccount string  `json:"uploaderAccount"`
+	UploaderKey     string  `json:"uploaderKey"`
+	FileSize        int64   `json:"fileSize"`
+	DataHash        Hash    `json:"dataHash"`
+	ChunkHashes     []byte  `json:"chunkHashes"`
+	SubmittedAt     int64   `json:"submittedAt"`
 }
 
 // The owner states a listing names, and its uploads' statuses.
@@ -297,16 +321,20 @@ func ParseRegistryID(s string) ([16]byte, error) {
 
 // HotRequest is POST /v1/hot/{dataHash}'s body (private-reads-design.md
 // §8.1): the hot nodes a client failed on, by provider id, which the layout
-// skips for a ticket the reader's own account pays for; a read grant, its
+// skips for a ticket the reader's own account pays for or an owner's log
+// reader's (kv-replay design S6); a read grant, its
 // 152-character encoding (§6.1); an object's piece list, standard base64 on
 // the wire, for a piece read under the object's grant or publish (§6.3); and
-// the account to read from, an account id (§4.3). Each is left out when
-// empty.
+// the account to read from, an account id (§4.3); and one file of that
+// account by id, whose data hash must be the path's, the one candidate,
+// which an owner's own keys and its log readers read labelled files by
+// (kv-replay design S6). Each is left out when empty.
 type HotRequest struct {
 	Avoid      []Decimal `json:"avoid,omitempty"`
 	Grant      string    `json:"grant,omitempty"`
 	ObjectList []byte    `json:"objectList,omitempty"`
 	Owner      string    `json:"owner,omitempty"`
+	FileID     Decimal   `json:"fileId,omitempty"`
 }
 
 // HotRequestLimit is the most bytes a HotRequest's body may hold (§8.1): a

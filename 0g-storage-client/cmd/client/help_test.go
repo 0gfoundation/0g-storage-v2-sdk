@@ -77,7 +77,7 @@ func TestHelpNamesShare(t *testing.T) {
 	help := stderr.String()
 	for _, want := range []string{
 		"client share       -hash <hex> [-object] [-expires <duration>] -user-key <path> [-relayer <url>]\n",
-		"Relayer (upload, download, delete, list, balance, share, publish, unpublish, end-links, grant, revoke, grants, uploads):\n",
+		"Relayer (upload, download, delete, list, balance, share, publish, unpublish, end-links, grant, revoke, grants, grant-log-reader, log-readers, revoke-log-reader, uploads):\n",
 	} {
 		if !strings.Contains(help, want) {
 			t.Errorf("client -h lacks %q:\n%s", want, help)

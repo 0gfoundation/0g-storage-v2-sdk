@@ -120,7 +120,7 @@ func TestHelpNamesTheGrantVerbs(t *testing.T) {
 		"client grant       -grantee <account id> [-label <text>] [-daily-cap <bytes>] -user-key <path> [-relayer <url>]\n",
 		"client revoke      -grantee <account id> [-label <text>] -user-key <path> [-relayer <url>]\n",
 		"client grants      -user-key <path> [-relayer <url>]\n",
-		"Relayer (upload, download, delete, list, balance, share, publish, unpublish, end-links, grant, revoke, grants, uploads):\n",
+		"Relayer (upload, download, delete, list, balance, share, publish, unpublish, end-links, grant, revoke, grants, grant-log-reader, log-readers, revoke-log-reader, uploads):\n",
 	} {
 		if code != 0 || !strings.Contains(help, want) {
 			t.Errorf("client -h lacks %q:\n%s", want, help)

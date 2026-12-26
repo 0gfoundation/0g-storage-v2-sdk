@@ -12,8 +12,8 @@ import { FakeRelayer } from "./support/relayer.js";
 import { hex, unhex } from "./support/vectors.js";
 
 // LU-18: listUploads, relayed and direct, asking and answering as the Go
-// client does: one page from a position, positions as bigint, every field
-// mapped.
+// client does: one page from a position, ids as bigint, every field mapped,
+// no positions (RX-05).
 
 const key = unhex("55".repeat(32));
 const owner = "0193a8f0-6c1e-7a00-8000-00000000000a";
@@ -29,21 +29,21 @@ const registry = "0102030405060708090a0b0c0d0e0f10";
 const listing = {
   uploads: [
     { fileId: 11n, startPos: 10n, available: false, uploaderAccount: owner, uploaderKey: getAddress(uploader), size: 5n,
-      dataHash: hex(hashOf(1)), chunkHashes: [leafA], submittedAt: new Date(1_793_354_400_000), positions: [] },
+      dataHash: hex(hashOf(1)), chunkHashes: [leafA], submittedAt: new Date(1_793_354_400_000) },
     { fileId: 13n, startPos: 12n, available: true, uploaderAccount: owner, uploaderKey: getAddress(uploader), size: 8n,
-      dataHash: hex(hashOf(2)), chunkHashes: [leafA, leafB], submittedAt: new Date(1_793_354_401_000), positions: [12n, 1n << 60n] },
+      dataHash: hex(hashOf(2)), chunkHashes: [leafA, leafB], submittedAt: new Date(1_793_354_401_000) },
   ],
   completeThrough: 1n << 60n, state: "active", erasedThrough: 7n, registryId: registry,
 };
 
 // relayedListing is the page as the relayer's body spells it.
 function relayedListing(): Record<string, unknown> {
-  const row = (id: string, start: string, status: string, h: number, size: number, leaves: Uint8Array[], at: number, positions: string[]) => ({
+  const row = (id: string, start: string, status: string, h: number, size: number, leaves: Uint8Array[], at: number) => ({
     fileId: id, startPos: start, status, uploaderAccount: owner, uploaderKey: uploader, fileSize: size, dataHash: hex(hashOf(h)),
-    chunkHashes: Buffer.concat(leaves).toString("base64"), submittedAt: at, positions,
+    chunkHashes: Buffer.concat(leaves).toString("base64"), submittedAt: at,
   });
   return {
-    uploads: [row("11", "10", "pending", 1, 5, [leafA], 1_793_354_400, []), row("13", "12", "available", 2, 8, [leafA, leafB], 1_793_354_401, ["12", String(1n << 60n)])],
+    uploads: [row("11", "10", "pending", 1, 5, [leafA], 1_793_354_400), row("13", "12", "available", 2, 8, [leafA, leafB], 1_793_354_401)],
     completeThrough: String(1n << 60n), state: "active", erasedThrough: "7", registryId: registry,
   };
 }
@@ -77,7 +77,7 @@ describe("listUploads", () => {
         { fileId: 11n, startPos: 10n, status: FileStatus.PENDING, uploaderAccount: owner, uploaderKey: uploader, fileSize: 5n, dataHash: hashOf(1),
           chunkHashes: leafA, submittedAt: 1_793_354_400n },
         { fileId: 13n, startPos: 12n, status: FileStatus.AVAILABLE, uploaderAccount: owner, uploaderKey: uploader, fileSize: 8n, dataHash: hashOf(2),
-          chunkHashes: new Uint8Array([...leafA, ...leafB]), submittedAt: 1_793_354_401n, positions: [12n, 1n << 60n] },
+          chunkHashes: new Uint8Array([...leafA, ...leafB]), submittedAt: 1_793_354_401n },
       ],
       completeThrough: 1n << 60n, state: OwnerState.ACTIVE, erasedThrough: 7n, registryId: unhex(registry),
     });
@@ -112,7 +112,7 @@ describe("listUploads", () => {
       await expect(sdk.listUploads({ label: "zg-kv" })).rejects.toThrow(StorageError);
     }
     const rows = relayedListing().uploads as Record<string, unknown>[];
-    for (const bad of [{ status: "released" }, { chunkHashes: "AAAA" }, { uploaderKey: "0xb2" }, { positions: [12] }]) {
+    for (const bad of [{ status: "released" }, { chunkHashes: "AAAA" }, { uploaderKey: "0xb2" }]) {
       fake.uploadListing = { ...relayedListing(), uploads: [{ ...rows[0], ...bad }] };
       await expect(sdk.listUploads({ label: "zg-kv" })).rejects.toThrow(StorageError);
     }

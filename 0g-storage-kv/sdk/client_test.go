@@ -81,6 +81,25 @@ func TestDialAsksParamsOnce(t *testing.T) {
 	// GO-15 checks that later writes ask it no more.
 }
 
+// DK-01: Account is the node's account from Params at Dial, the one an owner
+// makes its log reader; "" while the node has not looked its key up.
+func TestAccountIsTheNodesFromParams(t *testing.T) {
+	const id = "0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b"
+	n := &fakenode.Node{Params: func() (*kvinstancev1.ParamsReply, error) {
+		return &kvinstancev1.ParamsReply{ChunkSize: 4096, AccountId: id}, nil
+	}}
+	c := dialWith(t, n, sdk.Options{Insecure: true})
+	if got := c.Account(); got != id {
+		t.Fatalf("Account() = %q, want %q", got, id)
+	}
+	if got := len(n.Calls("Params")); got != 1 {
+		t.Fatalf("Params asked %d times, want 1", got)
+	}
+	if got := dialWith(t, &fakenode.Node{}, sdk.Options{Insecure: true}).Account(); got != "" {
+		t.Fatalf("Account() before the node's lookup = %q, want empty", got)
+	}
+}
+
 // GO-01: TLS by default, verified; the caller's roots are honoured.
 func TestDialVerifiesTheNode(t *testing.T) {
 	cert, pool, _ := testcert.Cert(t)

@@ -95,13 +95,17 @@ export interface KvStreamInfo {
 // KvStatus is the node's replay of one owner, shown to the owner alone:
 // waitingOn is the first position of the unfinished row replay waits on,
 // undefined when none; halted the streams halted (K4) and the record each
-// halted at; ownerHalt why the owner is halted, "" when not.
+// halted at; ownerHalt why the owner is halted, "" when not; wait why the
+// node waits on the owner (K8): "" (it does not), "not_a_log_reader" (the
+// owner has not made the node's account its log reader of "zg-kv") or
+// "owner_cannot_pay" (the owner cannot pay for the node's hot downloads).
 export interface KvStatus {
   applied: bigint;
   completeThrough: bigint;
   waitingOn: bigint | undefined;
   halted: { stream: Uint8Array; position: bigint }[];
   ownerHalt: string;
+  wait: string;
 }
 
 // KvDeletable is a record the node lists as deletable (K10): its file is id
@@ -124,6 +128,11 @@ interface Auth {
 export class KvClient {
   // What a write goes through.
   private readonly writer: Writer;
+  // The node's own account id, lowercase UUID, as its params answered at
+  // connect: the account an owner makes its log reader of "zg-kv"
+  // (grantLogReader) for the node to replay it. "": the node had not looked
+  // its key up yet; connect again later.
+  readonly account: string;
 
   private constructor(
     private readonly node: NodeConn,
@@ -134,24 +143,27 @@ export class KvClient {
     private readonly outcomePollMs: number,
     // The layout's chunk size, which a write's data hash is taken at.
     chunkSize: bigint,
+    account: string,
   ) {
     this.writer = { node, signer, domain, storage, chunkSize };
+    this.account = account;
   }
 
   // connect checks o, dials the node and asks its params once, for the
-  // chunk size every write through it uses. A bad option is a UsageError;
-  // a params error is thrown as the node's ConnectError (a TLS failure or
-  // an unreachable node among them); a chunk size of 0, a node that has
-  // not read the layout yet, is a StorageError. signal ends the params ask.
+  // chunk size every write through it uses and the node's account. A bad
+  // option is a UsageError; a params error is thrown as the node's
+  // ConnectError (a TLS failure or an unreachable node among them); a chunk
+  // size of 0, a node that has not read the layout yet, is a StorageError.
+  // signal ends the params ask.
   static async connect(o: KvConnectOptions, opts: { signal?: AbortSignal } = {}): Promise<KvClient> {
     if (typeof o.signer?.signTypedData !== "function") throw new UsageError("signer signs no typed data: give an ethers Signer or kvKeySigner's");
     const maxResends = orDefault("maxResends", o.maxResends, KV_TUNING.maxResends);
     const outcomePollMs = orDefault("outcomePollMs", o.outcomePollMs, KV_TUNING.outcomePollMs);
     const node = await dialNode(o.node, o);
     try {
-      const { chunkSize } = await node.client.params({}, opts.signal ? { signal: opts.signal } : {});
+      const { chunkSize, accountId } = await node.client.params({}, opts.signal ? { signal: opts.signal } : {});
       if (chunkSize === 0n) throw new StorageError(`node ${o.node} answers chunk size 0: it has not read the layout yet`);
-      return new KvClient(node, o.signer, o.domain ?? KV_TESTNET_DOMAIN, o.storage, maxResends, outcomePollMs, chunkSize);
+      return new KvClient(node, o.signer, o.domain ?? KV_TESTNET_DOMAIN, o.storage, maxResends, outcomePollMs, chunkSize, accountId);
     } catch (e) {
       node.close();
       throw e;
@@ -240,7 +252,7 @@ export class KvClient {
       if (h.stream.length !== 32) throw new StorageError(`kv: the node answered a halted stream id of ${h.stream.length} bytes`);
       return { stream: h.stream, position: h.position };
     });
-    return { applied: r.applied, completeThrough: r.completeThrough, waitingOn: r.waitingOn, halted, ownerHalt: r.ownerHalt };
+    return { applied: r.applied, completeThrough: r.completeThrough, waitingOn: r.waitingOn, halted, ownerHalt: r.ownerHalt, wait: r.wait };
   }
 
   // deletable is every record the node lists as deletable for owner (UUID

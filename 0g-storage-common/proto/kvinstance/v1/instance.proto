@@ -190,6 +190,10 @@ message StatusReply {
   repeated HaltedStream halted = 4;
   // "": not halted.
   string owner_halt = 5;
+  // Why the node waits on the owner: "" (it does not), "not_a_log_reader"
+  // (the owner has not made the node's account its log reader) or
+  // "owner_cannot_pay" (the owner cannot pay for the node's hot downloads).
+  string wait = 6;
 }
 
 message DeletableRequest {
@@ -222,6 +226,9 @@ message ParamsRequest {}
 message ParamsReply {
   // The layout's chunk size; 0: the node has not read the layout yet.
   uint64 chunk_size = 1;
+  // The node's own account id, lowercase UUID: the account an owner makes its
+  // log reader; "": the node has not looked its key up yet.
+  string account_id = 2;
 }
 
 message FollowRequest {

@@ -598,6 +598,39 @@ func TestHotSendsGrantOwnerAndRenewalKeepsThem(t *testing.T) {
 	}
 }
 
+// LG-19: a read naming one file by id sends the owner and the id on every
+// ask, the first and the renewal after a node fails (kv-replay design S6).
+func TestHotSendsTheFileIDOnEveryAsk(t *testing.T) {
+	data := []byte("the quick brown fox jumps over")
+	f, h := hotFake(t, data, 7, 8)
+	hung := false
+	f.OnHotGet = func(_ *relayfake.Upload, p uint64) *relayfake.DownloadPlan {
+		if p == 7 && !hung {
+			hung = true
+			return &relayfake.DownloadPlan{HangUp: true}
+		}
+		return nil
+	}
+	owner := "11111111-2222-4333-8444-555555555555"
+	file, err := client(t, f.URL()).HotWith(Access{Owner: owner, FileID: 42}).Open(context.Background(), h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if err := file.ReadRange(context.Background(), 0, file.Size(), &out); err != nil || !bytes.Equal(out.Bytes(), data) {
+		t.Fatalf("ReadRange = %q, %v; want the file whole", out.Bytes(), err)
+	}
+	asks := f.TicketAsks()
+	if len(asks) != 2 {
+		t.Fatalf("asks %+v; want two", asks)
+	}
+	for i, a := range asks {
+		if a.FileID != 42 || a.Owner != owner || a.Anonymous {
+			t.Errorf("ask %d %+v; want file 42 of %s, signed", i, a, owner)
+		}
+	}
+}
+
 // No refusal of a read with a grant shows the grant, which opens the file
 // to whoever reads the error.
 func TestHotErrorsNeverShowTheGrant(t *testing.T) {

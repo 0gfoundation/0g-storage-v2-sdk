@@ -105,8 +105,8 @@ func isSet(fs *flag.FlagSet, name string) bool {
 }
 
 // status prints the node's replay of the owner: applied and
-// complete_through, then waiting_on, each halted stream and owner_halt when
-// set.
+// complete_through, then waiting_on, each halted stream, owner_halt and
+// wait (why the node waits on the owner, K8) when set.
 func status(ctx context.Context, fs *flag.FlagSet, args []string, stdout io.Writer) int {
 	t := newTarget(fs)
 	return t.run(ctx, args, nil, nil, func(ctx context.Context, c *sdk.Client) int {
@@ -123,6 +123,9 @@ func status(ctx context.Context, fs *flag.FlagSet, args []string, stdout io.Writ
 		}
 		if st.OwnerHalt != "" {
 			fmt.Fprintf(stdout, "owner_halt %s\n", st.OwnerHalt)
+		}
+		if st.Wait != "" {
+			fmt.Fprintf(stdout, "wait %s\n", st.Wait)
 		}
 		return exitOK
 	})

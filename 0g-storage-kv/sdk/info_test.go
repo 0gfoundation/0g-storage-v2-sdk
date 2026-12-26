@@ -89,16 +89,19 @@ func TestNodeAnswersMapped(t *testing.T) {
 			Halted: []*kvinstancev1.HaltedStream{{Stream: s.ID[:], Position: 50}}}
 		got, err := c.Status(ctx, ownerA)
 		must(t, err)
-		if got.Applied != 90 || got.CompleteThrough != 95 || got.WaitingOn != nil || got.OwnerHalt != "h: why" ||
+		if got.Applied != 90 || got.CompleteThrough != 95 || got.WaitingOn != nil || got.OwnerHalt != "h: why" || got.Wait != "" ||
 			len(got.Halted) != 1 || got.Halted[0] != (sdk.HaltedStream{Stream: s.ID, Position: 50}) {
 			t.Fatalf("%+v", got)
 		}
 		w := uint64(100)
-		reply = &kvinstancev1.StatusReply{WaitingOn: &w}
+		reply = &kvinstancev1.StatusReply{WaitingOn: &w, Wait: "not_a_log_reader"}
 		got, err = c.Status(ctx, ownerA)
 		must(t, err)
 		if got.WaitingOn == nil || *got.WaitingOn != 100 {
 			t.Fatalf("waiting on %v", got.WaitingOn)
+		}
+		if got.Wait != "not_a_log_reader" { // K8: why the node waits on the owner
+			t.Fatalf("wait %q, want not_a_log_reader", got.Wait)
 		}
 	})
 

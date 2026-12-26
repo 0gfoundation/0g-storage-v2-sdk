@@ -87,7 +87,7 @@ const HOLE = Symbol("hole");
 // every o.outcomePollMs while it is pending. Storage decides a record's
 // fate and the node reports it: nothing here infers one from time, so only
 // the node's answer or the caller's abort ends the wait (asked). An
-// unfollowed answer is no fate, the node does not follow the owner: the
+// unfollowed answer is no fate, the node does not hold the owner: the
 // wait ends as a KvPendingError marked unfollowed, never re-sent. A none
 // covers a hole, a record naming a missing stream, an outcome hidden from
 // the caller and a committed DROP, so it asks the node's Stream:
