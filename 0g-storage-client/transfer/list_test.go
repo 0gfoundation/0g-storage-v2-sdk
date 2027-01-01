@@ -35,11 +35,11 @@ func listedPage() (*layoutv1.ListFilesResponse, Listing) {
 	a, b := bytes.Repeat([]byte{0xaa}, 32), bytes.Repeat([]byte{0xbb}, 32)
 	page := &layoutv1.ListFilesResponse{Files: []*layoutv1.ListedFile{
 		{FileId: 4109, DataHash: a, FileSize: 3000, AvailableAt: 1_793_354_400, Public: true},
-		{FileId: 2051, DataHash: b, FileSize: 0, AvailableAt: 1_793_354_000, Public: true, Object: true},
+		{FileId: 2051, DataHash: b, FileSize: 0, AvailableAt: 1_793_354_000, Public: true, Object: true, PaidBy: "acct"},
 	}, NextBeforeFileId: 2051}
 	return page, Listing{Files: []ListedFile{
 		{FileID: 4109, DataHash: a, FileSize: 3000, AvailableAt: time.Unix(1_793_354_400, 0).UTC(), Public: true},
-		{FileID: 2051, DataHash: b, FileSize: 0, AvailableAt: time.Unix(1_793_354_000, 0).UTC(), Public: true, Object: true},
+		{FileID: 2051, DataHash: b, FileSize: 0, AvailableAt: time.Unix(1_793_354_000, 0).UTC(), Public: true, Object: true, PaidBy: "acct"},
 	}, Next: 2051}
 }
 

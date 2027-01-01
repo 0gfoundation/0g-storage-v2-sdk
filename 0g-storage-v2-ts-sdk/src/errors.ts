@@ -57,9 +57,10 @@ export class RefusedError extends StorageError {
 // upload's, a hot download's or a delete's (hot-storage-design.md §12).
 export class InsufficientBalanceError extends RefusedError {}
 
-// OwnerCannotPayError is a download the file's owner cannot pay for now
-// (private-reads-design.md §7.4, §12.1): the reader's own standing is not
-// the cause, and only the owner can lift it.
+// OwnerCannotPayError is a download that the file's owner, or the account
+// its publish names to pay, cannot pay for now (private-reads-design.md
+// §7.4, §12.1): the reader's own standing is not the cause, and only that
+// account can lift it.
 export class OwnerCannotPayError extends RefusedError {}
 
 // verdictReasons are why the account service's verdict stops new priced
@@ -333,7 +334,7 @@ export function publicError(err: unknown, context: string): unknown {
 // or a hot node's: the class the direct path throws for the same reason,
 // carrying the code and any account refusal's fields the relayer named. A
 // 402, or an account refusal for one of the verdict's reasons, is an
-// InsufficientBalanceError, but an owner's OWNER_CANNOT_PAY, an
+// InsufficientBalanceError, but OWNER_CANNOT_PAY is an
 // OwnerCannotPayError; a chunk unlike its leaf an IntegrityError,
 // final; any other reason a RefusedError (NO_HOT_NODE, TICKET_INVALID,
 // TICKET_EXPIRED and AT_CAPACITY among them); no such file a

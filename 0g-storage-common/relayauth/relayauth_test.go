@@ -35,6 +35,9 @@ var (
 	testUploadForOwner  = Statement{Kind: Upload, Owner: testOwner, Label: []byte("zg-kv"), DataHash: testUpload.DataHash, FileSize: 7, SignedAt: 1_800_000_000}
 	testDeleteLabelled  = Statement{Kind: Delete, Label: []byte("zg-kv"), DataHash: testUpload.DataHash, SignedAt: 1_800_000_000}
 	testUploadZeroLabel = Statement{Kind: Upload, Label: []byte{0}, DataHash: testUpload.DataHash, FileSize: 7, SignedAt: 1_800_000_000}
+
+	testPublishPaid       = Statement{Kind: Publish, PaidBy: PaidByOwner, DataHash: testUpload.DataHash, SignedAt: 1_800_000_000}
+	testPublishObjectPaid = Statement{Kind: PublishObject, PaidBy: testOwner, DataHash: testUpload.DataHash, SignedAt: 1_800_000_000}
 )
 
 // same reports whether two statements are one: a nil and an empty label are
@@ -59,7 +62,7 @@ func mustKey(t *testing.T) (*ecdsa.PrivateKey, common.Address) {
 func TestDigestIsEIP712(t *testing.T) {
 	for _, s := range []Statement{testUpload, testDelete, testHot, testStanding, testList,
 		testPublish, testPublishObject, testUnpublish, testEndReadGrants,
-		testUploadForOwner, testDeleteLabelled, testUploadZeroLabel} {
+		testUploadForOwner, testDeleteLabelled, testUploadZeroLabel, testPublishPaid, testPublishObjectPaid} {
 		td := apitypes.TypedData{
 			Types: apitypes.Types{
 				"EIP712Domain": {
@@ -74,8 +77,8 @@ func TestDigestIsEIP712(t *testing.T) {
 				"HotDownload":   {{Name: "dataHash", Type: "bytes32"}, {Name: "signedAt", Type: "uint64"}},
 				"Standing":      {{Name: "signedAt", Type: "uint64"}},
 				"List":          {{Name: "signedAt", Type: "uint64"}},
-				"Publish":       {{Name: "dataHash", Type: "bytes32"}, {Name: "signedAt", Type: "uint64"}},
-				"PublishObject": {{Name: "dataHash", Type: "bytes32"}, {Name: "signedAt", Type: "uint64"}},
+				"Publish":       {{Name: "dataHash", Type: "bytes32"}, {Name: "paidBy", Type: "string"}, {Name: "signedAt", Type: "uint64"}},
+				"PublishObject": {{Name: "dataHash", Type: "bytes32"}, {Name: "paidBy", Type: "string"}, {Name: "signedAt", Type: "uint64"}},
 				"Unpublish":     {{Name: "dataHash", Type: "bytes32"}, {Name: "signedAt", Type: "uint64"}},
 				"EndReadGrants": {{Name: "dataHash", Type: "bytes32"}, {Name: "signedAt", Type: "uint64"}},
 			},
@@ -93,7 +96,9 @@ func TestDigestIsEIP712(t *testing.T) {
 			td.Message["dataHash"], td.Message["fileSize"] = s.DataHash.Hex(), new(big.Int).SetUint64(s.FileSize)
 		case Delete:
 			td.Message["label"], td.Message["dataHash"] = hexutil.Bytes(s.Label), s.DataHash.Hex()
-		case HotDownload, Publish, PublishObject, Unpublish, EndReadGrants:
+		case Publish, PublishObject:
+			td.Message["dataHash"], td.Message["paidBy"] = s.DataHash.Hex(), s.PaidBy
+		case HotDownload, Unpublish, EndReadGrants:
 			td.Message["dataHash"] = s.DataHash.Hex()
 		}
 		want, _, err := apitypes.TypedDataAndHash(td)
@@ -430,6 +435,48 @@ func TestUploadStatementCoversOwnerAndLabel(t *testing.T) {
 	}
 	if len(seen) != 4 {
 		t.Errorf("%d distinct digests over 4 statements", len(seen))
+	}
+}
+
+// A Publish and a PublishObject name who pays (paid-by-design.md §3): it is
+// part of what is signed, so a relayer cannot change it, and it travels
+// through Proto and FromProto unchanged. No other kind here names one.
+func TestPublishStatementsCoverWhoPays(t *testing.T) {
+	if publishType != "Publish(bytes32 dataHash,string paidBy,uint64 signedAt)" {
+		t.Errorf("Publish type %q", publishType)
+	}
+	if publishObjectType != "PublishObject(bytes32 dataHash,string paidBy,uint64 signedAt)" {
+		t.Errorf("PublishObject type %q", publishObjectType)
+	}
+	sig := bytes.Repeat([]byte{7}, 65)
+	for _, kind := range []Kind{Publish, PublishObject} {
+		seen := map[common.Hash]bool{}
+		for _, payer := range []string{"", PaidByOwner, testOwner} {
+			st := Statement{Kind: kind, PaidBy: payer, DataHash: testUpload.DataHash, SignedAt: 1_800_000_000}
+			seen[testDomain.Digest(st)] = true
+			a := st.Proto(sig)
+			if a.GetPaidBy() != payer {
+				t.Errorf("a %s paid by %q carries %q", kind, payer, a.GetPaidBy())
+			}
+			if back, _, err := FromProto(kind, a); err != nil || !same(back, st) {
+				t.Errorf("round trip of %+v = %+v %v", st, back, err)
+			}
+		}
+		if len(seen) != 3 {
+			t.Errorf("%d distinct %s digests over 3 payers", len(seen), kind)
+		}
+	}
+	for _, st := range []Statement{testUpload, testDelete, testHot, testStanding, testList, testUnpublish, testEndReadGrants,
+		testRevokeUpload, testListGrants, testGrantLogReader, testRevokeLogReader, testListLogReaders} {
+		a := st.Proto(sig)
+		a.PaidBy = PaidByOwner
+		if _, _, err := FromProto(st.Kind, a); !errors.Is(err, ErrInvalid) {
+			t.Errorf("a %s with a payer: %v, want ErrInvalid", st.Kind, err)
+		}
+		st.PaidBy = PaidByOwner
+		if a := st.Proto(sig); a.GetPaidBy() != "" {
+			t.Errorf("a %s carries payer %q", st.Kind, a.GetPaidBy())
+		}
 	}
 }
 

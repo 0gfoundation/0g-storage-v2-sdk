@@ -342,7 +342,7 @@ func TestListThroughTheRelayer(t *testing.T) {
 	code, stdout, stderr := runVerb(list, append(relayerArgs(f), "-user-key", key, "-limit", "2")...)
 	lines := strings.Split(strings.TrimSuffix(stdout, "\n"), "\n")
 	if code != 0 || len(lines) != 3 || !strings.Contains(lines[0], "fileId=3 ") || !strings.Contains(lines[0], "size=2 ") ||
-		!strings.Contains(lines[0], "availableAt=2026-09-21T") || !strings.HasSuffix(lines[0], " visibility=public") ||
+		!strings.Contains(lines[0], "availableAt=2026-09-21T") || !strings.HasSuffix(lines[0], " visibility=public paidBy=readers") ||
 		!strings.Contains(lines[1], "fileId=2 ") || !strings.HasSuffix(lines[1], " visibility=private") || lines[2] != "client: list: more: -before 2" {
 		t.Fatalf("first page: exit %d, stdout %q, stderr %q", code, stdout, stderr)
 	}

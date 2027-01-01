@@ -44,6 +44,7 @@ const (
 	LayoutService_GetReadTickets_FullMethodName       = "/layout.v1.LayoutService/GetReadTickets"
 	LayoutService_VerifyFile_FullMethodName           = "/layout.v1.LayoutService/VerifyFile"
 	LayoutService_SetFileVisibility_FullMethodName    = "/layout.v1.LayoutService/SetFileVisibility"
+	LayoutService_StopPaying_FullMethodName           = "/layout.v1.LayoutService/StopPaying"
 	LayoutService_EndReadGrants_FullMethodName        = "/layout.v1.LayoutService/EndReadGrants"
 	LayoutService_GrantUpload_FullMethodName          = "/layout.v1.LayoutService/GrantUpload"
 	LayoutService_RevokeUpload_FullMethodName         = "/layout.v1.LayoutService/RevokeUpload"
@@ -87,10 +88,11 @@ const (
 // GetReadTickets need a user-context binding, Unauthenticated without one,
 // and their handlers apply the read rule (private-reads-design.md §4.6);
 // VerifyFile is operator-gated, like the admin RPCs. SetFileVisibility and
-// EndReadGrants change who may read a user's file, so they require a
-// user-context binding that controls user (private-reads-design.md §13.1),
-// or from a relayer the user's Publish, PublishObject, Unpublish or
-// EndReadGrants statement. GrantUpload, RevokeUpload and ListUploadGrants
+// EndReadGrants change who may read a user's file, and StopPaying what the
+// user's account pays for, so they require a user-context binding that
+// controls user (private-reads-design.md §13.1), or from a relayer the
+// user's Publish, PublishObject, Unpublish, EndReadGrants or StopPaying
+// statement. GrantUpload, RevokeUpload and ListUploadGrants
 // act on the account of user's key, so they require a user-context binding
 // that controls user, or from a relayer the user's GrantUpload, RevokeUpload
 // or ListUploadGrants statement; their handlers admit only the account's
@@ -202,13 +204,16 @@ type LayoutServiceClient interface {
 	// account whose list a ReadObject grant grants, else of each account that
 	// published the list as an object, when the file passes the piece checks
 	// (§6.3); then the public copies, the reader's own account's first, at
-	// most MaxPublicCandidates, or owner_account_id's alone; none is NotFound,
-	// as for a hash no file has (§4.4). The first
-	// copy admitted is billed to its owner: a reader of the owning account
-	// under its own principal and key, its verdict weighed; anyone else on the
-	// owner's account line, OWNER_CANNOT_PAY when the owner refuses, HOT_BUSY
-	// past the outside admissions in flight (§7). A live hot node is picked
-	// and the ticket recorded and signed.
+	// most MaxPublicCandidates, or owner_account_id's alone, those whose
+	// readers pay last; none is NotFound, as for a hash no file has (§4.4).
+	// The first copy admitted is billed to its payer: the file's account, or,
+	// for a copy a publish opened, the publish's paid_by, or the reader's own
+	// account when that is empty (paid-by-design.md §2). A reader of the paying
+	// account is billed under its own principal and key, its verdict weighed;
+	// anyone else on the payer's account line, OWNER_CANNOT_PAY when the payer
+	// refuses, HOT_BUSY past the outside admissions in flight (§7). With no
+	// statement, a copy whose readers pay is READER_PAYS. A live hot node is
+	// picked and the ticket recorded and signed.
 	// A relayer carries the reader's HotDownload statement; a call carrying
 	// none is an anonymous reader's, which names its client's address in
 	// zg-client-ip (InvalidArgument without one).
@@ -242,6 +247,10 @@ type LayoutServiceClient interface {
 	// publish, or private again, and answers the state after the call
 	// (private-reads-design.md §5.2, §5.3). User-gated.
 	SetFileVisibility(ctx context.Context, in *SetFileVisibilityRequest, opts ...grpc.CallOption) (*SetFileVisibilityResponse, error)
+	// StopPaying ends user's account's paying for the downloads of another
+	// account's public file: each reader pays from then on (paid-by-design.md
+	// §4). User-gated.
+	StopPaying(ctx context.Context, in *StopPayingRequest, opts ...grpc.CallOption) (*StopPayingResponse, error)
 	// EndReadGrants sets a file's grant cutoff: every read grant signed at or
 	// before it grants nothing for the file (private-reads-design.md §6.4).
 	// User-gated.
@@ -554,6 +563,16 @@ func (c *layoutServiceClient) SetFileVisibility(ctx context.Context, in *SetFile
 	return out, nil
 }
 
+func (c *layoutServiceClient) StopPaying(ctx context.Context, in *StopPayingRequest, opts ...grpc.CallOption) (*StopPayingResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(StopPayingResponse)
+	err := c.cc.Invoke(ctx, LayoutService_StopPaying_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *layoutServiceClient) EndReadGrants(ctx context.Context, in *EndReadGrantsRequest, opts ...grpc.CallOption) (*EndReadGrantsResponse, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(EndReadGrantsResponse)
@@ -685,10 +704,11 @@ func (c *layoutServiceClient) ListLogReaders(ctx context.Context, in *ListLogRea
 // GetReadTickets need a user-context binding, Unauthenticated without one,
 // and their handlers apply the read rule (private-reads-design.md §4.6);
 // VerifyFile is operator-gated, like the admin RPCs. SetFileVisibility and
-// EndReadGrants change who may read a user's file, so they require a
-// user-context binding that controls user (private-reads-design.md §13.1),
-// or from a relayer the user's Publish, PublishObject, Unpublish or
-// EndReadGrants statement. GrantUpload, RevokeUpload and ListUploadGrants
+// EndReadGrants change who may read a user's file, and StopPaying what the
+// user's account pays for, so they require a user-context binding that
+// controls user (private-reads-design.md §13.1), or from a relayer the
+// user's Publish, PublishObject, Unpublish, EndReadGrants or StopPaying
+// statement. GrantUpload, RevokeUpload and ListUploadGrants
 // act on the account of user's key, so they require a user-context binding
 // that controls user, or from a relayer the user's GrantUpload, RevokeUpload
 // or ListUploadGrants statement; their handlers admit only the account's
@@ -800,13 +820,16 @@ type LayoutServiceServer interface {
 	// account whose list a ReadObject grant grants, else of each account that
 	// published the list as an object, when the file passes the piece checks
 	// (§6.3); then the public copies, the reader's own account's first, at
-	// most MaxPublicCandidates, or owner_account_id's alone; none is NotFound,
-	// as for a hash no file has (§4.4). The first
-	// copy admitted is billed to its owner: a reader of the owning account
-	// under its own principal and key, its verdict weighed; anyone else on the
-	// owner's account line, OWNER_CANNOT_PAY when the owner refuses, HOT_BUSY
-	// past the outside admissions in flight (§7). A live hot node is picked
-	// and the ticket recorded and signed.
+	// most MaxPublicCandidates, or owner_account_id's alone, those whose
+	// readers pay last; none is NotFound, as for a hash no file has (§4.4).
+	// The first copy admitted is billed to its payer: the file's account, or,
+	// for a copy a publish opened, the publish's paid_by, or the reader's own
+	// account when that is empty (paid-by-design.md §2). A reader of the paying
+	// account is billed under its own principal and key, its verdict weighed;
+	// anyone else on the payer's account line, OWNER_CANNOT_PAY when the payer
+	// refuses, HOT_BUSY past the outside admissions in flight (§7). With no
+	// statement, a copy whose readers pay is READER_PAYS. A live hot node is
+	// picked and the ticket recorded and signed.
 	// A relayer carries the reader's HotDownload statement; a call carrying
 	// none is an anonymous reader's, which names its client's address in
 	// zg-client-ip (InvalidArgument without one).
@@ -840,6 +863,10 @@ type LayoutServiceServer interface {
 	// publish, or private again, and answers the state after the call
 	// (private-reads-design.md §5.2, §5.3). User-gated.
 	SetFileVisibility(context.Context, *SetFileVisibilityRequest) (*SetFileVisibilityResponse, error)
+	// StopPaying ends user's account's paying for the downloads of another
+	// account's public file: each reader pays from then on (paid-by-design.md
+	// §4). User-gated.
+	StopPaying(context.Context, *StopPayingRequest) (*StopPayingResponse, error)
 	// EndReadGrants sets a file's grant cutoff: every read grant signed at or
 	// before it grants nothing for the file (private-reads-design.md §6.4).
 	// User-gated.
@@ -976,6 +1003,9 @@ func (UnimplementedLayoutServiceServer) VerifyFile(context.Context, *VerifyFileR
 }
 func (UnimplementedLayoutServiceServer) SetFileVisibility(context.Context, *SetFileVisibilityRequest) (*SetFileVisibilityResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method SetFileVisibility not implemented")
+}
+func (UnimplementedLayoutServiceServer) StopPaying(context.Context, *StopPayingRequest) (*StopPayingResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method StopPaying not implemented")
 }
 func (UnimplementedLayoutServiceServer) EndReadGrants(context.Context, *EndReadGrantsRequest) (*EndReadGrantsResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method EndReadGrants not implemented")
@@ -1478,6 +1508,24 @@ func _LayoutService_SetFileVisibility_Handler(srv interface{}, ctx context.Conte
 	return interceptor(ctx, in, info, handler)
 }
 
+func _LayoutService_StopPaying_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(StopPayingRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(LayoutServiceServer).StopPaying(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: LayoutService_StopPaying_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(LayoutServiceServer).StopPaying(ctx, req.(*StopPayingRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _LayoutService_EndReadGrants_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(EndReadGrantsRequest)
 	if err := dec(in); err != nil {
@@ -1764,6 +1812,10 @@ var LayoutService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "SetFileVisibility",
 			Handler:    _LayoutService_SetFileVisibility_Handler,
+		},
+		{
+			MethodName: "StopPaying",
+			Handler:    _LayoutService_StopPaying_Handler,
 		},
 		{
 			MethodName: "EndReadGrants",

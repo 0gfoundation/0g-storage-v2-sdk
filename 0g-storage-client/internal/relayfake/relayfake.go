@@ -137,21 +137,26 @@ type TicketAsk struct {
 }
 
 // FileVisibility is one upload's visibility row as the fake keeps it:
-// whether it is public, and as an object; when it last changed and its
-// grant cutoff, unix seconds, 0 for never and none.
+// whether it is public, and as an object; the account that pays for its
+// downloads, "" each reader's own, and when the last agreement to pay for it,
+// or stop, was signed; when it last changed and its grant cutoff, unix
+// seconds, 0 for never and none.
 type FileVisibility struct {
 	Public, Object bool
+	PaidBy         string
+	PayerSignedAt  int64
 	ChangedAt      int64
 	GrantsCutoff   int64
 }
 
-// VisibilityAsk is one signed visibility request: its statement's kind,
-// signer, signedAt and hash.
+// VisibilityAsk is one signed visibility request, or a StopPaying: its
+// statement's kind, signer, signedAt, hash and, a publish's, payer.
 type VisibilityAsk struct {
 	Kind     relayauth.Kind
 	User     common.Address
 	SignedAt uint64
 	Hash     common.Hash
+	PaidBy   string
 }
 
 // VisibilityPlan answers a visibility request: with Applied the change is
@@ -464,9 +469,10 @@ func (r *Relayer) serve(w http.ResponseWriter, req *http.Request) {
 	mux.HandleFunc("POST /v1/uploads/{fileId}/complete", func(w http.ResponseWriter, req *http.Request) { r.complete(w, req, body) })
 	mux.HandleFunc("DELETE /v1/files/{hash}", r.remove)
 	mux.HandleFunc("GET /v1/files", r.list)
-	mux.HandleFunc("PUT /v1/files/{hash}/public", r.visibility)
-	mux.HandleFunc("DELETE /v1/files/{hash}/public", r.visibility)
+	mux.HandleFunc("PUT /v1/files/{hash}/public", func(w http.ResponseWriter, req *http.Request) { r.visibility(w, req, body) })
+	mux.HandleFunc("DELETE /v1/files/{hash}/public", func(w http.ResponseWriter, req *http.Request) { r.visibility(w, req, nil) })
 	mux.HandleFunc("DELETE /v1/files/{hash}/grants", r.endGrants)
+	mux.HandleFunc("DELETE /v1/files/{hash}/payer", r.stopPaying)
 	mux.HandleFunc("POST /v1/hot/{hash}", func(w http.ResponseWriter, req *http.Request) { r.ticket(w, req, body) })
 	mux.HandleFunc("GET /v1/standing", r.standing)
 	mux.HandleFunc("PUT /v1/grants/{grantee}", func(w http.ResponseWriter, req *http.Request) { r.grantUpload(w, req, body) })
@@ -909,7 +915,7 @@ func (r *Relayer) standing(w http.ResponseWriter, req *http.Request) {
 	}
 	a, ok := r.Standings[user]
 	if !ok {
-		a = relaywire.Standing{Verdict: "serve"}
+		a = relaywire.Standing{AccountID: AccountID(user), Verdict: "serve"}
 	}
 	r.answer(w, 200, a, nil)
 }
@@ -948,12 +954,13 @@ func (r *Relayer) remove(w http.ResponseWriter, req *http.Request) {
 }
 
 // visibility answers PUT /v1/files/{hash}/public, signed Publish or, with
-// ?object=true, PublishObject, and DELETE, signed Unpublish, for the
-// signer's own upload of the hash, ordered as the relayer orders them
-// (private-reads-design.md §5.3): a call asking for the current state
-// succeeds and writes nothing; a change applies only when signed after the
-// row's changedAt, and is AUTHORIZATION_MISMATCH carrying it otherwise.
-func (r *Relayer) visibility(w http.ResponseWriter, req *http.Request) {
+// ?object=true, PublishObject, naming its body's payer, and DELETE, signed
+// Unpublish, for the signer's own upload of the hash, ordered as the relayer
+// orders them (private-reads-design.md §5.3): a call asking for the current
+// state succeeds and writes nothing; a change applies only when signed after
+// the row's changedAt, and is AUTHORIZATION_MISMATCH carrying it otherwise.
+// Another account pays by its agreement alone (agreedToPay).
+func (r *Relayer) visibility(w http.ResponseWriter, req *http.Request, body []byte) {
 	kind, public, object := relayauth.Unpublish, false, false
 	if req.Method == http.MethodPut {
 		r.calls = append(r.calls, "publish")
@@ -969,10 +976,23 @@ func (r *Relayer) visibility(w http.ResponseWriter, req *http.Request) {
 	} else {
 		r.calls = append(r.calls, "unpublish")
 	}
-	u, at, ok := r.visibilityAsk(w, req, kind)
+	var b relaywire.PublishRequest
+	if len(body) > 0 {
+		if err := json.Unmarshal(body, &b); err != nil {
+			r.refuse(w, Refusal{Status: 400, Code: "InvalidArgument"}, nil)
+			return
+		}
+	}
+	u, at, ok := r.visibilityAsk(w, req, kind, b.PaidBy)
 	if !ok {
 		return
 	}
+	account := r.accountOf(u.User)
+	paidBy := b.PaidBy
+	if paidBy == relayauth.PaidByOwner {
+		paidBy = account
+	}
+	other := paidBy != "" && paidBy != account
 	var plan VisibilityPlan
 	if r.OnVisibility != nil {
 		if p := r.OnVisibility(u, kind); p != nil {
@@ -984,22 +1004,74 @@ func (r *Relayer) visibility(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	v := r.row(u.FileID)
-	if v.Public != public || v.Object != object {
+	if v.Public != public || v.Object != object || v.PaidBy != paidBy || other && v.PayerSignedAt != int64(b.PayerSignedAt) {
+		if other && !r.agreedToPay(b, account, u.DataHash, object, v.PayerSignedAt) {
+			r.refuse(w, Refusal{Status: 401, Code: "PermissionDenied", Reason: "PAYER_SIGNATURE_INVALID"}, nil)
+			return
+		}
 		if int64(at) <= v.ChangedAt {
 			r.refuse(w, Refusal{Status: 401, Code: "PermissionDenied", Reason: "AUTHORIZATION_MISMATCH", ChangedAt: v.ChangedAt}, nil)
 			return
 		}
-		v.Public, v.Object, v.ChangedAt = public, object, int64(at)
+		v.Public, v.Object, v.PaidBy, v.ChangedAt = public, object, paidBy, int64(at)
+		if other {
+			v.PayerSignedAt = int64(b.PayerSignedAt)
+		}
 	}
 	if plan.Refuse != nil {
 		r.refuse(w, *plan.Refuse, nil)
 		return
 	}
-	account := AccountID(u.User)
+	r.answer(w, 200, relaywire.Visibility{FileID: relaywire.Decimal(u.FileID), Public: v.Public, Object: v.Object, AccountID: account, PaidBy: v.PaidBy}, nil)
+}
+
+// accountOf is user's account as the fake names it.
+func (r *Relayer) accountOf(user common.Address) string {
 	if r.AccountOf != nil {
-		account = r.AccountOf(u.User)
+		return r.AccountOf(user)
 	}
-	r.answer(w, 200, relaywire.Visibility{FileID: relaywire.Decimal(u.FileID), Public: v.Public, Object: v.Object, AccountID: account}, nil)
+	return AccountID(user)
+}
+
+// agreedToPay reports whether b carries the agreement of the account it
+// names to pay for owner's file of hash (paid-by-design.md §4), signed after
+// the last payer's statement on it.
+func (r *Relayer) agreedToPay(b relaywire.PublishRequest, owner string, hash common.Hash, object bool, last int64) bool {
+	signer, err := relayauth.Recover(Domain, relayauth.Statement{Kind: relayauth.PayForDownloads, Owner: owner, DataHash: hash,
+		Object: object, SignedAt: b.PayerSignedAt}, b.PayerSignature)
+	return err == nil && r.accountOf(signer) == b.PaidBy && int64(b.PayerSignedAt) > last
+}
+
+// stopPaying answers DELETE /v1/files/{hash}/payer?owner=, signed
+// StopPaying: the signer's account pays for owner's upload of the hash no
+// more, ordered after the last payer's statement on it; with nothing to
+// stop, false (paid-by-design.md §4).
+func (r *Relayer) stopPaying(w http.ResponseWriter, req *http.Request) {
+	r.calls = append(r.calls, "stop paying")
+	hash, owner := common.HexToHash(req.PathValue("hash")), req.URL.Query().Get("owner")
+	var at uint64
+	user, ok := r.signer(w, req, func(signedAt uint64) relayauth.Statement {
+		at = signedAt
+		return relayauth.Statement{Kind: relayauth.StopPaying, Owner: owner, DataHash: hash, SignedAt: signedAt}
+	})
+	if !ok {
+		return
+	}
+	r.visAsked = append(r.visAsked, VisibilityAsk{Kind: relayauth.StopPaying, User: user, SignedAt: at, Hash: hash})
+	for _, u := range r.uploads {
+		if r.accountOf(u.User) != owner || len(u.Label) != 0 || u.DataHash != hash || u.Deleted || r.row(u.FileID).PaidBy != r.accountOf(user) {
+			continue
+		}
+		v := r.row(u.FileID)
+		if int64(at) <= v.PayerSignedAt {
+			r.refuse(w, Refusal{Status: 401, Code: "PermissionDenied", Reason: "AUTHORIZATION_MISMATCH", ChangedAt: v.PayerSignedAt}, nil)
+			return
+		}
+		v.PaidBy, v.PayerSignedAt = "", int64(at)
+		r.answer(w, 200, relaywire.PayerStopped{Stopped: true}, nil)
+		return
+	}
+	r.answer(w, 200, relaywire.PayerStopped{}, nil)
 }
 
 // endGrants answers DELETE /v1/files/{hash}/grants, signed EndReadGrants,
@@ -1007,7 +1079,7 @@ func (r *Relayer) visibility(w http.ResponseWriter, req *http.Request) {
 // statement's signedAt capped at the fake's clock, never back (§6.4).
 func (r *Relayer) endGrants(w http.ResponseWriter, req *http.Request) {
 	r.calls = append(r.calls, "end grants")
-	u, at, ok := r.visibilityAsk(w, req, relayauth.EndReadGrants)
+	u, at, ok := r.visibilityAsk(w, req, relayauth.EndReadGrants, "")
 	if !ok {
 		return
 	}
@@ -1030,20 +1102,20 @@ func (r *Relayer) endGrants(w http.ResponseWriter, req *http.Request) {
 	r.answer(w, 200, relaywire.GrantsEnded{FileID: relaywire.Decimal(u.FileID), GrantsCutoff: v.GrantsCutoff}, nil)
 }
 
-// visibilityAsk recovers the signer of the request's kind statement,
-// records the ask, and finds the signer's live upload of the hash: false,
-// answered, when it is refused or there is none.
-func (r *Relayer) visibilityAsk(w http.ResponseWriter, req *http.Request, kind relayauth.Kind) (*Upload, uint64, bool) {
+// visibilityAsk recovers the signer of the request's kind statement, a
+// publish's naming paidBy, records the ask, and finds the signer's live
+// upload of the hash: false, answered, when it is refused or there is none.
+func (r *Relayer) visibilityAsk(w http.ResponseWriter, req *http.Request, kind relayauth.Kind, paidBy string) (*Upload, uint64, bool) {
 	hash := common.HexToHash(req.PathValue("hash"))
 	var at uint64
 	user, ok := r.signer(w, req, func(signedAt uint64) relayauth.Statement {
 		at = signedAt
-		return relayauth.Statement{Kind: kind, DataHash: hash, SignedAt: signedAt}
+		return relayauth.Statement{Kind: kind, DataHash: hash, PaidBy: paidBy, SignedAt: signedAt}
 	})
 	if !ok {
 		return nil, 0, false
 	}
-	r.visAsked = append(r.visAsked, VisibilityAsk{Kind: kind, User: user, SignedAt: at, Hash: hash})
+	r.visAsked = append(r.visAsked, VisibilityAsk{Kind: kind, User: user, SignedAt: at, Hash: hash, PaidBy: paidBy})
 	for _, u := range r.uploads {
 		if u.User == user && len(u.Label) == 0 && u.DataHash == hash && !u.Deleted {
 			return u, at, true
@@ -1092,7 +1164,7 @@ func (r *Relayer) list(w http.ResponseWriter, req *http.Request) {
 			v = *p
 		}
 		a.Files = append(a.Files, relaywire.ListedFile{FileID: relaywire.Decimal(u.FileID), DataHash: relaywire.Hash(u.DataHash),
-			FileSize: u.Size, AvailableAt: 1_790_000_000 + int64(u.FileID), Public: v.Public, Object: v.Object})
+			FileSize: u.Size, AvailableAt: 1_790_000_000 + int64(u.FileID), Public: v.Public, Object: v.Object, PaidBy: v.PaidBy})
 	}
 	if len(mine) > limit {
 		a.Next = relaywire.Decimal(page[len(page)-1].FileID)

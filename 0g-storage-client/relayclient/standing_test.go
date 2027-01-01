@@ -29,18 +29,20 @@ const (
 // §13): GET /v1/standing whose signature recovers, as a Standing statement,
 // to the key, answered with that key's standing as a transfer.Standing, the
 // type the layout's answer takes too: a stop's reset as a time, no budget
-// bounding it as no allowance, an owner's payer figures as a PayerStanding. A
-// client without a key asks nothing.
+// bounding it as no allowance, an unpaid account's clock as times, an owner's
+// payer figures as a PayerStanding. A client without a key asks nothing.
 func TestStandingIsSignedByTheKey(t *testing.T) {
 	f := relayfake.New(t)
 	c := client(t, f.URL())
 	addr := crypto.PubkeyToAddress(c.key.PublicKey)
 	zero := int64(0)
 	f.Standings = map[common.Address]relaywire.Standing{addr: {AccountID: acctA, PrincipalID: princC, KeyID: keyB,
-		Verdict: "stop", Reason: "key_budget", ResetsAt: 1_800_086_400, AllowanceMicros: &zero}}
+		Verdict: "stop", Reason: "key_budget", ResetsAt: 1_800_086_400, AllowanceMicros: &zero,
+		UnpaidSince: 1_800_000_000, ReclaimAt: 1_800_007_200, EmailBound: true}}
 	s, err := c.Standing(context.Background())
 	want := transfer.Standing{AccountID: acctA, PrincipalID: princC, KeyID: keyB, Verdict: "stop", Reason: "key_budget",
-		ResetsAt: time.Unix(1_800_086_400, 0), AllowanceMicros: &zero}
+		ResetsAt: time.Unix(1_800_086_400, 0), AllowanceMicros: &zero,
+		UnpaidSince: time.Unix(1_800_000_000, 0), ReclaimAt: time.Unix(1_800_007_200, 0), EmailBound: true}
 	if err != nil || !reflect.DeepEqual(s, want) {
 		t.Fatalf("Standing = %s, %v; want %s's standing %s", showStanding(s), err, addr.Hex(), showStanding(want))
 	}
@@ -89,6 +91,7 @@ func TestStandingRefusesAMalformedAnswer(t *testing.T) {
 		"a negative allowance":  {Verdict: "serve", AllowanceMicros: &negative},
 		"a serve with no_funds": {Verdict: "serve", Reason: "no_funds"},
 		"a negative recurring":  {Verdict: "serve", Payer: &relaywire.PayerStanding{PayerID: acctA, RecurringMicros: -1}},
+		"half a clock":          {Verdict: "stop", Reason: "no_funds", UnpaidSince: 1_800_000_000},
 	} {
 		bad.AccountID, bad.PrincipalID, bad.KeyID = acctA, princC, keyB
 		f.Standings = map[common.Address]relaywire.Standing{addr: bad}

@@ -98,17 +98,19 @@ func hint(r refusal) string {
 // The hints of a failed download that is no account refusal.
 const (
 	hintNotFound       = "not found, or not readable with this key or grant: pass -user-key with a key of the account that uploaded it, or -grant with a grant shared for it"
-	hintOwnerCannotPay = "the file's owner cannot pay for downloads now (its funds, a budget, its storage.hot or its standing): only the owner can change that"
+	hintOwnerCannotPay = "the file's owner, or the account paying for its downloads, cannot pay now (its funds, a budget, its storage.hot or its standing): only that account can change it"
 	hintBadGrant       = "the -grant does not open this file: check it was shared for this -hash or -object and has not expired"
+	hintReaderPays     = "each reader pays for this file's downloads: pass -user-key with a key of your account, which the download is charged to"
 	hintNoDownloads    = "this deployment serves no downloads: it runs no hot storage"
 	hintNoHotNode      = "no hot node can serve the file now: run it again later"
 )
 
 // downloadHint is what to do about a failed download that is no account
 // refusal, or "": no file the key or grant reads (the relayer's 404; an
-// object's missing piece says what to do itself), an owner that cannot pay
-// (relayclient.ErrOwnerCannotPay), a grant that does not open the file
-// (READ_GRANT_INVALID, READ_GRANT_EXPIRED), a deployment that runs no hot
+// object's missing piece says what to do itself), an owner or a payer that
+// cannot pay (relayclient.ErrOwnerCannotPay), a grant that does not open the file
+// (READ_GRANT_INVALID, READ_GRANT_EXPIRED), a file whose readers pay asked
+// for without a key (READER_PAYS), a deployment that runs no hot
 // storage (relayclient.ErrNoDownloads), or no hot node to serve it
 // (NO_HOT_NODE). None names another path: there is none.
 func downloadHint(err error) string {
@@ -123,6 +125,8 @@ func downloadHint(err error) string {
 		return hintOwnerCannotPay
 	case errors.As(err, &e) && (e.Reason == "READ_GRANT_INVALID" || e.Reason == "READ_GRANT_EXPIRED"):
 		return hintBadGrant
+	case errors.As(err, &e) && e.Reason == "READER_PAYS":
+		return hintReaderPays
 	case errors.Is(err, relayclient.ErrNoDownloads):
 		return hintNoDownloads
 	case errors.As(err, &e) && e.Reason == "NO_HOT_NODE":

@@ -11,7 +11,8 @@ Uploads are paid in USD by the account your key is registered in, at the
 0G account service. Downloads are read from hot nodes through a relayer,
 for a price per GiB billed to the file's account: a key reads its own
 account's files, and anyone reads the files an account publishes or shares
-([Share and publish](#share-and-publish)), billed to that account.
+([Share and publish](#share-and-publish)), billed to that account, unless it
+published them for each reader to pay.
 
 ## Install
 
@@ -29,7 +30,7 @@ Download your platform's archive and `SHA256SUMS` from the
 tool ([its README](../0g-storage-kv/README.md#kvload)).
 
 ```bash
-v=v0.6.0 p=linux-amd64
+v=v0.7.0 p=linux-amd64
 curl -fLO https://github.com/0gfoundation/0g-storage-v2-sdk/releases/download/$v/0g-storage-$v-$p.tar.gz
 curl -fLO https://github.com/0gfoundation/0g-storage-v2-sdk/releases/download/$v/SHA256SUMS
 grep "$p.tar.gz" SHA256SUMS | sha256sum -c      # macOS: | shasum -a 256 -c
@@ -42,7 +43,7 @@ quarantined: `xattr -d com.apple.quarantine client` lets it run.
 Or build it from source, with Go 1.25 or newer:
 
 ```bash
-git clone --branch v0.6.0 https://github.com/0gfoundation/0g-storage-v2-sdk
+git clone --branch v0.7.0 https://github.com/0gfoundation/0g-storage-v2-sdk
 cd 0g-storage-v2-sdk/0g-storage-client
 go build -o client ./cmd/client
 ```
@@ -55,9 +56,9 @@ downloads, `relayclient` goes through the relayer, and `register` registers
 your storage key and writes its key file:
 
 ```bash
-go get github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-client/transfer@v0.6.0
-go get github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-client/relayclient@v0.6.0
-go get github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-client/register@v0.6.0
+go get github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-client/transfer@v0.7.0
+go get github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-client/relayclient@v0.7.0
+go get github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-client/register@v0.7.0
 ```
 
 ## Testnet
@@ -137,11 +138,18 @@ file. One whose outcome is unknown keeps it and says how to tell: if
 commands, e.g. on CI. `./client address -user-key user.key` prints the key's
 address.
 
-A user made by a wallet sign-in has no email, and its account stores nothing
-new until one is bound (`email_required`). `client bind-email` binds one: it
-signs in with the wallet, as `register -wallet-key` does, and the account
-service mails a code to the address. An email sign-in with a new address
-cannot do it: it makes a new user.
+A user made by a wallet sign-in has no email. It needs none, but the account
+service warns only by email before an unpaid account's files are erased, so
+`register` says it once:
+
+```bash
+# client: register: no email is bound: no warning comes before unpaid files are erased (client balance shows from when); bind one with client bind-email -wallet-key wallet.key -email <address>
+```
+
+`client bind-email` binds one: it signs in with the wallet, as
+`register -wallet-key` does, and the account service mails a code to the
+address. An email sign-in with a new address cannot do it: it makes a new
+user.
 
 ```bash
 ./client bind-email -wallet-key wallet.key -email ada@example.com
@@ -166,20 +174,18 @@ bind it with the right one:
 
 `unbind-email` ends every session of the user, as any unlink at the account
 service does. An address the wallet's user does not hold is refused
-`no_such_login`, and a user's last login that signs in `last_login`. An
-account no other email binds is email-unbound again once its user's last
-email goes: it stores nothing new (`email_required`) until one is bound.
+`no_such_login`, and a user's last login that signs in `last_login`. Once an
+account's last email goes, nobody is warned any more, until one is bound.
 
 ## 2. Fund your account
 
 The account pays in USD. On the testnet, 0G funds the account: send your
 0G contact the account id `register` printed.
-There is no self-serve top-up yet. It needs an email bound before it holds
-data (`email_required`), and a balance that covers the runway of what it
-would then hold (`runway`, [Costs](#costs)); with no funds left
-(`no_funds`), it takes nothing new and deletes nothing until it is topped
-up. `balance` prints your key's standing,
-signed with your key:
+There is no self-serve top-up yet. Before it holds data it needs a balance
+that covers the runway of what it would then hold (`runway`,
+[Costs](#costs)); with no funds left (`no_funds`), it takes nothing new and
+deletes nothing until it is topped up, and its files may be erased after a
+grace period. `balance` prints your key's standing, signed with your key:
 
 ```bash
 ./client balance -user-key user.key
@@ -206,6 +212,12 @@ signed with your key:
   lasts at that cost, as the layout reckons it (`8d 9h`, `5h`, `under 1h`).
   While nothing recurs and the balance is positive there is no runway part:
   it lasts. A member of an org, or a sponsored account, sees no such line.
+- **`unpaid since <time>: its files may be erased from <time> on`** (UTC):
+  the balance that pays for the account is below zero. A top-up to zero or
+  above before then keeps the files. Every key of the account sees this line.
+- **`no email is bound: …`**: the account service emails an account's owners
+  and billing managers when it goes unpaid and again before its files may be
+  erased, but only those with an email login. Here none has one.
 - **`prices: …`**: the prices in effect ([Costs](#costs)), from the relayer
   or, on the direct path (`-relayer ""`), the layout.
 
@@ -245,28 +257,31 @@ it.
 ./client download -user-key user.key -hash <hash> -out photo.jpg
 ./client download -user-key user.key -object <id> -out disk.img
 ./client download -grant <grant> -hash <hash> -out photo.jpg            # a share link's grant
-./client download -owner <account id> -hash <hash> -out photo.jpg       # a public file
+./client download -owner <account id> -hash <hash> -out photo.jpg       # a public file its account pays for
 ```
 
 `-out` appears only once the whole file is downloaded and checked. A file
 is read by one of three readers:
 
 - **a key** (`-user-key`): its own account's files, whichever of its keys
-  uploaded them;
+  uploaded them, and public files;
 - **a grant** (`-grant`): the file or object it was shared for, until it
   expires: the `grant=` that [`share`](#share-and-publish) prints, which a
   share link carries as `?grant=`;
-- **neither**: a public file. `-owner`, the account a public link names as
-  `?owner=`, picks which account pays when several published the same
-  bytes.
+- **neither**: a public file [its account pays for](#share-and-publish).
+  One whose readers pay needs `-user-key`, whose account it is charged to.
 
-Without `-user-key` the download is anonymous: public files and grants
-only. Any other file is `not found, or not readable with this key or
-grant`.
+`-owner`, the account a public link names as `?owner=`, reads that account's
+public copy when several published the same bytes.
+
+Without `-user-key` the download is anonymous: grants, and public files an
+account pays for, only. Any other file is `not found, or not readable with
+this key or grant`.
 
 A download reads from hot nodes, caches run by storage providers, through
 the relayer: fast, and billed to the file's account per GiB served, at the
-network's hot price ([Costs](#costs)), whoever reads. Each file, an
+network's hot price ([Costs](#costs)), whoever reads, or to your own for a
+public file whose readers pay. Each file, an
 object's pieces included, takes a ticket the relayer answers for the hot
 node to read it from, asked with your key's signature or unsigned. If that
 node fails, the download moves to the next one and carries on from the
@@ -289,9 +304,10 @@ it; the bill counts only the bytes served.
 
 A download is refused while your account takes nothing new
 (`402 ACCOUNT <reason>`, followed by a line saying what to do, as
-[below](#when-something-goes-wrong)), when a file's owner cannot pay for a
-reader from outside its account (`402 OWNER_CANNOT_PAY`), or when no hot
-node can serve it (`503 NO_HOT_NODE`). The download then stops and says so: there is no other
+[below](#when-something-goes-wrong)), when a file's owner, or the account
+paying for its downloads, cannot pay for a reader from outside the file's
+account (`402 OWNER_CANNOT_PAY`), or when no hot node can serve it
+(`503 NO_HOT_NODE`). The download then stops and says so: there is no other
 path to read the file by.
 
 ## 6. Delete a file
@@ -345,7 +361,7 @@ One interrupted leaves the list, and running it again finishes it.
 ```bash
 ./client list -user-key user.key -limit 2
 # client: list: fileId=14 dataHash=<hash> size=1024 availableAt=2026-11-07T08:00:00Z visibility=private
-# client: list: fileId=12 dataHash=<hash> size=2048 availableAt=2026-11-06T09:30:00Z visibility=public
+# client: list: fileId=12 dataHash=<hash> size=2048 availableAt=2026-11-06T09:30:00Z visibility=public paidBy=readers
 # client: list: more: -before 12
 ```
 
@@ -356,12 +372,15 @@ key proves itself, signing the relayer's request or binding the direct
 connection, and lists its own account's files only. Uploads still in
 progress and deleted files are not listed. Each line ends with the file's
 visibility: `visibility=private`, `visibility=public`, or
-`visibility=object`, public as an object, its pieces too.
+`visibility=object`, public as an object, its pieces too. A public one says
+who pays for its downloads too: `paidBy=<account id>`, or `paidBy=readers`
+when each reader does.
 
 ## Share and publish
 
-Your account's files are private. Two ways let others read one, both
-billed to your account for every download, whoever reads:
+Your account's files are private. Two ways let others read one: a share
+link, whose downloads your account pays for, and a publish, which says who
+pays:
 
 ```bash
 ./client share -user-key user.key -hash <hash>                 # -expires 1h; 24h by default, at most 168h
@@ -372,12 +391,15 @@ billed to your account for every download, whoever reads:
 # client: end-links: 0x<hash>: links signed at or before 2026-12-17T10:05:00Z no longer open it (file 12)
 
 ./client publish -user-key user.key -hash <hash>
-# client: publish: 0x<hash> is public (file 12, account <account id>)
+# client: publish: 0x<hash> is public (file 12, account <account id>): each reader pays for its own downloads
+# client: publish: a reader runs client download -hash <hash> -owner <account id> -user-key <its key>
+./client publish -user-key user.key -hash <hash> -paid-by owner
+# client: publish: 0x<hash> is public (file 12, account <account id>): the account pays for its downloads
 # link=https://galileo-storage-v2-relayer.0g.ai/v1/files/<hash>?owner=<account id>
 ./client publish -user-key user.key -object -hash <id>
 ./client unpublish -user-key user.key -hash <hash>
 # client: unpublish: 0x<hash> is private (file 12)
-./client upload -user-key user.key -file photo.jpg -public
+./client upload -user-key user.key -file photo.jpg -public -paid-by owner
 ```
 
 - **`share`** signs a read grant with your key, on your machine, and prints
@@ -393,20 +415,26 @@ billed to your account for every download, whoever reads:
   an hour. Through a relayer the cutoff is your clock's: if it is behind
   the deployment's, `client: end-links: warning: …` says by how much, and
   links signed in that gap still open the file.
-- **`publish`** makes the file downloadable by anyone, with any key or
-  none, by its hash (`download -owner`, or the link); through a relayer it
-  prints the link, which names your account as the one that pays. `-object`
-  publishes an object, its pieces too. `unpublish` makes it private again:
-  no new reader gets a ticket. `upload -public` publishes what it stored;
-  a publish that fails leaves the file stored and private (`… is stored and
-  private: publish: …`), and the same upload run again publishes it.
+- **`publish`** makes the file downloadable by anyone, by its hash
+  (`download -owner`). Each reader pays for its own downloads, so each needs
+  a key of an account that can pay: without one the download is refused
+  `READER_PAYS`, so the file has no link. With **`-paid-by owner`** your
+  account pays for them all, a reader needs no key, and through a relayer it
+  prints the link; so may [another account](#another-account-pays). Publish
+  again to change who pays. `-object` publishes an
+  object, its pieces too. `unpublish` makes it private again: no new reader
+  gets a ticket. `upload -public` publishes what it stored, and takes
+  `-paid-by owner` too; a publish that fails leaves the file stored and
+  private (`… is stored and private: publish: …`), and the same upload run
+  again publishes it.
 - A link opened in a browser redirects to a hot node, and the bytes it
   gets are unverified; `client download` checks every byte.
 
 Publishing, sharing and ending links need your key's `read` and `publish`
 flags (`storage.publish`): turning `publish` off is the only thing that
 keeps a key from spending the account's money on outside readers. The
-account pays for them with no cap, in no member's budget; they show in its
+account pays for those of what it shares, and of what it publishes with
+`-paid-by owner`, with no cap, in no member's budget; they show in its
 usage as one line whose member is the account's own id. Only the account
 budget, its funds or making the file private stop scripted downloads, and
 reaching the budget stops the account's own downloads and uploads too: set
@@ -415,6 +443,39 @@ own, and keep private what they should not download. The budget and free
 balance must cover the caps of 2 hours of outside tickets, twice the file's
 size each, or readers are refused `OWNER_CANNOT_PAY` early: a 1 GiB file
 opened by 1,000 viewers an hour holds about 4 TiB of caps.
+
+### Another account pays
+
+An account pays for another's public file once one of its keys has signed
+that it does:
+
+```bash
+# The paying account, once the file is stored:
+./client pay-for -user-key payer.key -hash <hash> -owner <account id>
+# client: pay-for: account <payer's id> pays for the downloads of 0x<hash> of account <account id> once that account publishes it with this agreement, within 15 minutes:
+# agreement=<agreement>
+
+# The file's account:
+./client publish -user-key user.key -hash <hash> -paid-by <agreement>
+# client: publish: 0x<hash> is public (file 12, account <account id>): account <payer's id> pays for its downloads
+# link=https://galileo-storage-v2-relayer.0g.ai/v1/files/<hash>?owner=<account id>
+
+# The paying account, whenever it likes:
+./client stop-paying -user-key payer.key -hash <hash> -owner <account id>
+# client: stop-paying: 0x<hash>: your account pays for its downloads no more: each reader pays for its own
+```
+
+- **An agreement** is for one file of one account, or with `-object` for one
+  object and its pieces, and is used once, within 15 minutes. A publish whose
+  agreement does not hold is refused `PAYER_SIGNATURE_INVALID` and changes
+  nothing: run `pay-for` again. `upload -public` takes none: publish the file
+  once it is stored.
+- **It sets no limit.** The paying account pays for every download, as an
+  owner does with `-paid-by owner`, until it runs `stop-paying`, or the file
+  is published again or made private. An agreement not used yet can't be
+  taken back: it works until 15 minutes after it was signed. Nothing lists
+  the files the account pays for: keep what you sign.
+- Both of its commands need a key with the `read` and `publish` flags on.
 
 ## Labels and upload grants
 
@@ -548,7 +609,7 @@ standing.
 |---|---|
 | `no_funds` | The paying account has no funds left: it is funded (on the testnet, through 0G). |
 | `runway` | The paying account does not cover the runway kept for what it would hold: it is funded (on the testnet, through 0G). |
-| `email_required` | The account needs an email before it holds data: an owner or billing manager binds an email login. A user `client register -wallet-key` made runs `client bind-email -wallet-key wallet.key -email <address>` ([above](#1-register-a-key)). Otherwise it is bound at the account service, from their own session, sent as `Authorization: Bearer <session>`: `POST /v1/me/logins/email/start` with `{"address"}` mails a code, then `POST /v1/me/logins` with `{"kind": "email", "address", "code"}`. |
+| `email_required` | This deployment requires an email before an account holds data (off by default, on the testnet too): an owner or billing manager binds an email login. A user `client register -wallet-key` made runs `client bind-email -wallet-key wallet.key -email <address>` ([above](#1-register-a-key)). Otherwise it is bound at the account service, from their own session, sent as `Authorization: Bearer <session>`: `POST /v1/me/logins/email/start` with `{"address"}` mails a code, then `POST /v1/me/logins` with `{"kind": "email", "address", "code"}`. |
 | `account_budget`, `principal_budget`, `key_budget` | That budget is spent, until the time the line names if it resets. At the account service, an owner or billing manager raises `account_budget` or `principal_budget`; the key's own principal, an owner or admin raises `key_budget`. |
 | `sponsor_ending` | The sponsorship paying for the account is handing back, and funding the account lifts nothing until it ends: an owner or billing manager leaves it at the account service (`POST /v1/sponsorships/{id}/leave`). |
 | `sponsor_cap` | The sponsor's cap for the account is spent, until the time the line names. |
@@ -572,9 +633,11 @@ Other messages:
 | `has mode 0644 … chmod 600` | The key file is readable by others: `chmod 600 user.key`. |
 | `no file with this hash` (from `delete`) | The key's account has no file with that hash, or deleted it long enough ago that the record is gone. Check `-hash` and `-user-key`. |
 | `not found, or not readable with this key or grant: pass -user-key with a key of the account that uploaded it, or -grant with a grant shared for it` (from `download`) | No file with that hash that your key's account holds, that the grant was shared for, or that is public. Check `-hash`, `-user-key` and `-grant`. |
-| `OWNER_CANNOT_PAY`, then `the file's owner cannot pay for downloads now (its funds, a budget, its storage.hot or its standing): only the owner can change that` (from `download`) | You read from outside the file's account, and its owner is stopped. Try later, or ask the owner. |
+| `OWNER_CANNOT_PAY`, then `the file's owner, or the account paying for its downloads, cannot pay now (its funds, a budget, its storage.hot or its standing): only that account can change it` (from `download`) | You read from outside the file's account, and its owner, or who pays for it, is stopped. Try later, or ask the owner. |
+| `PAYER_SIGNATURE_INVALID` (from `publish`) | The `-paid-by` agreement does not hold: the message says why. The paying account runs `client pay-for` again, for this file, your account, and `-object` if you publish with it. |
+| `READER_PAYS`, then `each reader pays for this file's downloads: pass -user-key with a key of your account, which the download is charged to` (from `download`) | You read a public file without a key, and its readers pay for it. |
 | `READ_GRANT_INVALID` or `READ_GRANT_EXPIRED`, then `the -grant does not open this file: check it was shared for this -hash or -object and has not expired` (from `download`) | Ask for a new link. |
-| `HOT_BUSY` (from `download`) | Too many outside readers of the file's owner were being admitted, or the owner could not be admitted just then; the client retried it for a minute. Run it again. |
+| `HOT_BUSY` (from `download`) | Too many outside readers of the file's owner were being admitted, or the owner could not be admitted just then, or who pays for the file was changing; the client retried it for a minute. Run it again. |
 | `no hot download … 402 ACCOUNT …` (from `download`) | Your account takes nothing new; the next line says why and what to do, [above](#when-something-goes-wrong). |
 | `no hot download … NO_HOT_NODE`, or `hot nodes tried: 3` | No hot node can serve the file now. Run it again later. |
 | `501 Unimplemented` (from `download`) | The deployment runs no hot storage, so it serves no downloads. |
@@ -593,6 +656,7 @@ Other messages:
 | `-insecure-transport` | upload, hash, file-status, delete, list, balance | plaintext, no identity check: local development only |
 | `-object` | upload | store the file as an object, whatever its size ([above](#objects-bigger-than-one-file)) |
 | `-public` | upload | publish what it stored ([above](#share-and-publish)) |
+| `-paid-by owner` | publish, upload with `-public` | your account pays for the file's downloads, not each reader ([above](#share-and-publish)) |
 | `-owner <account id>`, `-label <text>` | upload | upload for another account under its grant, and under a label ([above](#labels-and-upload-grants)) |
 | `-label <text>` | file-status, delete, grant, revoke, grant-log-reader, revoke-log-reader, uploads | the label of the file named by hash, of the grant, or of the uploads listed |
 | `-expect-file-id <id>` | delete | delete that file alone |
@@ -796,7 +860,7 @@ open calls alone: `Info` and `Prices`.
 | `Hot()` | with a key | A `transfer.FileReader` over hot nodes, billed per GiB ([below](#hot-downloads-from-go)); a client without a key reads anonymously. |
 | `HotWith(relayclient.Access{Grant, Owner, FileID})` | with a key | `Hot()` with a read grant or an owner sent on every ticket ask, and a file id: one file of the owner's, as its keys and its log readers read a labelled file. |
 | `ListFiles(ctx, limit, before)` | yes | The account's available files, newest first; pass `Next` back until it is 0. |
-| `Standing(ctx)` | yes | `serve` or `stop` with a `Reason` and `ResetsAt`, and `AllowanceMicros`, what the budgets and a sponsor's cap leave (nil when none is set), never the balance; `Payer`, the paying account's live balance, daily cost and runway, for an owner of an account that pays for itself alone (nil for anyone else). |
+| `Standing(ctx)` | yes | `serve` or `stop` with a `Reason` and `ResetsAt`, and `AllowanceMicros`, what the budgets and a sponsor's cap leave (nil when none is set), never the balance; `UnpaidSince` and `ReclaimAt`, while the account is unpaid, since when and from when its files may be erased (zero times otherwise); `EmailBound`, whether anyone is warned by email before that; `Payer`, the paying account's live balance, daily cost and runway, for an owner of an account that pays for itself alone (nil for anyone else). |
 | `Delete(ctx, dataHash)` | yes | Deletes the account's file; a missing one wraps `transfer.ErrNoSuchFile`. |
 | `UploadFileAs(ctx, r, size, transfer.As{Owner, Label})` | yes | `UploadFile` for another account under its grant (`Owner`, empty for the key's own) and under a label. |
 | `DeleteFile(ctx, label, dataHash, expectedFileID)` | yes | `Delete` of the file under a label, and with `expectedFileID` that file alone. |
@@ -807,8 +871,10 @@ open calls alone: `Info` and `Prices`.
 | `GrantLogReader(ctx, reader, label)` | yes | Makes the reader account the account's log reader of the label; an owner's or admin's key. |
 | `RevokeLogReader(ctx, reader, label)` | yes | Revokes it; answers whether there was one. |
 | `ListLogReaders(ctx)` | yes | Every log reader the account made. |
-| `SetPublic(ctx, dataHash, public)` | yes | Publishes the account's file, or makes it private; answers a `Published`, its visibility and, while public, its `Link`, `?owner=` the account. |
-| `PublishObject(ctx, objectID)` | yes | Publishes an object, its pieces too; answers as `SetPublic`. |
+| `SetPublic(ctx, dataHash, public, payer...)` | yes | Publishes the account's file, or makes it private. Each reader pays for its own downloads, with `transfer.OwnerPays` the account for them all, or with another account's agreement that account. Answers a `Published`: its visibility, the account that pays (`PaidBy`, empty for each reader) and, while an account pays, its `Link`, `?owner=` the account. |
+| `PublishObject(ctx, objectID, payer...)` | yes | Publishes an object, its pieces too; pays and answers as `SetPublic`. |
+| `PayForDownloads(ctx, owner, dataHash, object)` | yes, locally | Agrees that the key's account pays for the downloads of `owner`'s file, or object: the payer `SetPublic` or `PublishObject` takes, within 15 minutes. Its `String` passes it on as text, which `relayauth.ParsePayer` reads. |
+| `StopPaying(ctx, owner, dataHash)` | yes | The key's account pays for that file no more; answers whether it was paying. |
 | `EndLinks(ctx, dataHash)` | yes | Ends every link of the file signed so far; answers the cutoff. A clock behind the deployment's is warned of through `Options.Warn`. |
 | `Share(ctx, dataHash, expiresIn)` | yes, locally | Signs a read grant and answers a `Link`: `Grant`, `URL` (`?grant=`), `ExpiresAt`. `expiresIn` 0 is `Options.ShareExpiry` (24 hours by default); past 7 days it is `relayclient.ErrShareExpiry`, nothing signed. |
 | `ShareObject(ctx, objectID, expiresIn)` | yes, locally | `Share` for an object, its pieces too: only for objects you built. |
@@ -823,9 +889,10 @@ relayer, a `429` or a `503`, for `Options.Wait`, a minute by default.
 ### Hot downloads from Go
 
 `Hot().Open` asks the relayer for a ticket, signed with the key, and reads
-from the hot node it names, billed per GiB to the key's account, or to the
-owner of another account's public file. A client made without a key asks
-anonymously, for public files and links only. `HotWith` sends a read grant
+from the hot node it names, billed per GiB to the key's account for its own
+files and for a public file whose readers pay, else to the file's account. A
+client made without a key asks anonymously, for links and the public files
+an account pays for only. `HotWith` sends a read grant
 or an owner (`?owner=` of a public link) with each ask, and an object's
 pieces are asked for with its list. A node that fails is left for the next,
 at most `Options.HotProviders` (3) failures. A node that gives no answer and
@@ -842,8 +909,10 @@ the only download: a refused ticket (the account's standing, or no hot node)
 or every node failing is `relayclient.ErrHotUnavailable`, which a later run
 may get past, and a deployment that runs no hot storage, which serves no
 downloads, is `relayclient.ErrNoDownloads`. An owner who cannot pay for
-a reader from outside its account is `relayclient.ErrOwnerCannotPay`, and a
-file the key, grant or owner may not read is `transfer.ErrNoSuchFile`. A `ReadRange` of the whole
+a reader from outside its account is `relayclient.ErrOwnerCannotPay`, a
+public file its readers pay for, read without a key, a `*relayclient.Error`
+whose `Reason` is `READER_PAYS`, and a file the key, grant or owner may not
+read `transfer.ErrNoSuchFile`. A `ReadRange` of the whole
 file is checked against its data hash; one of part of it trusts the hot
 node, which checked each chunk when it filled its cache.
 

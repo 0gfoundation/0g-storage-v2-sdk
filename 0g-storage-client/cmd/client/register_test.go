@@ -96,8 +96,8 @@ func TestRegisterByEmail(t *testing.T) {
 		len(got) <= len(prefix)+len(suffix) {
 		t.Errorf("stdout %q, want %q, a key id and %q", got, prefix, suffix)
 	}
-	if want := "client: register: a code was mailed to ada@example.com; type it and press Enter:"; !strings.Contains(stderr.String(), want) {
-		t.Errorf("stderr %q, want it to hold %q", stderr.String(), want)
+	if want := "client: register: a code was mailed to ada@example.com; type it and press Enter:\n"; stderr.String() != want {
+		t.Errorf("stderr %q, want %q", stderr.String(), want)
 	}
 	info, err := os.Stat(p)
 	if err != nil {
@@ -242,8 +242,13 @@ func TestRegisterByWallet(t *testing.T) {
 	if want := " in account " + personal + " "; !strings.Contains(stdout.String(), want) {
 		t.Errorf("stdout %q, want it to hold %q", stdout.String(), want)
 	}
-	if strings.Contains(stderr.String(), "warning") {
-		t.Errorf("stderr %q warns, though the wallet is not the key", stderr.String())
+	// The wallet is not the key, so nothing warns of that; its user has no
+	// email, which register tells once, naming the service, the console and
+	// the chain it was given: bind-email would go to the testnet's otherwise.
+	if want := "client: register: no email is bound: no warning comes before unpaid files are erased (client balance shows from when); " +
+		"bind one with client bind-email -wallet-key " + w + " -email <address> -account-service " + url +
+		" -console https://console.example -chain-id 16602\n"; stderr.String() != want {
+		t.Errorf("stderr %q, want %q", stderr.String(), want)
 	}
 
 	fresh := filepath.Join(dir, "fresh.key")
@@ -281,10 +286,13 @@ func TestRegisterWalletAsKey(t *testing.T) {
 	if want := "client: register: key " + walletAddr + " registered as "; !strings.HasPrefix(stdout.String(), want) {
 		t.Errorf("stdout %q, want it to start %q", stdout.String(), want)
 	}
-	const warning = "client: register: warning: the wallet you sign in with is now also a storage key of the account: " +
-		"anyone holding it can use and spend the account, and removing the wallet from your user revokes the key\n"
-	if !strings.Contains(stderr.String(), warning) {
-		t.Errorf("stderr %q, want it to hold %q", stderr.String(), warning)
+	// The warning, then that no email is bound, naming the flags given alone.
+	want := "client: register: warning: the wallet you sign in with is now also a storage key of the account: " +
+		"anyone holding it can use and spend the account, and removing the wallet from your user revokes the key\n" +
+		"client: register: no email is bound: no warning comes before unpaid files are erased (client balance shows from when); " +
+		"bind one with client bind-email -wallet-key " + w + " -email <address> -account-service " + url + " -console https://console.example\n"
+	if stderr.String() != want {
+		t.Errorf("stderr %q, want %q", stderr.String(), want)
 	}
 	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 1 || entries[0].Name() != "wallet.key" {
 		t.Errorf("the directory holds %v (%v), want the wallet's file alone", entries, err)

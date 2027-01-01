@@ -13,7 +13,7 @@ import { MAX_LIST_LIMIT, Placement, labelOf, nodesOf, type Label } from "./layou
 import { deleteObject, downloadObject, uploadObject, type Files, type ObjectDeletion, type ObjectResult } from "./objects.js";
 import { uploadRelayed } from "./relayed.js";
 import { downloadHot, type Access } from "./hot.js";
-import { MAX_GRANT_LIFE_SECS, encodeGrant, signGrant } from "./relayauth.js";
+import { MAX_GRANT_LIFE_SECS, READERS_PAY, encodeGrant, isAccountId, parsePayer, payerText, signGrant, type Payer } from "./relayauth.js";
 import { RelayerClient, relayerURL, type Visibility } from "./relayer.js";
 import { pricesOf, standingOf, type Prices, type Standing } from "./standing.js";
 import { retryControlPlane } from "./retry.js";
@@ -115,8 +115,9 @@ export interface Deletion {
 }
 
 // Balance is the key's standing (storage-accounts-design.md §13): the
-// account service's ids it resolves to, its verdict and what its budgets
-// alone leave. prices are the prices in effect, from the relayer or the
+// account service's ids it resolves to, its verdict, what its budgets alone
+// leave, from when an unpaid account's data may be erased, and whether an
+// email is bound. prices are the prices in effect, from the relayer or the
 // layout, whichever answered the standing. topUp is the console where the
 // account is topped up, when it is stopped for funds and the client knows
 // the console.
@@ -135,13 +136,27 @@ export interface ListedFile {
   // opens its pieces too (private-reads-design.md §5.1).
   public: boolean;
   object: boolean;
+  // The account that pays for a public file's downloads, "" when each
+  // reader pays for its own (paid-by-design.md §2), and for a private file.
+  paidBy: string;
+}
+
+// PublishOptions says who pays for a public file's downloads
+// (paid-by-design.md §1): "owner", the file's account, for them all; another
+// account, for them all, by its agreement, as its payForDownloads answered
+// it; left out, each reader for its own, so each must be signed, and an
+// unsigned one, a plain link's among them, is refused READER_PAYS.
+export interface PublishOptions {
+  paidBy?: string;
 }
 
 // Published is a file's visibility after setPublic or publishObject
-// (private-reads-design.md §5.2), and, while it is public and the client
-// has a relayer, its public link: the relayer's link route naming the
-// file's account as the owner, so its readers bill that account (§8.2). The
-// direct path answers no link: a link names a relayer.
+// (private-reads-design.md §5.2), and, while it is public, an account pays
+// for its downloads and the client has a relayer, its public link: the
+// relayer's link route naming the file's account as the owner, so its
+// readers read that account's copy (§8.2). A file whose readers pay has no
+// link, since a plain one is refused; the direct path answers none, since a
+// link names a relayer.
 export interface Published extends Visibility {
   url?: string;
 }
@@ -178,8 +193,10 @@ export interface UploadObjectOptions {
   // chunks); a smaller one, the chunk size times a power of two, for tests.
   pieceSize?: bigint;
   signal?: AbortSignal;
-  // public publishes the object once it is stored (publishObject).
+  // public publishes the object once it is stored (publishObject), its
+  // downloads paid for by paidBy (PublishOptions).
   public?: boolean;
+  paidBy?: "owner";
 }
 
 export interface ListOptions {
@@ -360,13 +377,13 @@ export class StorageClient {
   // twice). Uploading the same content again is a dedup: nothing is written.
   // Running a failed upload again resumes it. Through a relayer, each byte
   // is sent once, and the relayer writes it to every replica. With
-  // opts.public the file is published once stored (setPublic); a publish
-  // that fails throws its error, leaving the file stored and private, and
-  // the same upload run again dedups and publishes. With opts.owner the
-  // file is that account's, billed to it, which needs its grant; under
-  // opts.label it is another file than the same content under another
-  // label or none. A publish goes with an unlabelled upload of the key's own
-  // account alone.
+  // opts.public the file is published once stored (setPublic), its downloads
+  // paid for by opts.paidBy; a publish that fails throws its error, leaving
+  // the file stored and private, and the same upload run again dedups and
+  // publishes. With opts.owner the file is that account's, billed to it,
+  // which needs its grant; under opts.label it is another file than the same
+  // content under another label or none. A publish goes with an unlabelled
+  // upload of the key's own account alone.
   async upload(src: UploadSource, opts: UploadOptions = {}): Promise<UploadResult> {
     return this.run("upload", opts.signal, async (signal) => {
       const user = this.requireUser("upload");
@@ -374,6 +391,7 @@ export class StorageClient {
       if (opts.public && (opts.owner || label.length > 0)) {
         throw new UsageError("public goes with an unlabelled upload of the key's own account: a publish names no owner or label");
       }
+      const payer = uploadPayer(opts.paidBy, opts.public);
       const source = await openSource(src, signal);
       let r: UploadResult;
       try {
@@ -384,7 +402,7 @@ export class StorageClient {
       } finally {
         await source.close();
       }
-      return opts.public ? { ...r, ...published(await this.visibility("upload", r.dataHash, true, false, signal)) } : r;
+      return opts.public ? { ...r, ...published(await this.visibility("upload", r.dataHash, true, false, payer, signal)) } : r;
     });
   }
 
@@ -392,7 +410,9 @@ export class StorageClient {
   // relayer (downloadHot): one of the key's account's own, on tickets the
   // key signs, billed per byte to the key's account; or another's public
   // file, or one opts.grant opens, billed to its owner, on tickets the key
-  // signs or, without userKey, anonymous (private-reads-design.md §12.1).
+  // signs or, without userKey, anonymous (private-reads-design.md §12.1). A
+  // public file whose readers pay is billed to the key's account, and needs
+  // userKey (paid-by-design.md §2).
   // opts.owner is the account a public link names; opts.fileId one of its
   // files by id, which an owner's own keys and its log readers read a
   // labelled file by (kv-replay design S6). The whole is checked
@@ -466,6 +486,7 @@ export class StorageClient {
   async uploadObject(src: UploadSource, opts: UploadObjectOptions = {}): Promise<ObjectResult> {
     return this.run("upload object", opts.signal, async (signal) => {
       const user = this.requireUser("uploadObject");
+      const payer = uploadPayer(opts.paidBy, opts.public);
       const source = await openSource(src, signal);
       let r: ObjectResult;
       try {
@@ -473,7 +494,7 @@ export class StorageClient {
       } finally {
         await source.close();
       }
-      return opts.public ? { ...r, ...published(await this.visibility("uploadObject", r.objectId, true, true, signal)) } : r;
+      return opts.public ? { ...r, ...published(await this.visibility("uploadObject", r.objectId, true, true, payer, signal)) } : r;
     });
   }
 
@@ -505,18 +526,56 @@ export class StorageClient {
   }
 
   // setPublic makes the account's file with dataHash public, downloadable
-  // by anyone and billed to the account, or private again
-  // (private-reads-design.md §5): through the relayer when there is one,
-  // each file's statements signed strictly increasing, else direct to the
-  // layout. No such file of the account's is a NoSuchFileError.
-  async setPublic(dataHash: string | Uint8Array, isPublic: boolean): Promise<Published> {
-    return this.run("set public", undefined, (signal) => this.visibility("setPublic", dataHash, isPublic, false, signal));
+  // by anyone, each reader paying for its own downloads, or with opts.paidBy
+  // the account, or another by its agreement, paying for them all
+  // (PublishOptions); or private again, which takes no paidBy
+  // (private-reads-design.md §5): through the relayer when there is one, each
+  // file's statements signed strictly increasing, else direct to the layout.
+  // Publishing again changes who pays. No such file of the account's is a
+  // NoSuchFileError; an agreement that does not hold, for this file or any
+  // more, a RefusedError whose reason is PAYER_SIGNATURE_INVALID.
+  async setPublic(dataHash: string | Uint8Array, isPublic: boolean, opts: PublishOptions = {}): Promise<Published> {
+    return this.run("set public", undefined, (signal) => this.visibility("setPublic", dataHash, isPublic, false, payerOf(opts.paidBy, isPublic), signal));
   }
 
   // publishObject makes the object objectId public: its piece list, which
-  // opens the pieces it names too (§6.3). Its errors are setPublic's.
-  async publishObject(objectId: string | Uint8Array): Promise<Published> {
-    return this.run("publish object", undefined, (signal) => this.visibility("publishObject", objectId, true, true, signal));
+  // opens the pieces it names too (§6.3), all paid for by opts.paidBy. Its
+  // errors are setPublic's.
+  async publishObject(objectId: string | Uint8Array, opts: PublishOptions = {}): Promise<Published> {
+    return this.run("publish object", undefined, (signal) => this.visibility("publishObject", objectId, true, true, payerOf(opts.paidBy, true), signal));
+  }
+
+  // payForDownloads agrees that the key's account pays for the downloads of
+  // another account's public file: opts.owner's, the id of the account that
+  // holds it, with opts.dataHash; or with opts.object, of that object, its
+  // list and every piece it names (paid-by-design.md §4). It answers the
+  // agreement, text its owner passes to setPublic, or publishObject, as
+  // paidBy within 15 minutes; until then nothing changes. It is signed here,
+  // and the relayer asked which account the key is of, so it needs one. The
+  // account pays for every download, with no limit, until stopPaying, or
+  // until the owner publishes the file again or makes it private.
+  async payForDownloads(opts: { owner: string; dataHash: string | Uint8Array; object?: boolean }): Promise<string> {
+    return this.run("pay for downloads", undefined, async (signal) => {
+      this.requireUser("payForDownloads");
+      const h = fileOf(opts);
+      const { relayer } = this.#parts;
+      if (!relayer) throw new UsageError("a relayer says which account the key is of: set relayer");
+      return payerText(await relayer.payForDownloads(opts.owner, h, opts.object ?? false, signal));
+    });
+  }
+
+  // stopPaying ends that: the key's account pays for the downloads of
+  // opts.owner's file, or object, with opts.dataHash no more, and each reader
+  // pays from then on, through the relayer when there is one, else direct. It
+  // answers whether the account was paying; false changed nothing.
+  async stopPaying(opts: { owner: string; dataHash: string | Uint8Array }): Promise<boolean> {
+    return this.run("stop paying", undefined, async (signal) => {
+      const user = this.requireUser("stopPaying");
+      const h = fileOf(opts);
+      const { env, relayer } = this.#parts;
+      if (relayer) return relayer.stopPaying(opts.owner, h, signal);
+      return (await retryControlPlane(env.tuning, isTransient, () => env.layout.stopPaying({ user, owner: opts.owner, dataHash: h }, { signal }), signal)).stopped;
+    });
   }
 
   // endLinks ends the links of the account's file with dataHash: every read
@@ -591,17 +650,20 @@ export class StorageClient {
     return { grant, url: relayer.link(h, { grant }), expiresAt: new Date(Number(g.expiresAt) * 1000) };
   }
 
-  // visibility sets the visibility of user's file with hash, for op.
-  private async visibility(op: string, hash: string | Uint8Array, isPublic: boolean, object: boolean, signal: AbortSignal): Promise<Published> {
+  // visibility sets the visibility of user's file with hash, paid for by
+  // payer while public, for op.
+  private async visibility(op: string, hash: string | Uint8Array, isPublic: boolean, object: boolean, payer: Payer, signal: AbortSignal): Promise<Published> {
     const user = this.requireUser(op);
     const h = typeof hash === "string" ? fromHex(hash) : hash;
     const { env, relayer } = this.#parts;
     const v = await this.ownFile(op, user, h, async () => {
-      if (relayer) return isPublic ? relayer.publish(h, object, signal) : relayer.unpublish(h, signal);
-      const r = await retryControlPlane(env.tuning, isTransient, () => env.layout.setFileVisibility({ user, dataHash: h, public: isPublic, object }, { signal }), signal);
-      return { fileId: r.fileId, public: r.public, object: r.object, accountId: r.accountId };
+      if (relayer) return isPublic ? relayer.publish(h, object, payer, signal) : relayer.unpublish(h, signal);
+      const r = await retryControlPlane(env.tuning, isTransient, () => env.layout.setFileVisibility({
+        user, dataHash: h, public: isPublic, object, paidBy: payer.account, payerSignedAt: payer.signedAt, payerSignature: payer.signature,
+      }, { signal }), signal);
+      return { fileId: r.fileId, public: r.public, object: r.object, accountId: r.accountId, paidBy: r.paidBy };
     });
-    return relayer && v.public ? { ...v, url: relayer.link(h, { owner: v.accountId }) } : v;
+    return relayer && v.public && v.paidBy ? { ...v, url: relayer.link(h, { owner: v.accountId }) } : v;
   }
 
   // ownFile is call's answer on user's file with h, for op: a
@@ -639,7 +701,7 @@ export class StorageClient {
       const r = await retryControlPlane(tuning, isTransient, () => layout.listFiles({ user, limit: limit ?? 0, beforeFileId: before ?? 0n }, { signal }), signal);
       return {
         files: r.files.map((f) => ({
-          fileId: f.fileId, dataHash: toHex(f.dataHash), size: f.fileSize, availableAt: new Date(Number(f.availableAt) * 1000), public: f.public, object: f.object,
+          fileId: f.fileId, dataHash: toHex(f.dataHash), size: f.fileSize, availableAt: new Date(Number(f.availableAt) * 1000), public: f.public, object: f.object, paidBy: f.paidBy,
         })),
         ...(r.nextBeforeFileId > 0n && { next: r.nextBeforeFileId }),
       };
@@ -922,8 +984,33 @@ interface Which {
 const NO_LABEL: Which = { label: new Uint8Array(), expectedFileId: 0n };
 
 // published is what an upload reports of the publish after it.
-function published(p: Published): { public: true; url?: string } {
-  return { public: true, ...(p.url !== undefined && { url: p.url }) };
+function published(p: Published): { public: true; paidBy: string; url?: string } {
+  return { public: true, paidBy: p.paidBy, ...(p.url !== undefined && { url: p.url }) };
+}
+
+// payerOf is paidBy as a publish takes it, left out for each reader: a
+// UsageError for text that is no payer, and for a payer without a publish.
+function payerOf(paidBy: string | undefined, isPublic: boolean | undefined): Payer {
+  if (paidBy === undefined) return READERS_PAY;
+  if (paidBy === "") throw new UsageError("paidBy is empty: leave it out for each reader to pay");
+  const payer = parsePayer(paidBy);
+  if (!isPublic) throw new UsageError("paidBy goes with a public file: publish it, or leave paidBy out");
+  return payer;
+}
+
+// uploadPayer is payerOf for a public upload, which takes no agreement:
+// another account agrees to pay for a file that is stored.
+function uploadPayer(paidBy: string | undefined, isPublic: boolean | undefined): Payer {
+  const payer = payerOf(paidBy, isPublic);
+  if (payer.signature.length > 0) throw new UsageError("an upload's paidBy is \"owner\" or left out: another account agrees once the file is stored, for setPublic or publishObject");
+  return payer;
+}
+
+// fileOf is f's data hash, of a file another account holds: f.owner must be
+// that account's id as a statement spells it, a lowercase UUID.
+function fileOf(f: { owner: string; dataHash: string | Uint8Array }): Uint8Array {
+  if (!isAccountId(f.owner)) throw new UsageError(`owner is the id of the account that holds the file, not ${JSON.stringify(f.owner)}`);
+  return typeof f.dataHash === "string" ? fromHex(f.dataHash) : f.dataHash;
 }
 
 // logReaderLabel is a log reader's label's bytes: 1 to 32 of them, a

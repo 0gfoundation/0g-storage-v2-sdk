@@ -5,7 +5,7 @@ import type { Deletion, ListedUpload, Listing, LogReaderGrant, UploadGrant, Uplo
 import { loopbackHost } from "./address.js";
 import { toHex, unpack } from "./datahash.js";
 import { RelayerError, StorageError, UsageError, isRelayerTransient, type ChunkRange, type RelayerAnswer } from "./errors.js";
-import { NAME, VERSION, sign, type Domain, type Statement } from "./relayauth.js";
+import { NAME, VERSION, agree, sign, type Domain, type Payer, type Statement } from "./relayauth.js";
 import { sleep } from "./retry.js";
 import { checkStanding, type Prices, type Standing } from "./standing.js";
 import type { Tuning } from "./tuning.js";
@@ -119,13 +119,16 @@ export interface HotAsk {
 }
 
 // Visibility is a file's visibility after a change (private-reads-design.md
-// §5.2): its id, whether anyone may download it, and as an object's list,
-// and the account it belongs to, which a public link names as the owner.
+// §5.2): its id, whether anyone may download it, and as an object's list;
+// the account it belongs to, which a public link names as the owner; and the
+// account that pays for its downloads, "" for each reader's own and for a
+// private file (paid-by-design.md §3).
 export interface Visibility {
   fileId: bigint;
   public: boolean;
   object: boolean;
   accountId: string;
+  paidBy: string;
 }
 
 // GrantsEnded is a file's grant cutoff after EndReadGrants
@@ -148,6 +151,13 @@ interface FileStatement {
   prev: bigint;
   resignedAt?: number;
 }
+
+// VisibilityStatement is a statement on one file's visibility, or on who
+// pays for it, without the signedAt its request gives it.
+type VisibilityStatement =
+  | { kind: "Publish" | "PublishObject"; dataHash: Uint8Array; paidBy: string }
+  | { kind: "Unpublish" | "EndReadGrants"; dataHash: Uint8Array }
+  | { kind: "StopPaying"; owner: string; dataHash: Uint8Array };
 
 // Request is one request to the relayer: statement, when given, is what the
 // request is signed with for a signedAt; lagging marks a delete, which the
@@ -310,8 +320,10 @@ export class RelayerClient {
       files: a.files.map((v) => {
         const f = record(v);
         if (typeof f.dataHash !== "string" || !/^[0-9a-f]{64}$/.test(f.dataHash)) throw malformed(`${JSON.stringify(f.dataHash)} is not a data hash`);
-        if (typeof f.public !== "boolean" || typeof f.object !== "boolean") throw malformed("want public and object, booleans");
-        return { fileId: decimal(f.fileId), dataHash: f.dataHash, size: BigInt(int(f.fileSize)), availableAt: new Date(int(f.availableAt) * 1000), public: f.public, object: f.object };
+        if (typeof f.public !== "boolean" || typeof f.object !== "boolean" || typeof f.paidBy !== "string") {
+          throw malformed("want public and object, booleans, and paidBy, a string");
+        }
+        return { fileId: decimal(f.fileId), dataHash: f.dataHash, size: BigInt(int(f.fileSize)), availableAt: new Date(int(f.availableAt) * 1000), public: f.public, object: f.object, paidBy: f.paidBy };
       }),
       ...(a.next !== undefined && { next: decimal(a.next) }),
     };
@@ -432,27 +444,63 @@ export class RelayerClient {
   // publish is PUT /v1/files/{dataHash}/public, signed as a Publish, or with
   // object as a PublishObject, which opens the pieces the list names too
   // (private-reads-design.md §5.2, §6.3, §8.4): the signer's file with
-  // dataHash becomes downloadable by anyone, billed to its account.
-  async publish(dataHash: Uint8Array, object: boolean, signal?: AbortSignal): Promise<Visibility> {
-    return this.visibility("PUT", dataHash, object ? "PublishObject" : "Publish", object ? "?object=true" : "", signal);
+  // dataHash becomes downloadable by anyone, its downloads paid for by payer
+  // (paid-by-design.md §3), which the body carries, another account's with
+  // its agreement, and whose account the signature covers.
+  async publish(dataHash: Uint8Array, object: boolean, payer: Payer, signal?: AbortSignal): Promise<Visibility> {
+    const { account: paidBy, signedAt, signature } = payer;
+    const s = { kind: object ? "PublishObject" : "Publish", dataHash, paidBy } as const;
+    const body = { paidBy, ...(signature.length > 0 && { payerSignedAt: Number(signedAt), payerSignature: "0x" + toHex(signature) }) };
+    return this.visibility("PUT", s, object ? "?object=true" : "", signal, paidBy ? JSON.stringify(body) : undefined);
+  }
+
+  // payForDownloads agrees that the key's account pays for the downloads of
+  // the file with dataHash of owner, an account id, or with object of the
+  // object with that id, its list and its pieces (paid-by-design.md §4). It
+  // is signed here and changes nothing; the relayer is asked only which
+  // account the key is of. It is signed at the relayer's clock, as that
+  // answer's Date gives it: only this account can sign one again, so one
+  // dated early would be refused with nothing to correct it, and one dated
+  // late would outlast a stop.
+  async payForDownloads(owner: string, dataHash: Uint8Array, object: boolean, signal?: AbortSignal): Promise<Payer> {
+    let date: number | undefined;
+    const { accountId } = await this.standing(signal, (d) => { date = d; });
+    const now = date === undefined ? this.signedAt() : BigInt(Math.floor(date / 1000));
+    const [signedAt] = this.fileSignedAt(toHex(dataHash), 0n, now);
+    return agree(this.domain, accountId, { kind: "PayForDownloads", owner, dataHash, object, signedAt }, this.key!);
+  }
+
+  // stopPaying is DELETE /v1/files/{dataHash}/payer, signed as a StopPaying:
+  // the key's account pays for the downloads of owner's file with dataHash no
+  // more, and each reader pays from then on (§4). It answers whether the
+  // account was paying; false changed nothing.
+  async stopPaying(owner: string, dataHash: Uint8Array, signal?: AbortSignal): Promise<boolean> {
+    await this.signing(signal);
+    const r = this.fileRequest("DELETE", `v1/files/${toHex(dataHash)}/payer?owner=${owner}`, { kind: "StopPaying", owner, dataHash }, signal);
+    const a = record(await this.retrying(() => this.request(r), signal));
+    if (typeof a.stopped !== "boolean") throw malformed("want stopped, a boolean");
+    return a.stopped;
   }
 
   // unpublish is DELETE /v1/files/{dataHash}/public, signed as an
   // Unpublish: the file is private again.
   async unpublish(dataHash: Uint8Array, signal?: AbortSignal): Promise<Visibility> {
-    return this.visibility("DELETE", dataHash, "Unpublish", "", signal);
+    return this.visibility("DELETE", { kind: "Unpublish", dataHash }, "", signal);
   }
 
-  // visibility sends kind's statement on dataHash as method, query after the
-  // path, and reads the visibility it answers.
-  private async visibility(method: string, dataHash: Uint8Array, kind: "Publish" | "PublishObject" | "Unpublish", query: string, signal?: AbortSignal): Promise<Visibility> {
+  // visibility sends s, a statement on its file, as method, query after the
+  // path, with a JSON body when there is one, and reads the visibility it
+  // answers.
+  private async visibility(method: string, s: VisibilityStatement, query: string, signal?: AbortSignal, body?: string): Promise<Visibility> {
     await this.signing(signal);
-    const r = this.fileRequest(method, `v1/files/${toHex(dataHash)}/public${query}`, kind, dataHash, signal);
+    const r: Request = {
+      ...this.fileRequest(method, `v1/files/${toHex(s.dataHash)}/public${query}`, s, signal), ...(body !== undefined && { body, headers: JSON_BODY }),
+    };
     const a = record(await this.retrying(() => this.request(r), signal));
-    if (typeof a.public !== "boolean" || typeof a.object !== "boolean" || typeof a.accountId !== "string") {
-      throw malformed("want public and object, booleans, and accountId, a string");
+    if (typeof a.public !== "boolean" || typeof a.object !== "boolean" || typeof a.accountId !== "string" || typeof a.paidBy !== "string") {
+      throw malformed("want public and object, booleans, and accountId and paidBy, strings");
     }
-    return { fileId: decimal(a.fileId), public: a.public, object: a.object, accountId: a.accountId };
+    return { fileId: decimal(a.fileId), public: a.public, object: a.object, accountId: a.accountId, paidBy: a.paidBy };
   }
 
   // endGrants is DELETE /v1/files/{dataHash}/grants, signed as an
@@ -462,18 +510,18 @@ export class RelayerClient {
   async endGrants(dataHash: Uint8Array, signal?: AbortSignal): Promise<GrantsEnded> {
     await this.signing(signal);
     let date: number | undefined;
-    const r = { ...this.fileRequest("DELETE", `v1/files/${toHex(dataHash)}/grants`, "EndReadGrants", dataHash, signal), onDate: (d: number | undefined) => { date = d; } };
+    const r = { ...this.fileRequest("DELETE", `v1/files/${toHex(dataHash)}/grants`, { kind: "EndReadGrants", dataHash }, signal), onDate: (d: number | undefined) => { date = d; } };
     const a = record(await this.retrying(() => this.request(r), signal));
     return { fileId: decimal(a.fileId), grantsCutoff: new Date(int(a.grantsCutoff) * 1000), ...(date !== undefined && { answeredAt: new Date(date) }) };
   }
 
-  // fileRequest is a request signing kind's statement on file, on the
+  // fileRequest is a request signing s, a statement on its file, on the
   // file's clock. It is made once and retried as it is, so every retry
   // re-sends the signedAt it took.
-  private fileRequest(method: string, path: string, kind: "Publish" | "PublishObject" | "Unpublish" | "EndReadGrants", file: Uint8Array, signal?: AbortSignal): Request {
+  private fileRequest(method: string, path: string, s: VisibilityStatement, signal?: AbortSignal): Request {
     return {
-      method, path, signal, lagging: true, file: { hash: toHex(file), at: 0n, prev: 0n },
-      statement: (signedAt) => ({ kind, dataHash: file, signedAt }),
+      method, path, signal, lagging: true, file: { hash: toHex(s.dataHash), at: 0n, prev: 0n },
+      statement: (signedAt) => ({ ...s, signedAt }),
     };
   }
 
@@ -522,19 +570,27 @@ export class RelayerClient {
   // standing is GET /v1/standing (storage-accounts-design.md §6, §13): the
   // standing of the user's key, signed as a Standing statement, checked as
   // the layout's is (checkStanding); its payer's figures, for an owner, each
-  // a bigint from a safe integer, but the runway (runway).
-  async standing(signal?: AbortSignal): Promise<Standing> {
+  // a bigint from a safe integer, but the runway (runway). onDate is told the
+  // answer's Date.
+  async standing(signal?: AbortSignal, onDate?: (date: number | undefined) => void): Promise<Standing> {
     await this.signing(signal);
     const a = record(await this.retrying(() => this.request({
-      method: "GET", path: "v1/standing", signal, statement: (signedAt) => ({ kind: "Standing", signedAt }),
+      method: "GET", path: "v1/standing", signal, statement: (signedAt) => ({ kind: "Standing", signedAt }), ...(onDate && { onDate }),
     }), signal));
     for (const k of ["accountId", "principalId", "keyId", "verdict", "reason"] as const) {
       if (typeof a[k] !== "string") throw malformed(`want ${k}, a string`);
     }
-    const resetsAt = integer(a.resetsAt);
-    const s: Standing = { accountId: a.accountId as string, principalId: a.principalId as string, keyId: a.keyId as string, verdict: a.verdict as Standing["verdict"] };
+    if (typeof a.emailBound !== "boolean") throw malformed("want emailBound, a boolean");
+    const [resetsAt, unpaidSince, reclaimAt] = [integer(a.resetsAt), integer(a.unpaidSince), integer(a.reclaimAt)];
+    const s: Standing = {
+      accountId: a.accountId as string, principalId: a.principalId as string, keyId: a.keyId as string, verdict: a.verdict as Standing["verdict"], emailBound: a.emailBound,
+    };
     if (a.reason !== "") s.reason = a.reason as string;
     if (resetsAt !== 0) s.resetsAt = new Date(resetsAt * 1000);
+    if (unpaidSince !== 0) {
+      s.unpaidSince = new Date(unpaidSince * 1000);
+      s.reclaimAt = new Date(reclaimAt * 1000);
+    }
     if (a.allowanceMicros !== undefined) s.allowanceMicros = BigInt(integer(a.allowanceMicros));
     if (a.payer !== undefined) {
       const p = record(a.payer);
@@ -665,11 +721,11 @@ export class RelayerClient {
   }
 
   // fileSignedAt takes a signedAt for a statement on file: the signing
-  // clock, past the file's last and at least floor. It answers it and the
-  // file's last before it, and records it as the last.
-  private fileSignedAt(file: string, floor: bigint): [bigint, bigint] {
+  // clock, or now in its place, past the file's last and at least floor. It
+  // answers it and the file's last before it, and records it as the last.
+  private fileSignedAt(file: string, floor: bigint, now = this.signedAt()): [bigint, bigint] {
     const prev = this.lastSigned.get(file) ?? 0n;
-    const s = [this.signedAt(), prev + 1n, floor].reduce((a, b) => (a > b ? a : b));
+    const s = [now, prev + 1n, floor].reduce((a, b) => (a > b ? a : b));
     this.lastSigned.set(file, s);
     return [s, prev];
   }

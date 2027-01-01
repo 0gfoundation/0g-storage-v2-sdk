@@ -30,11 +30,12 @@ var ErrHotUnavailable = errors.New("relayclient: no hot download")
 // Unimplemented). It is no ErrHotUnavailable: no later run reads the file.
 var ErrNoDownloads = errors.New("relayclient: this deployment serves no downloads")
 
-// ErrOwnerCannotPay marks a download the file's owner cannot pay for now
-// (private-reads-design.md §7.4): the relayer's 402 OWNER_CANNOT_PAY,
-// answered to a reader outside the owner's account. The cause is the
-// owner's standing, not the reader's, and nothing the reader does mends it.
-var ErrOwnerCannotPay = errors.New("relayclient: the file's owner cannot pay for downloads now")
+// ErrOwnerCannotPay marks a download that the file's owner, or the account
+// its publish names to pay, cannot pay for now (private-reads-design.md
+// §7.4): the relayer's 402 OWNER_CANNOT_PAY, answered to a reader outside
+// the owner's account. The cause is that account's standing, not the
+// reader's, and nothing the reader does mends it.
+var ErrOwnerCannotPay = errors.New("relayclient: the file's owner, or the account paying for its downloads, cannot pay now")
 
 // Hot is the client's hot downloads (hot-storage-design.md §11.1;
 // private-reads-design.md §12.1): files read from hot nodes on tickets the
@@ -42,8 +43,9 @@ var ErrOwnerCannotPay = errors.New("relayclient: the file's owner cannot pay for
 // ticket, POST /v1/hot/{dataHash}, whose answer names the file's size; a
 // read streams from the ticket's node, the whole file checked against its
 // data hash. With a key each ask is signed as a HotDownload: the account's
-// own files bill the account, others' public files their owners. Without
-// one each ask is anonymous, carrying no X-0G-* header: public files alone.
+// own files bill the account, and others' public files their owners or, when
+// their readers pay, the account too. Without one each ask is anonymous,
+// carrying no X-0G-* header: public files an account pays for alone.
 // Hot is HotWith(Access{}).
 func (c *Client) Hot() transfer.FileReader { return c.HotWith(Access{}) }
 

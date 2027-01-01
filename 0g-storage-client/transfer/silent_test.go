@@ -2,85 +2,13 @@ package transfer
 
 import (
 	"context"
-	"io"
-	"net"
-	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-common/layout"
+	layoutv1 "github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-common/proto/gen/layoutv1"
+	"github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-common/proxytest"
 )
-
-// silencer is a TCP proxy to a unit whose silence makes every connection it
-// carries swallow what is sent either way without closing — a path that
-// black-holes, as to a host that lost power — while later connections pass.
-type silencer struct {
-	lis      net.Listener
-	target   string
-	accepted atomic.Int64
-
-	mu    sync.Mutex
-	muted []*atomic.Bool // one per connection carried
-}
-
-func startSilencer(t *testing.T, target string) *silencer {
-	t.Helper()
-	lis, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("listen: %v", err)
-	}
-	s := &silencer{lis: lis, target: target}
-	t.Cleanup(func() { _ = lis.Close() })
-	go func() {
-		for {
-			c, err := lis.Accept()
-			if err != nil {
-				return
-			}
-			s.accepted.Add(1)
-			u, err := net.Dial("tcp", target)
-			if err != nil {
-				_ = c.Close()
-				continue
-			}
-			t.Cleanup(func() { _ = c.Close(); _ = u.Close() })
-			muted := new(atomic.Bool)
-			s.mu.Lock()
-			s.muted = append(s.muted, muted)
-			s.mu.Unlock()
-			go pipe(u, c, muted)
-			go pipe(c, u, muted)
-		}
-	}()
-	return s
-}
-
-// pipe copies from src to dst until either closes, dropping what it reads
-// once muted.
-func pipe(dst io.Writer, src io.Reader, muted *atomic.Bool) {
-	buf := make([]byte, 32<<10)
-	for {
-		n, err := src.Read(buf)
-		if n > 0 && !muted.Load() {
-			if _, werr := dst.Write(buf[:n]); werr != nil {
-				return
-			}
-		}
-		if err != nil {
-			return
-		}
-	}
-}
-
-// silence mutes every connection carried so far.
-func (s *silencer) silence() {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	for _, m := range s.muted {
-		m.Store(true)
-	}
-}
 
 // A kept connection that goes silent mid-RPC — its path black-holes — is
 // pinged, dropped when the ping goes unanswered, and dialed afresh: the write
@@ -90,14 +18,14 @@ func (s *silencer) silence() {
 func TestUnitPool_ASilentConnectionIsDroppedAndRedialed(t *testing.T) {
 	t.Parallel()
 	f := newFakeUnit(&seqClock{})
-	proxy := startSilencer(t, startFake(t, f))
-	res := &fakeResolver{epoch: 1, replicas: []layout.NodeRef{{ProviderID: 1, Endpoint: proxy.lis.Addr().String()}}}
+	proxy := proxytest.Start(t, startFake(t, f))
+	res := &fakeResolver{epoch: 1, replicas: []layout.NodeRef{{ProviderID: 1, Endpoint: proxy.Addr()}}}
 	p := newPoolOpts(t, Options{RPCTimeout: time.Second, RetryWindow: 25 * time.Second, RetryMaxBackoff: 100 * time.Millisecond})
 	if err := chainWrite(context.Background(), p, res, 1, []byte("before")); err != nil {
 		t.Fatalf("write: %v", err)
 	}
 
-	proxy.silence()
+	proxy.Silence()
 	start := time.Now()
 	if err := chainWrite(context.Background(), p, res, 2, []byte("after")); err != nil {
 		t.Fatalf("write over a silent connection failed after %v: %v", time.Since(start), err)
@@ -105,8 +33,60 @@ func TestUnitPool_ASilentConnectionIsDroppedAndRedialed(t *testing.T) {
 	if _, ok := f.stored(2); !ok {
 		t.Error("the write after the silence is not stored")
 	}
-	if got := proxy.accepted.Load(); got != 2 {
+	if got := proxy.Accepted(); got != 2 {
 		t.Errorf("the proxy carried %d connections, want 2: the silent one, then the redial", got)
 	}
 	t.Logf("written %v after the silence", time.Since(start).Round(time.Millisecond))
+}
+
+// The connection to the layout, one for every call of a relayer or a hot node,
+// is pinged as a unit's is: once it goes silent it is dropped and the next call
+// dials afresh, where TCP alone would fail every call for some 16 minutes.
+func TestDialLayout_ASilentConnectionIsDroppedAndRedialed(t *testing.T) {
+	t.Parallel()
+	proxy := proxytest.Start(t, startLayoutFakeServer(t, nil))
+	conn, err := DialLayout(proxy.Addr(), Options{InsecureTransport: true, RPCTimeout: time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	call := func() error {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		_, err := layoutv1.NewLayoutServiceClient(conn).GetLayout(ctx, &layoutv1.GetLayoutRequest{})
+		return err
+	}
+	if err := call(); err != nil {
+		t.Fatalf("GetLayout: %v", err)
+	}
+
+	proxy.Silence()
+	start := time.Now()
+	for err := call(); err != nil; err = call() {
+		if time.Since(start) > 25*time.Second {
+			t.Fatalf("GetLayout still fails %v after the silence: %v", time.Since(start).Round(time.Second), err)
+		}
+	}
+	if got := proxy.Accepted(); got != 2 {
+		t.Errorf("the proxy carried %d connections, want 2: the silent one, then the redial", got)
+	}
+	t.Logf("answered %v after the silence", time.Since(start).Round(time.Millisecond))
+}
+
+// DialLayout takes opts unchecked, so the answer to a ping is given no less
+// than DefaultRPCTimeout: a first call after gRPC's 10s without one is pinged,
+// and must not fail for a negative RPCTimeout, or one under the round trip.
+func TestDialLayout_AnIdleConnectionTakesItsNextCall(t *testing.T) {
+	t.Parallel()
+	conn, err := DialLayout(startLayoutFakeServer(t, nil), Options{InsecureTransport: true, RPCTimeout: -time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	for _, idle := range []time.Duration{0, minKeepaliveTime + 500*time.Millisecond} {
+		time.Sleep(idle)
+		if err := getLayout(t, conn); err != nil {
+			t.Fatalf("GetLayout after %v idle: %v", idle, err)
+		}
+	}
 }

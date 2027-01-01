@@ -17,12 +17,13 @@ import (
 )
 
 // signInAnswer is what a sign-in answers, the fields Key and BindEmail
-// read of it: the session, the user's id, and whether this sign-in made the
-// user.
+// read of it: the session, the user's id, whether this sign-in made the
+// user, and whether the user holds an email login.
 type signInAnswer struct {
-	Session string `json:"session"`
-	UserID  string `json:"user_id"`
-	Created bool   `json:"created"`
+	Session    string `json:"session"`
+	UserID     string `json:"user_id"`
+	Created    bool   `json:"created"`
+	EmailBound bool   `json:"email_bound"`
 }
 
 // checkConsole refuses a console URL that is not scheme://host[:port], a
@@ -126,17 +127,17 @@ type accountRow struct {
 	PrincipalID string `json:"principal_id"`
 }
 
-// pick is the account and principal the signed-in user registers in:
-// cfg.Account when set, else its personal account; as cfg.Principal when
-// set, else its own principal there. An account the user is not in is
-// ErrNoSuchAccount, one it manages billing of ErrBillingRole; each names the
-// user's accounts, and neither asks for a nonce.
-func (s *service) pick(ctx context.Context) (acct, principal string, err error) {
+// pick is the account the signed-in user registers in, cfg.Account when
+// set, else its personal account, with the principal the key acts as:
+// cfg.Principal when set, else its own there. An account the user is not in
+// is ErrNoSuchAccount, one it manages billing of ErrBillingRole; each names
+// the user's accounts, and neither asks for a nonce.
+func (s *service) pick(ctx context.Context) (accountRow, error) {
 	var list struct {
 		Accounts []accountRow `json:"accounts"`
 	}
 	if err := s.call(ctx, http.MethodGet, "/v1/accounts", nil, "", &list); err != nil {
-		return "", "", err
+		return accountRow{}, err
 	}
 	i := slices.IndexFunc(list.Accounts, func(a accountRow) bool {
 		if s.cfg.Account != "" {
@@ -145,18 +146,18 @@ func (s *service) pick(ctx context.Context) (acct, principal string, err error) 
 		return a.Kind == "personal"
 	})
 	if i < 0 {
-		return "", "", fmt.Errorf("%w; yours: %s", ErrNoSuchAccount, accountsOf(list.Accounts))
+		return accountRow{}, fmt.Errorf("%w; yours: %s", ErrNoSuchAccount, accountsOf(list.Accounts))
 	}
 	a := list.Accounts[i]
 	switch {
 	case a.Role == "billing":
-		return "", "", fmt.Errorf("%w; yours: %s", ErrBillingRole, accountsOf(list.Accounts))
+		return accountRow{}, fmt.Errorf("%w; yours: %s", ErrBillingRole, accountsOf(list.Accounts))
 	case s.cfg.Principal != "":
-		return a.ID, s.cfg.Principal, nil
+		a.PrincipalID = s.cfg.Principal
 	case a.PrincipalID == "":
-		return "", "", fmt.Errorf("%w: the account names no principal of yours", ErrMalformedAnswer)
+		return accountRow{}, fmt.Errorf("%w: the account names no principal of yours", ErrMalformedAnswer)
 	}
-	return a.ID, a.PrincipalID, nil
+	return a, nil
 }
 
 // accountsOf is rows as "<id> (<kind>, <role>)", comma-separated; "none"

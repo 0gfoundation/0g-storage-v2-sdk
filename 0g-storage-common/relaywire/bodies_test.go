@@ -86,14 +86,15 @@ func TestWritten(t *testing.T) {
 }
 
 // A listing's next is present, a decimal, while more may follow, and absent
-// on the last page; each file says whether it is public, and as an object.
+// on the last page; each file says whether it is public, as an object, and
+// who pays for its downloads.
 func TestListing(t *testing.T) {
 	page := Listing{Files: []ListedFile{
 		{FileID: 9, DataHash: Hash(common.HexToHash("0x01")), FileSize: 10, AvailableAt: 1_700_000_000},
-		{FileID: 8, DataHash: Hash(common.HexToHash("0x02")), FileSize: 20, AvailableAt: 1_600_000_000, Public: true, Object: true},
+		{FileID: 8, DataHash: Hash(common.HexToHash("0x02")), FileSize: 20, AvailableAt: 1_600_000_000, Public: true, Object: true, PaidBy: "acct-1"},
 	}, Next: 8}
-	if got := mustJSON(t, page); got != `{"files":[{"fileId":"9","dataHash":"`+strings.Repeat("0", 63)+`1","fileSize":10,"availableAt":1700000000,"public":false,"object":false},`+
-		`{"fileId":"8","dataHash":"`+strings.Repeat("0", 63)+`2","fileSize":20,"availableAt":1600000000,"public":true,"object":true}],"next":"8"}` {
+	if got := mustJSON(t, page); got != `{"files":[{"fileId":"9","dataHash":"`+strings.Repeat("0", 63)+`1","fileSize":10,"availableAt":1700000000,"public":false,"object":false,"paidBy":""},`+
+		`{"fileId":"8","dataHash":"`+strings.Repeat("0", 63)+`2","fileSize":20,"availableAt":1600000000,"public":true,"object":true,"paidBy":"acct-1"}],"next":"8"}` {
 		t.Errorf("a page = %s", got)
 	}
 	if got := mustJSON(t, Listing{Files: []ListedFile{}}); got != `{"files":[]}` {
@@ -261,13 +262,26 @@ func TestHotRequestLimitFitsAFullList(t *testing.T) {
 	}
 }
 
-// A visibility change answers the file, its two bits and its account; ended
+// A visibility change answers the file, its two bits, its account and who pays
+// for its downloads; a publish asks for a payer, or none, each reader, with
+// another account's agreement; a stop answers whether there was one; ended
 // links answer the file and the new cutoff, unix seconds (§8.4).
 func TestVisibility(t *testing.T) {
-	v := Visibility{FileID: 12, Public: true, AccountID: "acct-1"}
-	want := `{"fileId":"12","public":true,"object":false,"accountId":"acct-1"}`
+	v := Visibility{FileID: 12, Public: true, AccountID: "acct-1", PaidBy: "acct-1"}
+	want := `{"fileId":"12","public":true,"object":false,"accountId":"acct-1","paidBy":"acct-1"}`
 	if got := mustJSON(t, v); got != want {
 		t.Errorf("Visibility = %s, want %s", got, want)
+	}
+	if got := mustJSON(t, PublishRequest{}) + mustJSON(t, PublishRequest{PaidBy: "owner"}); got != `{}{"paidBy":"owner"}` {
+		t.Errorf("PublishRequest = %s, want {} and the payer", got)
+	}
+	agreed := PublishRequest{PaidBy: "acct-2", PayerSignedAt: 1766000000, PayerSignature: []byte{0xab, 0x01}}
+	const agreedJSON = `{"paidBy":"acct-2","payerSignedAt":1766000000,"payerSignature":"0xab01"}`
+	if got := mustJSON(t, agreed); got != agreedJSON {
+		t.Errorf("PublishRequest with an agreement = %s, want %s", got, agreedJSON)
+	}
+	if got := mustJSON(t, PayerStopped{Stopped: true}) + mustJSON(t, PayerStopped{}); got != `{"stopped":true}{"stopped":false}` {
+		t.Errorf("PayerStopped = %s", got)
 	}
 	var back Visibility
 	if err := json.Unmarshal([]byte(want), &back); err != nil || back != v {
@@ -352,7 +366,7 @@ func TestHotTicket(t *testing.T) {
 // (storage-accounts-design.md S15).
 func TestStandingOmitsAnAbsentAllowance(t *testing.T) {
 	if got, want := mustJSON(t, Standing{AccountID: "a", Verdict: "serve"}),
-		`{"accountId":"a","principalId":"","keyId":"","verdict":"serve","reason":"","resetsAt":0}`; got != want {
+		`{"accountId":"a","principalId":"","keyId":"","verdict":"serve","reason":"","resetsAt":0,"unpaidSince":0,"reclaimAt":0,"emailBound":false}`; got != want {
 		t.Errorf("Standing without an allowance = %s\nwant %s", got, want)
 	}
 	zero := int64(0)
@@ -366,6 +380,15 @@ func TestStandingOmitsAnAbsentAllowance(t *testing.T) {
 	s = Standing{}
 	if err := json.Unmarshal([]byte(`{}`), &s); err != nil || s.AllowanceMicros != nil {
 		t.Errorf("{} decodes to %v (%v), want nil", s.AllowanceMicros, err)
+	}
+}
+
+// An unpaid account's standing says since when and from when its data may be
+// erased, in unix seconds, and whether an email is bound to warn anyone.
+func TestStandingUnpaid(t *testing.T) {
+	got := mustJSON(t, Standing{UnpaidSince: 1_800_000_000, ReclaimAt: 1_800_007_200, EmailBound: true})
+	if want := `"unpaidSince":1800000000,"reclaimAt":1800007200,"emailBound":true`; !strings.Contains(got, want) {
+		t.Errorf("an unpaid standing = %s, want %s in it", got, want)
 	}
 }
 

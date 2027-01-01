@@ -11,14 +11,16 @@ import type { Source } from "./source.js";
 import { rpcDeadlineMs } from "./tuning.js";
 import { Grants, NotCommitted, chainWrite } from "./write.js";
 
-// UploadResult is a stored upload: public and, through a relayer, the
-// file's public link (private-reads-design.md §8.2) once a public upload
-// published it.
+// UploadResult is a stored upload and, once a public upload published it,
+// public, the account that pays for its downloads ("": each reader) and,
+// when an account pays and through a relayer, the file's public link
+// (private-reads-design.md §8.2).
 export interface UploadResult {
   fileId: bigint;
   dataHash: string;
   dedup: boolean;
   public?: true;
+  paidBy?: string;
   url?: string;
 }
 
@@ -34,8 +36,10 @@ export interface UploadOptions {
   onProgress?: (p: UploadProgress) => void;
   signal?: AbortSignal;
   // public publishes the file once it is stored, or found stored already
-  // (StorageClient.setPublic).
+  // (StorageClient.setPublic), its downloads paid for by paidBy: "owner",
+  // the file's account, or left out, each reader.
   public?: boolean;
+  paidBy?: "owner";
   // owner is the account the file is for, billed to it (absent or "" for
   // the key's own); another account's needs its grant. label is the file's
   // label (absent or empty for none): the same content under another label

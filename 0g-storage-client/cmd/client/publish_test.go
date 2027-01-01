@@ -29,14 +29,25 @@ func endLinks(args []string, stdout, stderr interface{ Write([]byte) (int, error
 	return runEndLinks(args, stdout, stderr)
 }
 
-// visLayout answers SetFileVisibility with vis and EndReadGrants with ended,
-// or err when set, and records the requests.
+// visLayout answers SetFileVisibility, EndReadGrants and StopPaying, or err
+// when set, and records the requests.
 type visLayout struct {
 	layoutv1.UnimplementedLayoutServiceServer
 	mu    sync.Mutex
 	vis   []*layoutv1.SetFileVisibilityRequest
 	ended []*layoutv1.EndReadGrantsRequest
+	stops []*layoutv1.StopPayingRequest
 	err   error
+}
+
+func (l *visLayout) StopPaying(_ context.Context, req *layoutv1.StopPayingRequest) (*layoutv1.StopPayingResponse, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.stops = append(l.stops, req)
+	if l.err != nil {
+		return nil, l.err
+	}
+	return &layoutv1.StopPayingResponse{Stopped: true}, nil
 }
 
 func (l *visLayout) EndReadGrants(_ context.Context, req *layoutv1.EndReadGrantsRequest) (*layoutv1.EndReadGrantsResponse, error) {
@@ -56,7 +67,12 @@ func (l *visLayout) SetFileVisibility(_ context.Context, req *layoutv1.SetFileVi
 	if l.err != nil {
 		return nil, l.err
 	}
-	return &layoutv1.SetFileVisibilityResponse{FileId: 4, Public: req.GetPublic(), Object: req.GetObject(), AccountId: "11111111-2222-4333-8444-555555555555"}, nil
+	const account = "11111111-2222-4333-8444-555555555555"
+	paidBy := ""
+	if req.GetPaidBy() == relayauth.PaidByOwner {
+		paidBy = account
+	}
+	return &layoutv1.SetFileVisibilityResponse{FileId: 4, Public: req.GetPublic(), Object: req.GetObject(), AccountId: account, PaidBy: paidBy}, nil
 }
 
 // uploadedThrough uploads content through f with a fresh key, and answers
@@ -74,20 +90,46 @@ func uploadedThrough(t *testing.T, f *relayfake.Relayer, content string) (key, h
 	return key, strings.TrimPrefix(m.DataHash, "0x")
 }
 
-// publish through the relayer makes the key's file public and prints the
-// account's link for it.
+// publish -paid-by owner through the relayer makes the key's file public and
+// prints the account's link for it, which bills the account.
 func TestPublishThroughTheRelayer(t *testing.T) {
 	f := relayfake.New(t)
 	key, hash := uploadedThrough(t, f, "the quick brown fox")
-	code, stdout, stderr := runVerb(publish, append(relayerArgs(f), "-hash", hash, "-user-key", key)...)
+	code, stdout, stderr := runVerb(publish, append(relayerArgs(f), "-hash", hash, "-paid-by", "owner", "-user-key", key)...)
 	user := f.Upload(1).User
-	want := "client: publish: 0x" + hash + " is public (file 1, account " + relayfake.AccountID(user) + ")\n" +
+	want := "client: publish: 0x" + hash + " is public (file 1, account " + relayfake.AccountID(user) + "): the account pays for its downloads\n" +
 		"link=" + f.URL() + "/v1/files/" + hash + "?owner=" + relayfake.AccountID(user) + "\n"
 	if code != 0 || stdout != want {
 		t.Fatalf("relayed publish: exit %d, stdout %q, stderr %q; want %q", code, stdout, stderr, want)
 	}
-	if asks := f.VisibilityAsks(); len(asks) != 1 || asks[0].Kind != relayauth.Publish || !f.Visibility(1).Public {
-		t.Fatalf("asks %+v, row %+v; want one Publish, applied", asks, f.Visibility(1))
+	if asks := f.VisibilityAsks(); len(asks) != 1 || asks[0].Kind != relayauth.Publish || asks[0].PaidBy != "owner" || !f.Visibility(1).Public {
+		t.Fatalf("asks %+v, row %+v; want one Publish paid by the owner, applied", asks, f.Visibility(1))
+	}
+}
+
+// publish without -paid-by leaves the downloads to each reader: it prints
+// how a reader gets the file, and no link, which would be refused
+// (paid-by-design.md §5). Any other -paid-by is a usage error.
+func TestPublishItsReadersPayFor(t *testing.T) {
+	f := relayfake.New(t)
+	key, hash := uploadedThrough(t, f, "each reader pays")
+	account := relayfake.AccountID(f.Upload(1).User)
+	code, stdout, stderr := runVerb(publish, append(relayerArgs(f), "-hash", hash, "-user-key", key)...)
+	want := "client: publish: 0x" + hash + " is public (file 1, account " + account + "): each reader pays for its own downloads\n" +
+		"client: publish: a reader runs client download -hash " + hash + " -owner " + account + " -user-key <its key>\n"
+	if code != 0 || stdout != want {
+		t.Fatalf("exit %d, stdout %q, stderr %q; want %q", code, stdout, stderr, want)
+	}
+	if asks := f.VisibilityAsks(); len(asks) != 1 || asks[0].PaidBy != "" {
+		t.Fatalf("asks %+v; want one publish naming no payer", asks)
+	}
+	for _, by := range []string{"me", "", "agreement=", "agreement=owner"} { // empty: a script's variable that was never set, not a choice
+		if code, _, stderr := runVerb(publish, append(relayerArgs(f), "-hash", hash, "-paid-by", by, "-user-key", key)...); code != 2 || !strings.Contains(stderr, "-paid-by") {
+			t.Fatalf("-paid-by %q: exit %d, stderr %q; want the usage error", by, code, stderr)
+		}
+	}
+	if n := len(f.VisibilityAsks()); n != 1 {
+		t.Fatalf("%d publishes asked after a usage error, want 1", n)
 	}
 }
 
@@ -97,12 +139,12 @@ func TestPublishDirect(t *testing.T) {
 	key, addr := testKeyHex(t)
 	hash := strings.Repeat("5b", 32)
 	l := &visLayout{}
-	code, stdout, stderr := runVerb(publish, "-layout", serveFakeLayout(t, l), "-insecure-transport", "-hash", hash, "-user-key", keyFile(t, key, 0o600))
-	if code != 0 || stdout != "client: publish: 0x"+hash+" is public (file 4, account 11111111-2222-4333-8444-555555555555)\n" {
+	code, stdout, stderr := runVerb(publish, "-layout", serveFakeLayout(t, l), "-insecure-transport", "-hash", hash, "-paid-by", "owner", "-user-key", keyFile(t, key, 0o600))
+	if code != 0 || stdout != "client: publish: 0x"+hash+" is public (file 4, account 11111111-2222-4333-8444-555555555555): the account pays for its downloads\n" {
 		t.Fatalf("direct publish: exit %d, stdout %q, stderr %q", code, stdout, stderr)
 	}
-	if len(l.vis) != 1 || common.HexToAddress(l.vis[0].GetUser()) != common.HexToAddress(addr) || !l.vis[0].GetPublic() || l.vis[0].GetObject() {
-		t.Fatalf("direct requests %v; want one public, not object, by %s", l.vis, addr)
+	if len(l.vis) != 1 || common.HexToAddress(l.vis[0].GetUser()) != common.HexToAddress(addr) || !l.vis[0].GetPublic() || l.vis[0].GetObject() || l.vis[0].GetPaidBy() != "owner" {
+		t.Fatalf("direct requests %v; want one public, not object, paid by the owner, by %s", l.vis, addr)
 	}
 }
 
@@ -111,7 +153,7 @@ func TestPublishDirect(t *testing.T) {
 func TestPublishObjectFlag(t *testing.T) {
 	f := relayfake.New(t)
 	key, hash := uploadedThrough(t, f, "a list, say")
-	code, stdout, stderr := runVerb(publish, append(relayerArgs(f), "-hash", hash, "-object", "-user-key", key)...)
+	code, stdout, stderr := runVerb(publish, append(relayerArgs(f), "-hash", hash, "-object", "-paid-by", "owner", "-user-key", key)...)
 	if code != 0 || !strings.Contains(stdout, "0x"+hash+" is public as an object (file 1, account ") || !strings.Contains(stdout, "link=") {
 		t.Fatalf("relayed publish -object: exit %d, stdout %q, stderr %q", code, stdout, stderr)
 	}

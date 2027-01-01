@@ -3,16 +3,18 @@
 //
 // Usage:
 //
-//	client upload      -file <path> -user-key <path> [-owner <account id>] [-label <text>] [-object] [-public] [-manifest <path>] [-relayer <url>]
+//	client upload      -file <path> -user-key <path> [-owner <account id>] [-label <text>] [-object] [-public [-paid-by owner]] [-manifest <path>] [-relayer <url>]
 //	client download    (-hash <hex> | -object <id>) [-user-key <path>] [-grant <grant>] [-owner <account id>] [-relayer <url>] -out <path>
 //	client hash        -file <path>
 //	client file-status (-file <id> | -hash <hex> [-label <text>]) -user-key <path>
 //	client delete      (-hash <hex> [-label <text>] [-expect-file-id <id>] | -object <id>) -user-key <path> [-relayer <url>]
 //	client list        [-user-key <path>] [-limit <n>] [-before <id>] [-relayer <url>]
 //	client share       -hash <hex> [-object] [-expires <duration>] -user-key <path> [-relayer <url>]
-//	client publish     -hash <hex> [-object] -user-key <path> [-relayer <url>]
+//	client publish     -hash <hex> [-object] [-paid-by owner|<agreement>] -user-key <path> [-relayer <url>]
 //	client unpublish   -hash <hex> -user-key <path> [-relayer <url>]
 //	client end-links   -hash <hex> -user-key <path> [-relayer <url>]
+//	client pay-for     -hash <hex> -owner <account id> [-object] -user-key <path> [-relayer <url>]
+//	client stop-paying -hash <hex> -owner <account id> -user-key <path> [-relayer <url>]
 //	client grant       -grantee <account id> [-label <text>] [-daily-cap <bytes>] -user-key <path> [-relayer <url>]
 //	client revoke      -grantee <account id> [-label <text>] -user-key <path> [-relayer <url>]
 //	client grants      -user-key <path> [-relayer <url>]
@@ -36,8 +38,9 @@
 // (on a dedup hit, the one the client computed while hashing). A successful upload
 // prints the file's data hash. download reads a file by that data hash from
 // hot nodes, through a relayer, each file on a ticket the key signs for, or
-// an anonymous one without a key (public files and links only), billed per
-// byte to the file's account (-grant passes a grant share printed, -owner
+// an anonymous one without a key (links and public files an account pays for
+// only), billed per byte to the file's account, or to the key's for a public
+// file whose readers pay (-grant passes a grant share printed, -owner
 // the account a public link names), checks
 // it against the hash and writes it at -out; a refused one names why, and
 // nothing else is tried in its place. hash prints a file's data
@@ -54,9 +57,12 @@
 // whoever holds either downloads the file until it expires, a day by
 // default, billed to the account; end-links ends every link of a file
 // signed so far. publish makes one of the account's files (with -object, an
-// object) downloadable by anyone, billed to the account, printing through a
-// relayer the link that names the account as the owner; unpublish makes it
-// private again; upload -public publishes what it stored. A file bigger
+// object) downloadable by anyone, each reader paying for its own downloads,
+// or with -paid-by the account (owner) or another one (its agreement) paying
+// for them all, when it prints through a relayer the link that names the
+// account as the owner; unpublish makes it private again; upload -public
+// publishes what it stored. pay-for prints the key's account's agreement to
+// pay for another account's file, and stop-paying ends that. A file bigger
 // than one piece (4 GiB at 1 MiB chunks), or any file with -object, is
 // stored as an object instead: ordinary files, its pieces, and one more,
 // its piece list, whose data hash is the object id upload prints; download
@@ -79,12 +85,11 @@
 // download always goes through one. address prints the address a user key
 // controls, by which the key is registered in its account. balance prints
 // the standing of the user key's account, from the layout or, with
-// -relayer, the relayer: serving
-// with what its budgets leave, or stopped, why and until when, and where to
-// top up when it has no funds; on the direct path it adds the layout's
-// prices. register signs in to the
-// 0G account service (-account-service) by an emailed code or a wallet
-// (-wallet-key), or takes a console management key instead (-mgmt-key or
+// -relayer, the relayer: serving with what its budgets leave, or stopped, why
+// and until when, and where to top up when it has no funds; while it is
+// unpaid, from when its files may be erased; that no email is bound, when
+// none is; then the prices. register signs in to the 0G account service
+// (-account-service) by an emailed code or a wallet (-wallet-key), or takes a console management key instead (-mgmt-key or
 // CLIENT_MGMT_KEY, with -account and -principal), generates a new storage
 // key, saves it at -user-key, a path that must not exist yet, and registers
 // it in the signed-in user's personal account, or -account, as their own
@@ -93,10 +98,9 @@
 // refused registration removes the file; one whose outcome is unknown keeps
 // it and says how to find out. bind-email signs in with a wallet
 // (-wallet-key) and binds -email, by the code mailed to it, as the email of
-// the wallet's user, which a wallet sign-up needs before its data is
-// admitted. unbind-email removes -email from the wallet's user: an address
-// bound with the wrong wallet is unbound with it, then bound with the right
-// one.
+// the wallet's user, who is then warned before unpaid data is erased.
+// unbind-email removes -email from the wallet's user: an address bound with
+// the wrong wallet is unbound with it, then bound with the right one.
 // version prints the build's version: a release's (deploy/release.sh sets
 // it), or dev.
 //
@@ -177,6 +181,10 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return runUnpublish(args[1:], stdout, stderr)
 	case "end-links":
 		return runEndLinks(args[1:], stdout, stderr)
+	case "pay-for":
+		return runPayFor(args[1:], stdout, stderr)
+	case "stop-paying":
+		return runStopPaying(args[1:], stdout, stderr)
 	case "grant":
 		return runGrant(args[1:], stdout, stderr)
 	case "revoke":
@@ -215,16 +223,18 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 
 func usage(w io.Writer) {
 	fmt.Fprint(w, `Usage:
-  client upload      -file <path> -user-key <path> [-owner <account id>] [-label <text>] [-object] [-public] [-manifest <path>] [-relayer <url>]
+  client upload      -file <path> -user-key <path> [-owner <account id>] [-label <text>] [-object] [-public [-paid-by owner]] [-manifest <path>] [-relayer <url>]
   client download    (-hash <hex> | -object <id>) [-user-key <path>] [-grant <grant>] [-owner <account id>] [-relayer <url>] -out <path>
   client hash        -file <path>
   client file-status (-file <id> | -hash <hex> [-label <text>]) -user-key <path>
   client delete      (-hash <hex> [-label <text>] [-expect-file-id <id>] | -object <id>) -user-key <path> [-relayer <url>]
   client list        [-user-key <path>] [-limit <n>] [-before <id>] [-relayer <url>]
   client share       -hash <hex> [-object] [-expires <duration>] -user-key <path> [-relayer <url>]
-  client publish     -hash <hex> [-object] -user-key <path> [-relayer <url>]
+  client publish     -hash <hex> [-object] [-paid-by owner|<agreement>] -user-key <path> [-relayer <url>]
   client unpublish   -hash <hex> -user-key <path> [-relayer <url>]
   client end-links   -hash <hex> -user-key <path> [-relayer <url>]
+  client pay-for     -hash <hex> -owner <account id> [-object] -user-key <path> [-relayer <url>]
+  client stop-paying -hash <hex> -owner <account id> -user-key <path> [-relayer <url>]
   client grant       -grantee <account id> [-label <text>] [-daily-cap <bytes>] -user-key <path> [-relayer <url>]
   client revoke      -grantee <account id> [-label <text>] -user-key <path> [-relayer <url>]
   client grants      -user-key <path> [-relayer <url>]
@@ -253,10 +263,10 @@ Transport (every verb that dials the layout, secure by default):
   -insecure-transport       dial the layout service and nodes over plaintext,
                             skipping verification (dev only)
 
-Relayer (upload, download, delete, list, balance, share, publish, unpublish, end-links, grant, revoke, grants, grant-log-reader, log-readers, revoke-log-reader, uploads):
+Relayer (upload, download, delete, list, balance, share, publish, unpublish, end-links, pay-for, stop-paying, grant, revoke, grants, grant-log-reader, log-readers, revoke-log-reader, uploads):
   -relayer <url>            go through this relayer: https://host, or http:// for
                             a loopback host; empty is the direct path, which
-                            download and share have not (default: the
+                            download, share and pay-for have not (default: the
                             testnet's, while -layout is unset)
   -chain-id <id>            the chain id relayed requests are signed under
                             (default: the testnet's)
@@ -467,7 +477,7 @@ func isInlineSecret(v string) bool {
 
 // runUpload implements:
 //
-//	client upload -file <path> -user-key <path> [-owner <account id>] [-label <text>] [-object] [-public] [-manifest <path>] [-relayer <url>]
+//	client upload -file <path> -user-key <path> [-owner <account id>] [-label <text>] [-object] [-public [-paid-by owner]] [-manifest <path>] [-relayer <url>]
 //
 // Every upload is billed to the user key's account, or to -owner's, which
 // needs that account's upload grant, and goes through
@@ -491,13 +501,14 @@ func runUpload(args []string, stdout, stderr io.Writer) int {
 	manifestPath := fs.String("manifest", "", "path to write the manifest (default <file>.manifest.json)")
 	asked := fs.Bool("object", false, "store the file as an object, pieces named by a piece list, whatever its size; a file bigger than one piece always is one")
 	userKey := fs.String("user-key", "", "path to a 0600 file holding the hex secp256k1 private key whose account the upload is billed to (or CLIENT_USER_KEY). Never pass a key inline — argv is world-readable")
-	public := fs.Bool("public", false, "once the upload is stored, make it public, billed to the account (as an object when it is stored as one), as client publish does")
+	public := fs.Bool("public", false, "once the upload is stored, make it public (as an object when it is stored as one), as client publish does")
+	paidBy := fs.String("paid-by", "", "with -public, "+paidByUsage)
 	owner := fs.String("owner", "", "the account id the file is for and billed to (default: the user key's own account); another account's needs its upload grant")
 	labelText := fs.String("label", "", labelUsage+": a labelled file is a file of its own beside an unlabelled one of the same content")
 	df := addDataPathFlags(fs)
 	fs.Parse(args)
 
-	const usageLine = "usage: client upload -file <path> -user-key <path> [-owner <account id>] [-label <text>] [-object] [-public] [-manifest <path>] [-relayer <url>]"
+	const usageLine = "usage: client upload -file <path> -user-key <path> [-owner <account id>] [-label <text>] [-object] [-public [-paid-by owner]] [-manifest <path>] [-relayer <url>]"
 	if *filePath == "" {
 		fmt.Fprintln(stderr, usageLine)
 		return 2
@@ -511,6 +522,20 @@ func runUpload(args []string, stdout, stderr io.Writer) int {
 	labelled := as.Owner != "" || as.Label != nil
 	if labelled && (*asked || *public) {
 		fmt.Fprintln(stderr, "client upload: -owner and -label make one file of that owner's under that label: not with -object or -public\n"+usageLine)
+		return 2
+	}
+	payer := transfer.ReadersPay
+	switch {
+	case *paidBy == "" && !setEmpty(fs, "paid-by"):
+	case !*public:
+		err = errors.New("-paid-by goes with -public")
+	case *paidBy == relayauth.PaidByOwner:
+		payer = transfer.OwnerPays
+	default:
+		err = fmt.Errorf("-paid-by %q: want %s, or leave it out for each reader to pay; another account agrees once the file is stored, for client publish", *paidBy, relayauth.PaidByOwner)
+	}
+	if err != nil {
+		fmt.Fprintf(stderr, "client upload: %v\n%s\n", err, usageLine)
 		return 2
 	}
 	if *asked && *manifestPath != "" {
@@ -551,7 +576,7 @@ func runUpload(args []string, stdout, stderr io.Writer) int {
 		var after afterUpload
 		if *public {
 			after = publishAfter(func(hash []byte, object bool) (relayclient.Published, error) {
-				return publishFile(ctx, rc, nil, transfer.Options{}, user, hash, object)
+				return publishFile(ctx, rc, nil, transfer.Options{}, user, hash, object, payer)
 			}, stdout, stderr)
 		}
 		obj, err := asObject(ctx, rc, st.Size(), *asked)
@@ -586,7 +611,7 @@ func runUpload(args []string, stdout, stderr io.Writer) int {
 	var after afterUpload
 	if *public {
 		after = publishAfter(func(hash []byte, object bool) (relayclient.Published, error) {
-			return publishFile(ctx, nil, conn, opts, user, hash, object)
+			return publishFile(ctx, nil, conn, opts, user, hash, object, payer)
 		}, stdout, stderr)
 	}
 	obj, err := asObject(ctx, c.Files(user), st.Size(), *asked)
@@ -756,8 +781,8 @@ func summarizeFailures(fails []transfer.ProbeFailureInfo) string {
 // -out <path>. Every download is a hot
 // download through the relayer: the file, or the object's list and each of
 // its pieces (readObject), read from hot nodes on tickets the user key signs
-// for, or anonymous ones without a key (public files and links only), billed
-// per byte to the file's account (relayclient's Hot), and checked
+// for, or anonymous ones without a key (links and public files an account
+// pays for only), billed per byte as relayclient's Hot says, and checked
 // against its data hash. Chunks are written as they arrive, so memory stays
 // bounded whatever the file size, to a file beside -out that becomes -out
 // only once the whole file is written (see writeDownload). A usage error
@@ -770,7 +795,7 @@ func runDownload(args []string, stderr io.Writer) int {
 	hashHex := fs.String("hash", "", "data hash of the file (hex), as upload and hash print it")
 	objectHex := fs.String("object", "", "id of an object (hex), as upload prints it")
 	outPath := fs.String("out", "", "path to write the downloaded file")
-	keyPath := fs.String("user-key", "", "path to a 0600 file holding the hex secp256k1 private key the ticket requests are signed with (or CLIENT_USER_KEY); without one the download is anonymous: public files and links only")
+	keyPath := fs.String("user-key", "", "path to a 0600 file holding the hex secp256k1 private key the ticket requests are signed with (or CLIENT_USER_KEY); without one the download is anonymous: links and public files an account pays for only")
 	grant := fs.String("grant", "", "a read grant, as share prints it after grant=: it opens its signer's file, or object, which its signer's account pays for")
 	owner := fs.String("owner", "", "the account id to read the file from, as a public link names it after ?owner=")
 	fs.Parse(args)

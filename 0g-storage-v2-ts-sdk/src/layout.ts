@@ -94,7 +94,7 @@ export function firstReplica(pos: bigint, r: number): number {
 }
 
 export type LayoutApi = Pick<Client<typeof LayoutService>,
-  "getLayout" | "nextTokens" | "submitUpload" | "completeUpload" | "getFile" | "getFileByHash" | "deleteFile" | "listFiles" | "getStanding" | "getPrices" | "setFileVisibility" | "endReadGrants"
+  "getLayout" | "nextTokens" | "submitUpload" | "completeUpload" | "getFile" | "getFileByHash" | "deleteFile" | "listFiles" | "getStanding" | "getPrices" | "setFileVisibility" | "stopPaying" | "endReadGrants"
   | "grantUpload" | "revokeUpload" | "listUploadGrants" | "listUploads" | "grantLogReader" | "revokeLogReader" | "listLogReaders">;
 
 // Placement is the client's layout cache. A refresh never moves it to an

@@ -149,7 +149,7 @@ describe("listFiles", () => {
     expect(first.files.map((f) => f.fileId)).toEqual([d, b]);
     expect(first.next).toBe(b);
     expect(await sdk.listFiles({ limit: 2, before: first.next! })).toEqual({
-      files: [{ fileId: a, dataHash: ups[0]!.dataHash, size: 5n, availableAt: new Date(Number(1_700_000_000n + a) * 1000), public: false, object: false }],
+      files: [{ fileId: a, dataHash: ups[0]!.dataHash, size: 5n, availableAt: new Date(Number(1_700_000_000n + a) * 1000), public: false, object: false, paidBy: "" }],
     });
   });
 
@@ -157,8 +157,8 @@ describe("listFiles", () => {
     const c = new FakeCluster([[1]]);
     const sdk = client(c);
     const up = await sdk.upload(bytes(10));
-    Object.assign(c.files.find((f) => f.fileId === up.fileId)!, { public: true, object: true });
-    expect((await sdk.listFiles()).files).toEqual([expect.objectContaining({ fileId: up.fileId, public: true, object: true })]);
+    Object.assign(c.files.find((f) => f.fileId === up.fileId)!, { public: true, object: true, paidBy: "acct" });
+    expect((await sdk.listFiles()).files).toEqual([expect.objectContaining({ fileId: up.fileId, public: true, object: true, paidBy: "acct" })]);
   });
 
   it("leaves pending and deleted files out", async () => {
@@ -519,6 +519,22 @@ describe("StorageClient through a relayer", () => {
       expect([c.calls, fake.calls]).toEqual([[], []]);
       await sdk.close();
     });
+
+    // A payer goes with a publish (paid-by-design.md §5).
+    it("refuses an upload that names a payer without publishing, or one it cannot take, before sending anything", async () => {
+      const c = new FakeCluster([[1]]);
+      const sdk = await relayed(c);
+      await expect(sdk.upload(bytes(10), { paidBy: "owner" })).rejects.toThrow(/paidBy goes with a public file/);
+      await expect(sdk.uploadObject(bytes(10), { paidBy: "owner" })).rejects.toThrow(/paidBy goes with a public file/);
+      const other = { public: true, paidBy: owner as "owner" };
+      await expect(sdk.upload(bytes(10), other)).rejects.toThrow(/paidBy is "owner"/);
+      await expect(sdk.uploadObject(bytes(10), other)).rejects.toThrow(/paidBy is "owner"/);
+      const agreed = { public: true, paidBy: `${owner}.1800000000.${"ab".repeat(65)}` as "owner" };
+      await expect(sdk.upload(bytes(10), agreed)).rejects.toThrow(/another account agrees once the file is stored/);
+      await expect(sdk.uploadObject(bytes(10), agreed)).rejects.toThrow(/another account agrees once the file is stored/);
+      expect([c.calls, fake.calls]).toEqual([[], []]);
+      await sdk.close();
+    });
   });
 });
 
@@ -587,7 +603,7 @@ describe("balance", () => {
     c.prices = create(GetPricesResponseSchema, { windowStart: 1_800_057_600n, storageMicrosPerTibHour: 13_700n, hotMicrosPerGib: 50_000n, replicas: 3 });
     const b = await clientOverLayout(c, { console: "https://console.example" }).balance();
     expect(b).toEqual({
-      ...ids, verdict: "stop", reason: "no_funds", payer,
+      ...ids, verdict: "stop", reason: "no_funds", payer, emailBound: false,
       prices: { storageMicrosPerTiBHour: 13_700n, hotMicrosPerGiB: 50_000n, replicas: 3 }, topUp: "https://console.example",
     });
     expect("allowanceMicros" in b).toBe(false);
@@ -650,7 +666,7 @@ describe("balance", () => {
     const sent = vi.mocked(fetch);
     sent.mockClear();
     fake.prices = { storageMicrosPerTibHour: 13_700, hotMicrosPerGib: 50_000, replicas: 5 };
-    expect(await relayed.balance()).toEqual({ accountId: "acc", principalId: "pri", keyId: "key", verdict: "serve", allowanceMicros: 4_000_000n,
+    expect(await relayed.balance()).toEqual({ accountId: "acc", principalId: "pri", keyId: "key", verdict: "serve", allowanceMicros: 4_000_000n, emailBound: true,
       prices: { storageMicrosPerTiBHour: 13_700n, hotMicrosPerGiB: 50_000n, replicas: 5 } });
     expect([...fake.calls].sort()).toEqual(["prices", "standing"]);
     // The relayer client sends exactly its info, whose domain the signature

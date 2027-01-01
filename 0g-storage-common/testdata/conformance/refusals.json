@@ -121,6 +121,22 @@
       "status": "08071219726566757365643a206e6f742d612d6c6f672d7265616465721a2b0a25747970652e676f6f676c65617069732e636f6d2f6c61796f75742e76312e5265667573616c12020820"
     },
     {
+      "name": "reader-pays",
+      "code": 16,
+      "message": "refused: reader-pays",
+      "reason": "REFUSAL_REASON_READER_PAYS",
+      "retry": false,
+      "status": "08101214726566757365643a207265616465722d706179731a2b0a25747970652e676f6f676c65617069732e636f6d2f6c61796f75742e76312e5265667573616c12020821"
+    },
+    {
+      "name": "payer-signature-invalid",
+      "code": 7,
+      "message": "refused: payer-signature-invalid",
+      "reason": "REFUSAL_REASON_PAYER_SIGNATURE_INVALID",
+      "retry": false,
+      "status": "08071220726566757365643a2070617965722d7369676e61747572652d696e76616c69641a2b0a25747970652e676f6f676c65617069732e636f6d2f6c61796f75742e76312e5265667573616c12020822"
+    },
+    {
       "name": "account-no-funds",
       "code": 9,
       "message": "refused: account-no-funds",

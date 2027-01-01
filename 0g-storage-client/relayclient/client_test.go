@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-common/httptransport"
 	"github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-common/layout"
 
 	"github.com/ethereum/go-ethereum/crypto"
@@ -528,5 +529,24 @@ func TestDeleteLabelledTreatsNotFoundAsDone(t *testing.T) {
 	}
 	if err := keyless.DeleteLabelled(ctx, []byte("zg-kv"), h[:], id); !errors.Is(err, errNoKey) {
 		t.Fatalf("DeleteLabelled without a key = %v, want errNoKey", err)
+	}
+}
+
+// Requests to the relayer and to hot nodes go through httptransport's
+// transport, so a connection that died without a word is replaced. The answer
+// to a ping is given pingWait: it waits behind the part being sent, and a
+// balancer that buffers the part says nothing until it has all of it.
+func TestNewPingsItsConnections(t *testing.T) {
+	c, err := New("https://relayer.example", nil, relayauth.Domain{}, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, hc := range map[string]*http.Client{"relayer": c.http, "hot nodes": c.hot} {
+		tr, ok := hc.Transport.(*http.Transport)
+		if !ok || tr.HTTP2 == nil || tr.HTTP2.SendPingTimeout != httptransport.PingAfter {
+			t.Errorf("%s: sent to through a transport that does not ping", name)
+		} else if tr.HTTP2.PingTimeout != pingWait {
+			t.Errorf("%s: a ping's answer is given %v, want %v", name, tr.HTTP2.PingTimeout, pingWait)
+		}
 	}
 }

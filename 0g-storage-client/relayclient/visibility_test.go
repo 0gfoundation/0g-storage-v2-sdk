@@ -34,14 +34,40 @@ func TestSetPublicReturnsOwnerLink(t *testing.T) {
 	f := relayfake.New(t)
 	h := uploaded(t, f, []byte("the quick brown fox"))
 	c := client(t, f.URL())
-	p, err := c.SetPublic(context.Background(), h, true)
+	p, err := c.SetPublic(context.Background(), h, true, transfer.OwnerPays)
 	acct := relayfake.AccountID(crypto.PubkeyToAddress(testKey(t).PublicKey))
 	want := f.URL() + "/v1/files/" + hex.EncodeToString(h) + "?owner=" + acct
-	if err != nil || !p.Public || p.Object || p.AccountID != acct || p.Link != want {
-		t.Fatalf("SetPublic = %+v, %v; want public, account %s, link %s", p, err, acct, want)
+	if err != nil || !p.Public || p.Object || p.AccountID != acct || p.PaidBy != acct || p.Link != want {
+		t.Fatalf("SetPublic = %+v, %v; want public, account %s paying, link %s", p, err, acct, want)
 	}
-	if asks := f.VisibilityAsks(); len(asks) != 1 || asks[0].Kind != relayauth.Publish || asks[0].Hash != common.Hash(h) {
-		t.Fatalf("asks %+v; want one Publish of the hash", asks)
+	if asks := f.VisibilityAsks(); len(asks) != 1 || asks[0].Kind != relayauth.Publish || asks[0].Hash != common.Hash(h) || asks[0].PaidBy != "owner" {
+		t.Fatalf("asks %+v; want one Publish of the hash, paid by the owner", asks)
+	}
+}
+
+// Without a payer each reader pays (paid-by-design.md §3): the statement
+// says so, and the answer has no link, since a plain link to such a file is
+// refused. A private file has no payer to name.
+func TestAPublishWithoutAPayerIsPaidByItsReaders(t *testing.T) {
+	f := relayfake.New(t)
+	h := uploaded(t, f, []byte("the quick brown fox"))
+	c := client(t, f.URL())
+	ctx := context.Background()
+	for name, publish := range map[string]func() (Published, error){
+		"SetPublic":     func() (Published, error) { return c.SetPublic(ctx, h, true) },
+		"PublishObject": func() (Published, error) { return c.PublishObject(ctx, h) },
+	} {
+		p, err := publish()
+		if err != nil || !p.Public || p.PaidBy != "" || p.Link != "" || p.AccountID == "" {
+			t.Errorf("%s = %+v, %v; want public, no payer, no link, its account", name, p, err)
+		}
+		if asks := f.VisibilityAsks(); asks[len(asks)-1].PaidBy != "" {
+			t.Errorf("%s asked for payer %q", name, asks[len(asks)-1].PaidBy)
+		}
+	}
+	asked := len(f.VisibilityAsks())
+	if p, err := c.SetPublic(ctx, h, false, transfer.OwnerPays); err == nil || len(f.VisibilityAsks()) != asked {
+		t.Errorf("unpublishing with a payer = %+v, %v; want it refused, nothing asked", p, err)
 	}
 }
 
@@ -64,7 +90,7 @@ func TestUnpublishIsDelete(t *testing.T) {
 func TestPublishObjectSendsObjectTrue(t *testing.T) {
 	f := relayfake.New(t)
 	id := uploaded(t, f, []byte("an object's piece list"))
-	p, err := client(t, f.URL()).PublishObject(context.Background(), id)
+	p, err := client(t, f.URL()).PublishObject(context.Background(), id, transfer.OwnerPays)
 	if err != nil || !p.Public || !p.Object || p.Link != f.URL()+"/v1/files/"+hex.EncodeToString(id)+"?owner="+p.AccountID {
 		t.Fatalf("PublishObject = %+v, %v; want public as an object, with its owner link", p, err)
 	}
@@ -185,7 +211,7 @@ func TestPublicLinkEscapesTheAccountID(t *testing.T) {
 	f := relayfake.New(t)
 	f.AccountOf = func(common.Address) string { return "a&grant=x#y" }
 	h := uploaded(t, f, []byte("the quick brown fox"))
-	p, err := client(t, f.URL()).SetPublic(context.Background(), h, true)
+	p, err := client(t, f.URL()).SetPublic(context.Background(), h, true, transfer.OwnerPays)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -201,7 +227,7 @@ func sentAt(f *relayfake.Relayer) func() []uint64 {
 	var mu sync.Mutex
 	var at []uint64
 	f.OnRequest = func(req *http.Request) {
-		if strings.HasSuffix(req.URL.Path, "/public") || strings.HasSuffix(req.URL.Path, "/grants") {
+		if strings.HasSuffix(req.URL.Path, "/public") || strings.HasSuffix(req.URL.Path, "/grants") || strings.HasSuffix(req.URL.Path, "/payer") {
 			s, _ := strconv.ParseUint(req.Header.Get("X-0G-Signed-At"), 10, 64)
 			mu.Lock()
 			at = append(at, s)

@@ -77,7 +77,7 @@ func TestHelpNamesShare(t *testing.T) {
 	help := stderr.String()
 	for _, want := range []string{
 		"client share       -hash <hex> [-object] [-expires <duration>] -user-key <path> [-relayer <url>]\n",
-		"Relayer (upload, download, delete, list, balance, share, publish, unpublish, end-links, grant, revoke, grants, grant-log-reader, log-readers, revoke-log-reader, uploads):\n",
+		"Relayer (upload, download, delete, list, balance, share, publish, unpublish, end-links, pay-for, stop-paying, grant, revoke, grants, grant-log-reader, log-readers, revoke-log-reader, uploads):\n",
 	} {
 		if !strings.Contains(help, want) {
 			t.Errorf("client -h lacks %q:\n%s", want, help)
@@ -89,22 +89,24 @@ func TestHelpNamesShare(t *testing.T) {
 	}
 }
 
-// publish, unpublish and end-links are verbs: client <verb> runs each, and
-// the help names their usage lines.
+// publish, unpublish, end-links, pay-for and stop-paying are verbs: client
+// <verb> runs each, and the help names their usage lines.
 func TestHelpNamesTheVisibilityVerbs(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	run([]string{"-h"}, strings.NewReader(""), &stdout, &stderr)
 	help := stderr.String()
 	for _, want := range []string{
-		"client publish     -hash <hex> [-object] -user-key <path> [-relayer <url>]\n",
+		"client publish     -hash <hex> [-object] [-paid-by owner|<agreement>] -user-key <path> [-relayer <url>]\n",
 		"client unpublish   -hash <hex> -user-key <path> [-relayer <url>]\n",
 		"client end-links   -hash <hex> -user-key <path> [-relayer <url>]\n",
+		"client pay-for     -hash <hex> -owner <account id> [-object] -user-key <path> [-relayer <url>]\n",
+		"client stop-paying -hash <hex> -owner <account id> -user-key <path> [-relayer <url>]\n",
 	} {
 		if !strings.Contains(help, want) {
 			t.Errorf("client -h lacks %q:\n%s", want, help)
 		}
 	}
-	for _, verb := range []string{"publish", "unpublish", "end-links"} {
+	for _, verb := range []string{"publish", "unpublish", "end-links", "pay-for", "stop-paying"} {
 		stderr.Reset()
 		if code := run([]string{verb}, strings.NewReader(""), &stdout, &stderr); code != 2 || !strings.Contains(stderr.String(), "usage: client "+verb) {
 			t.Errorf("client %s: exit %d, stderr %q; want its usage error", verb, code, stderr.String())
@@ -119,7 +121,7 @@ func TestHelpNamesTheLabelFlags(t *testing.T) {
 	run([]string{"-h"}, strings.NewReader(""), &stdout, &stderr)
 	help := stderr.String()
 	for _, want := range []string{
-		"client upload      -file <path> -user-key <path> [-owner <account id>] [-label <text>] [-object] [-public] [-manifest <path>] [-relayer <url>]\n",
+		"client upload      -file <path> -user-key <path> [-owner <account id>] [-label <text>] [-object] [-public [-paid-by owner]] [-manifest <path>] [-relayer <url>]\n",
 		"client file-status (-file <id> | -hash <hex> [-label <text>]) -user-key <path>\n",
 		"client delete      (-hash <hex> [-label <text>] [-expect-file-id <id>] | -object <id>) -user-key <path> [-relayer <url>]\n",
 	} {

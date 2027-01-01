@@ -136,6 +136,44 @@ func TestKeyPicksTheAccount(t *testing.T) {
 	}
 }
 
+// Key says when its account has no email login to be warned by: the
+// signed-in user's own account, that user holding none. Of an org, whose
+// owners may hold one, and of a management key, which signs nobody in, it
+// says nothing.
+func TestKeySaysWhenItsAccountHasNoEmail(t *testing.T) {
+	f, url := serveFake(t)
+	wallet := newKey(t)
+	user, _, _ := f.User(crypto.PubkeyToAddress(wallet.PublicKey).Hex())
+	org := f.Account("org")
+	op := f.Member(org, user, "admin")
+	cfg := Config{AccountService: url, Console: "https://console.example", ChainID: 16602}
+	for _, c := range []struct {
+		name               string
+		account, principal string
+		in                 SignIn
+		want               bool
+	}{
+		{"a wallet, its user's own account", "", "", SignIn{Wallet: wallet}, true},
+		{"a wallet, an org", org, "", SignIn{Wallet: wallet}, false},
+		{"an email", "", "", SignIn{Email: "ada@example.com", Code: codeFrom(f, "ada@example.com")}, false},
+		{"a management key", org, op, SignIn{MgmtKey: f.MgmtKey(op, "keys:create")}, false},
+	} {
+		cfg.Account, cfg.Principal = c.account, c.principal
+		got, err := Key(context.Background(), cfg, c.in, newKey(t))
+		if err != nil || got.NoEmail != c.want {
+			t.Errorf("%s: %+v, %v; want NoEmail %v", c.name, got, err, c.want)
+		}
+	}
+
+	cfg.Account, cfg.Principal = "", ""
+	if _, err := BindEmail(context.Background(), cfg, wallet, "w@example.com", codeFrom(f, "w@example.com")); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := Key(context.Background(), cfg, SignIn{Wallet: wallet}, newKey(t)); err != nil || got.NoEmail {
+		t.Errorf("the wallet once its user bound an email: %+v, %v; want NoEmail false", got, err)
+	}
+}
+
 func TestKeyRefusesABadWalletSignIn(t *testing.T) {
 	cfg := Config{AccountService: "https://accounts.example", Console: "https://console.example", ChainID: 16602,
 		HTTP: &http.Client{Transport: refuseAll{t}}}

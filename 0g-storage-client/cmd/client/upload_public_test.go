@@ -13,12 +13,12 @@ import (
 	"github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-common/relayauth"
 )
 
-// upload -public stores the file through the relayer, then publishes it,
-// printing the upload's line, then the publish's and its link.
+// upload -public -paid-by owner stores the file through the relayer, then
+// publishes it, printing the upload's line, then the publish's and its link.
 func TestUploadPublicPublishesAfterTheUpload(t *testing.T) {
 	f := relayfake.New(t)
 	file, _, key, _ := relayedFile(t, "the quick brown fox")
-	code, stdout, stderr := runVerb(upload, append(relayerArgs(f), "-file", file, "-user-key", key, "-public")...)
+	code, stdout, stderr := runVerb(upload, append(relayerArgs(f), "-file", file, "-user-key", key, "-public", "-paid-by", "owner")...)
 	lines := strings.Split(strings.TrimSuffix(stdout, "\n"), "\n")
 	if code != 0 || len(lines) != 3 || !strings.Contains(lines[0], "fileId=1 available") ||
 		!strings.Contains(lines[1], " is public (file 1, account ") || !strings.HasPrefix(lines[2], "link="+f.URL()+"/v1/files/") {
@@ -100,12 +100,34 @@ func TestUploadPublicDirect(t *testing.T) {
 		t.Fatal(err)
 	}
 	k, _ := testKeyHex(t)
-	code, stdout, stderr := runVerb(upload, "-layout", serveFakeLayout(t, l), "-insecure-transport", "-file", file, "-user-key", keyFile(t, k, 0o600), "-public")
+	code, stdout, stderr := runVerb(upload, "-layout", serveFakeLayout(t, l), "-insecure-transport", "-file", file, "-user-key", keyFile(t, k, 0o600), "-public", "-paid-by", "owner")
 	want := clientManifest(t, content).DataHash
-	if code != 0 || stdout != "client: publish: 0x"+want+" is public (file 4, account 11111111-2222-4333-8444-555555555555)\n" {
+	if code != 0 || stdout != "client: publish: 0x"+want+" is public (file 4, account 11111111-2222-4333-8444-555555555555): the account pays for its downloads\n" {
 		t.Fatalf("upload -public direct: exit %d, stdout %q, stderr %q", code, stdout, stderr)
 	}
-	if v := l.vis.vis; len(v) != 1 || hex.EncodeToString(v[0].GetDataHash()) != want || !v[0].GetPublic() || v[0].GetObject() {
-		t.Fatalf("visibility asks %v; want one publish of %s", v, want)
+	if v := l.vis.vis; len(v) != 1 || hex.EncodeToString(v[0].GetDataHash()) != want || !v[0].GetPublic() || v[0].GetObject() || v[0].GetPaidBy() != "owner" {
+		t.Fatalf("visibility asks %v; want one publish of %s, paid by the owner", v, want)
+	}
+}
+
+// upload -paid-by goes with -public and is the owner: anything else, another
+// account's agreement among it, which is signed once the file is stored, is a
+// usage error before a byte is sent.
+func TestUploadPaidByNeedsPublic(t *testing.T) {
+	f := relayfake.New(t)
+	file, _, key, _ := relayedFile(t, "never sent")
+	for name, args := range map[string][]string{
+		"without -public": {"-paid-by", "owner"},
+		"another word":    {"-public", "-paid-by", "readers"},
+		"nothing":         {"-public", "-paid-by", ""},
+		"an agreement": {"-public", "-paid-by", relayauth.Payer{Account: "0193a8f0-6c1e-7a00-8000-00000000000b", SignedAt: 1_800_000_000,
+			Signature: make([]byte, 65)}.String()},
+	} {
+		if code, _, stderr := runVerb(upload, append(append(relayerArgs(f), "-file", file, "-user-key", key), args...)...); code != 2 || !strings.Contains(stderr, "-paid-by") {
+			t.Errorf("%s: exit %d, stderr %q; want the usage error", name, code, stderr)
+		}
+	}
+	if calls := f.Calls(); len(calls) != 0 {
+		t.Fatalf("the relayer was asked %v", calls)
 	}
 }

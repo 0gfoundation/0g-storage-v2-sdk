@@ -64,7 +64,14 @@ type SignIn struct {
 }
 
 // Registered is the key the service registered. Address is in EIP-55.
-type Registered struct{ KeyID, Address, AccountID, PrincipalID string }
+// NoEmail says that the account is the signed-in user's own and that user
+// holds no email login, so nobody is warned before its unpaid data is
+// erased; it is false of an org or by a management key, where Key cannot
+// tell.
+type Registered struct {
+	KeyID, Address, AccountID, PrincipalID string
+	NoEmail                                bool
+}
 
 var (
 	ErrUnknownOutcome  = errors.New("register: the key may or may not be registered")
@@ -90,14 +97,20 @@ func Key(ctx context.Context, cfg Config, in SignIn, key *ecdsa.PrivateKey) (Reg
 		s.token = in.MgmtKey
 		return s.register(ctx, cfg.Account, cfg.Principal, key)
 	}
-	if _, err := s.signIn(ctx, in); err != nil {
-		return Registered{}, err
-	}
-	acct, principal, err := s.pick(ctx)
+	a, err := s.signIn(ctx, in)
 	if err != nil {
 		return Registered{}, err
 	}
-	return s.register(ctx, acct, principal, key)
+	to, err := s.pick(ctx)
+	if err != nil {
+		return Registered{}, err
+	}
+	got, err := s.register(ctx, to.ID, to.PrincipalID, key)
+	if err != nil {
+		return Registered{}, err
+	}
+	got.NoEmail = to.Kind == "personal" && !a.EmailBound
+	return got, nil
 }
 
 // mgmtKeyForm is a management key's token: mk- and 32 bytes in base64url.
