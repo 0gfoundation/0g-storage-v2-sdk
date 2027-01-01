@@ -20,7 +20,10 @@ func TestTheGuideTeachesTheAccountModel(t *testing.T) {
 	guide := string(b)
 	for _, want := range []string{
 		"client register -email", "client register -wallet-key", "client register -mgmt-key", "-wallet-as-key",
-		// A wallet sign-up binds its email, and email_required's row says how.
+		// An email is optional: without one the balance alone says from when
+		// unpaid files may be erased.
+		"its files may be erased from", "no email is bound",
+		// A wallet's user binds one, and email_required's row says how.
 		"client bind-email -wallet-key", "runs `client bind-email -wallet-key wallet.key -email <address>`",
 		// An address bound with the wrong wallet moves by unbind-email, then bind-email.
 		"./client unbind-email -wallet-key user.key -email ada@example.com\n# client: unbind-email:",
@@ -85,7 +88,8 @@ func TestTheGuideDownloadsWithAKeyAGrantOrNeither(t *testing.T) {
 		"./client download -owner <account id> -hash <hash> -out photo.jpg",
 		"Without `-user-key` the download is anonymous",
 		"visibility=private", "visibility=public", "visibility=object",
-		"OWNER_CANNOT_PAY", hintOwnerCannotPay, hintNotFound, hintBadGrant,
+		"paidBy=<account id>", "paidBy=readers",
+		"OWNER_CANNOT_PAY", hintOwnerCannotPay, hintNotFound, hintBadGrant, "READER_PAYS", hintReaderPays,
 		"HOT_BUSY", "waits up to 3 minutes for a live hot node", "`Retry-After`",
 	} {
 		if !strings.Contains(guide, want) {
@@ -97,8 +101,9 @@ func TestTheGuideDownloadsWithAKeyAGrantOrNeither(t *testing.T) {
 // TestTheGuideSharesAndPublishes pins the client README's sharing: share
 // prints a grant and its link, end-links its cutoff and the clock-behind
 // warning, publish the public link, upload -public what a failed publish
-// leaves; the outside readers' bill and the browser's unverified bytes; and
-// the relayclient calls behind each verb.
+// leaves; another account's pay-for, the publish by its agreement and its
+// stop-paying; the outside readers' bill and the browser's unverified bytes;
+// and the relayclient calls behind each verb.
 func TestTheGuideSharesAndPublishes(t *testing.T) {
 	b, err := os.ReadFile("../../README.md")
 	if err != nil {
@@ -111,12 +116,18 @@ func TestTheGuideSharesAndPublishes(t *testing.T) {
 		"./client end-links -user-key user.key -hash <hash>", "links signed at or before",
 		"client: end-links: warning:",
 		"./client publish -user-key user.key -hash <hash>", "./client publish -user-key user.key -object -hash <id>",
+		"./client publish -user-key user.key -hash <hash> -paid-by owner", "each reader pays for its own downloads",
+		"the account pays for its downloads", "client: publish: a reader runs client download -hash <hash> -owner <account id> -user-key <its key>",
 		"?owner=", "./client unpublish -user-key user.key -hash <hash>",
-		"./client upload -user-key user.key -file photo.jpg -public", "is stored and private",
+		"./client upload -user-key user.key -file photo.jpg -public -paid-by owner", "is stored and private",
 		"never `share -object`", "unverified", "storage.publish", "set an account budget",
-		"`SetPublic(ctx, dataHash, public)`", "`PublishObject(ctx, objectID)`", "`EndLinks(ctx, dataHash)`",
+		"`SetPublic(ctx, dataHash, public, payer...)`", "`PublishObject(ctx, objectID, payer...)`", "`transfer.OwnerPays`", "`EndLinks(ctx, dataHash)`",
 		"`Share(ctx, dataHash, expiresIn)`", "`ShareObject(ctx, objectID, expiresIn)`",
 		"Options.ShareExpiry", "relayclient.ErrShareExpiry",
+		"./client pay-for -user-key payer.key -hash <hash> -owner <account id>", "# agreement=",
+		"./client publish -user-key user.key -hash <hash> -paid-by <agreement>", "pays for its downloads",
+		"./client stop-paying -user-key payer.key -hash <hash> -owner <account id>", "each reader pays for its own", "PAYER_SIGNATURE_INVALID",
+		"`PayForDownloads(ctx, owner, dataHash, object)`", "`StopPaying(ctx, owner, dataHash)`", "`relayauth.ParsePayer`",
 	} {
 		if !strings.Contains(guide, want) {
 			t.Errorf("the guide never says %q", want)

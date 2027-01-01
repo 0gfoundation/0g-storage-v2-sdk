@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { Code, ConnectError } from "@connectrpc/connect";
 import { addressOf } from "../src/auth/binding.js";
 import { FileStatus } from "../src/gen/layout/v1/layout_pb.js";
-import { sign, type Statement } from "../src/relayauth.js";
+import { agree, sign, type Payer, type Statement } from "../src/relayauth.js";
 import { FakeCluster } from "./support/cluster.js";
 import { FakeRelayer, accountId, type FakeUpload } from "./support/relayer.js";
 import { hex, unhex } from "./support/vectors.js";
@@ -33,13 +33,17 @@ const ROUTES: Record<Kind, [string, string]> = {
   Publish: ["PUT", "public"], PublishObject: ["PUT", "public?object=true"], Unpublish: ["DELETE", "public"], EndReadGrants: ["DELETE", "grants"],
 };
 
-// ask sends u's kind statement, signed by the test key at signedAt, and
+// ask sends u's kind statement, signed by the test key at signedAt, a
+// publish's naming paidBy, with that account's agreement when given one, and
 // answers its status and body.
-async function ask(fake: FakeRelayer, u: FakeUpload, kind: Kind, signedAt: bigint): Promise<[number, Record<string, unknown>]> {
+async function ask(fake: FakeRelayer, u: FakeUpload, kind: Kind, signedAt: bigint, paidBy = "", agreed?: Payer): Promise<[number, Record<string, unknown>]> {
   const [method, tail] = ROUTES[kind];
-  const s: Statement = { kind, dataHash: u.dataHash, signedAt };
+  const s: Statement = kind === "Publish" || kind === "PublishObject"
+    ? { kind, dataHash: u.dataHash, paidBy, signedAt }
+    : { kind, dataHash: u.dataHash, signedAt };
   const res = await fetch(`${fake.url}/v1/files/${hex(u.dataHash)}/${tail}`, {
-    method, headers: { "x-0g-signature": "0x" + hex(sign(fake.domain, s, key)), "x-0g-signed-at": signedAt.toString() },
+    method, headers: { "x-0g-signature": "0x" + hex(sign(fake.domain, s, key)), "x-0g-signed-at": signedAt.toString(), ...(paidBy && json) },
+    ...(paidBy && { body: JSON.stringify({ paidBy, ...(agreed && { payerSignedAt: Number(agreed.signedAt), payerSignature: "0x" + hex(agreed.signature) }) }) }),
   });
   return [res.status, (await res.json()) as Record<string, unknown>];
 }
@@ -90,7 +94,7 @@ describe("the fake relayer", () => {
     const fake = await relayer();
     const u = owned(fake);
     const t = nowSecs();
-    expect(await ask(fake, u, "Publish", t)).toEqual([200, { fileId: String(u.fileId), public: true, object: false, accountId: accountId(addressOf(key)) }]);
+    expect(await ask(fake, u, "Publish", t)).toEqual([200, { fileId: String(u.fileId), public: true, object: false, accountId: accountId(addressOf(key)), paidBy: "" }]);
     expect(fake.visibility.get(u.fileId)).toMatchObject({ public: true, object: false, changedAt: Number(t) });
     expect(await ask(fake, u, "Unpublish", t)).toEqual([401, expect.objectContaining({ reason: "AUTHORIZATION_MISMATCH", changedAt: Number(t) })]);
     expect(await ask(fake, u, "Publish", t - 5n)).toEqual([200, expect.objectContaining({ public: true })]);
@@ -101,6 +105,44 @@ describe("the fake relayer", () => {
       ["Publish", t], ["Unpublish", t], ["Publish", t - 5n], ["PublishObject", t + 1n], ["Unpublish", t + 2n],
     ]);
     expect(fake.calls).toEqual(["publish", "unpublish", "publish", "publish", "unpublish"]);
+  });
+
+  // Who pays is part of the state a publish sets (paid-by-design.md §3).
+  it("keeps the payer a publish names, owner as the account's id, ordered as its other changes, and none once private", async () => {
+    const fake = await relayer();
+    const u = owned(fake);
+    const t = nowSecs();
+    const who = accountId(addressOf(key));
+    expect(await ask(fake, u, "Publish", t, "owner")).toEqual([200, expect.objectContaining({ public: true, paidBy: who })]);
+    expect(await ask(fake, u, "Publish", t)).toEqual([401, expect.objectContaining({ reason: "AUTHORIZATION_MISMATCH", changedAt: Number(t) })]);
+    expect(await ask(fake, u, "Publish", t - 1n, "owner")).toEqual([200, expect.objectContaining({ paidBy: who })]);
+    expect(await ask(fake, u, "Publish", t + 1n)).toEqual([200, expect.objectContaining({ public: true, paidBy: "" })]);
+    expect(await ask(fake, u, "PublishObject", t + 2n, who)).toEqual([200, expect.objectContaining({ object: true, paidBy: who })]);
+    expect(await ask(fake, u, "Unpublish", t + 3n)).toEqual([200, expect.objectContaining({ public: false, paidBy: "" })]);
+    expect(fake.visibilityAsks.map((a) => a.paidBy)).toEqual(["owner", "", "owner", "", who, undefined]);
+  });
+
+  // Another account pays by its agreement alone (§4): over the file's own
+  // account, the file and the kind of publish, and signed after the last.
+  it("holds another account to its agreement, taken once", async () => {
+    const fake = await relayer();
+    const u = owned(fake);
+    const t = nowSecs();
+    const payerKey = unhex("77".repeat(32));
+    const [owner, payer] = [accountId(addressOf(key)), accountId(addressOf(payerKey))];
+    const over = { kind: "PayForDownloads", owner, dataHash: u.dataHash, object: false, signedAt: t } as const;
+    const good = agree(fake.domain, payer, over, payerKey);
+    const refused = [401, expect.objectContaining({ reason: "PAYER_SIGNATURE_INVALID" })];
+    expect(await ask(fake, u, "Publish", t, payer)).toEqual(refused);
+    expect(await ask(fake, u, "Publish", t, OWNER, good)).toEqual(refused);
+    expect(await ask(fake, u, "PublishObject", t, payer, good)).toEqual(refused);
+    expect(await ask(fake, u, "Publish", t, payer, agree(fake.domain, payer, { ...over, owner: OWNER }, payerKey))).toEqual(refused);
+    expect(await ask(fake, u, "Publish", t, payer, agree(fake.domain, payer, over, key))).toEqual(refused);
+    expect(fake.visibility.get(u.fileId)).toMatchObject({ public: false, paidBy: "" });
+    expect(await ask(fake, u, "Publish", t, payer, good)).toEqual([200, expect.objectContaining({ public: true, paidBy: payer })]);
+    expect(await ask(fake, u, "Publish", t - 1n, payer, good)).toEqual([200, expect.objectContaining({ paidBy: payer })]); // the same again
+    expect(await ask(fake, u, "Publish", t + 1n)).toEqual([200, expect.objectContaining({ paidBy: "" })]);
+    expect(await ask(fake, u, "Publish", t + 2n, payer, good)).toEqual(refused);
   });
 
   it("answers another user's file as not found, and names the account accountOf gives", async () => {
@@ -135,16 +177,16 @@ describe("the fake relayer", () => {
     expect(fake.visibility.get(u.fileId)!.public).toBe(true);
   });
 
-  it("lists each file's public and object", async () => {
+  it("lists each file's public, object and payer", async () => {
     const fake = await relayer();
     const a = owned(fake, 1);
     const b = owned(fake, 2);
-    fake.visibility.set(b.fileId, { public: true, object: true, changedAt: 1, grantsCutoff: 0 });
+    fake.visibility.set(b.fileId, { public: true, object: true, paidBy: OWNER, changedAt: 1, grantsCutoff: 0 });
     const t = nowSecs();
     const s: Statement = { kind: "List", signedAt: t };
     const res = await fetch(`${fake.url}/v1/files`, { headers: { "x-0g-signature": "0x" + hex(sign(fake.domain, s, key)), "x-0g-signed-at": t.toString() } });
     const files = ((await res.json()) as { files: Record<string, unknown>[] }).files;
-    expect(files.map((f) => [f.fileId, f.public, f.object])).toEqual([[String(b.fileId), true, true], [String(a.fileId), false, false]]);
+    expect(files.map((f) => [f.fileId, f.public, f.object, f.paidBy])).toEqual([[String(b.fileId), true, true, OWNER], [String(a.fileId), false, false, ""]]);
   });
 });
 
@@ -162,12 +204,15 @@ describe("the fake layout", () => {
     const c = new FakeCluster([[1]]);
     const f = available(c, 1);
     const before = Math.floor(Date.now() / 1000);
-    expect(await c.api.setFileVisibility({ user, dataHash: f.dataHash, public: true, object: true })).toMatchObject({ fileId: f.fileId, public: true, object: true, accountId: user });
+    expect(await c.api.setFileVisibility({ user, dataHash: f.dataHash, public: true, object: true, paidBy: "owner" }))
+      .toMatchObject({ fileId: f.fileId, public: true, object: true, accountId: user, paidBy: user });
     const changed = c.files[0]!.changedAt;
     expect(Number(changed)).toBeGreaterThanOrEqual(before);
-    await c.api.setFileVisibility({ user, dataHash: f.dataHash, public: false, object: false });
+    await c.api.setFileVisibility({ user, dataHash: f.dataHash, public: false, object: false, paidBy: "" });
     expect(c.files[0]!.changedAt).toBeGreaterThan(changed!);
-    expect(c.visibilityCalls).toEqual([{ user, dataHash: hex(f.dataHash), public: true, object: true }, { user, dataHash: hex(f.dataHash), public: false, object: false }]);
+    expect(c.visibilityCalls).toEqual([
+      { user, dataHash: hex(f.dataHash), public: true, object: true, paidBy: "owner" }, { user, dataHash: hex(f.dataHash), public: false, object: false, paidBy: "" },
+    ]);
     await expect(c.api.setFileVisibility({ user, dataHash: f.dataHash, public: false, object: true })).rejects.toMatchObject({ code: Code.InvalidArgument });
     await expect(c.api.setFileVisibility({ user, dataHash: new Uint8Array(32).fill(9), public: true })).rejects.toMatchObject({ code: Code.NotFound });
     c.onVisibility = () => new ConnectError("down", Code.Unavailable);
@@ -185,12 +230,12 @@ describe("the fake layout", () => {
     await expect(c.api.endReadGrants({ user, dataHash: new Uint8Array(32).fill(9) })).rejects.toMatchObject({ code: Code.NotFound });
   });
 
-  it("lists public and object", async () => {
+  it("lists public, object and who pays", async () => {
     const c = new FakeCluster([[1]]);
     available(c, 1);
     const b = available(c, 2);
-    await c.api.setFileVisibility({ user, dataHash: b.dataHash, public: true, object: false });
+    await c.api.setFileVisibility({ user, dataHash: b.dataHash, public: true, object: false, paidBy: "owner" });
     const l = await c.api.listFiles({ user, limit: 10, beforeFileId: 0n });
-    expect(l.files.map((x) => [x.fileId, x.public, x.object])).toEqual([[2n, true, false], [1n, false, false]]);
+    expect(l.files.map((x) => [x.fileId, x.public, x.object, x.paidBy])).toEqual([[2n, true, false, user], [1n, false, false, ""]]);
   });
 });

@@ -17,6 +17,8 @@ import (
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/crypto"
+
+	"github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-common/httptransport"
 )
 
 // mustKey is a fresh product key.
@@ -337,5 +339,27 @@ func TestCallKeepsWhatCutAnAnswerShort(t *testing.T) {
 	if !errors.As(err, &e) || e.Status != http.StatusServiceUnavailable || e.Code != "" || e.Message != cut ||
 		!errors.Is(err, io.ErrUnexpectedEOF) {
 		t.Errorf("a 503 cut short: %v; want *Error{503, \"\", %q}, and errors.Is unexpected EOF", err, cut)
+	}
+}
+
+// A Client given no transport sends through httptransport's, so a connection
+// that died without a word is replaced; one given its own keeps it.
+func TestNewPingsItsConnection(t *testing.T) {
+	for name, hc := range map[string]*http.Client{"no client": nil, "a client without a transport": {Timeout: time.Second}} {
+		c, err := New(Config{URL: "https://acct.example", Key: mustKey(t), HTTP: hc})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if tr, ok := c.http.Transport.(*http.Transport); !ok || tr.HTTP2 == nil || tr.HTTP2.SendPingTimeout != httptransport.PingAfter {
+			t.Errorf("%s: sends through a transport that does not ping", name)
+		}
+	}
+	own := &counting{}
+	c, err := New(Config{URL: "https://acct.example", Key: mustKey(t), HTTP: &http.Client{Transport: own}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.http.Transport != own {
+		t.Errorf("sends through %T, want the caller's own transport", c.http.Transport)
 	}
 }

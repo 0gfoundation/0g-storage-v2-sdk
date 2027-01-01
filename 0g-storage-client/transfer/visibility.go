@@ -11,20 +11,38 @@ import (
 	"google.golang.org/grpc/status"
 
 	layoutv1 "github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-common/proto/gen/layoutv1"
+	"github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-common/relayauth"
+)
+
+// Payer is who pays for a public file's downloads (paid-by-design.md §1):
+// OwnerPays; ReadersPay, the zero Payer; or another account by its
+// agreement, which relayclient's PayForDownloads makes and
+// relayauth.ParsePayer reads from text.
+type Payer = relayauth.Payer
+
+var (
+	// OwnerPays bills every download of a public file to the file's account.
+	OwnerPays = Payer{Account: relayauth.PaidByOwner}
+	// ReadersPay bills each download to its reader's account, which must
+	// sign it: an unsigned request, a plain link's among them, is refused.
+	ReadersPay = Payer{}
 )
 
 // Visibility is a file's visibility after SetFileVisibility: whether anyone
-// may download it, billed to its account, and whether as an object's piece
-// list, which opens the pieces it names too; and the account's id, which a
-// public link names (private-reads-design.md §5.2, §8.2).
+// may download it, and whether as an object's piece list, which opens the
+// pieces it names too; the file's account's id, which a public link names
+// (private-reads-design.md §5.2, §8.2); and the id of the account that pays
+// for its downloads, "" each reader's own.
 type Visibility struct {
 	FileID         uint64
 	Public, Object bool
 	AccountID      string
+	PaidBy         string
 }
 
 // SetFileVisibility makes user's account's file with data hash dataHash
-// public (object: as an object's piece list) or, public false, private,
+// public (object: as an object's piece list), its downloads paid for by
+// payer, or, public false, private, which takes no payer but ReadersPay,
 // through the layout service on conn, riding out a layout restart as
 // UploadFile's control-plane calls do (private-reads-design.md §5.2). A
 // direct call always applies, ordered after every change already made
@@ -32,31 +50,32 @@ type Visibility struct {
 // limit_publish otherwise); no such file is ErrNoSuchFile. In secure mode
 // conn must present user's identity (DialLayout with Options.UserKey).
 // option is as in UploadFile.
-func SetFileVisibility(ctx context.Context, conn grpc.ClientConnInterface, user string, dataHash []byte, public, object bool, option ...Options) (Visibility, error) {
+func SetFileVisibility(ctx context.Context, conn grpc.ClientConnInterface, user string, dataHash []byte, public, object bool, payer Payer, option ...Options) (Visibility, error) {
 	opts, err := resolveOptions(option)
 	if err != nil {
 		return Visibility{}, err
 	}
-	return setFileVisibility(ctx, layoutv1.NewLayoutServiceClient(conn), opts, nil, user, dataHash, public, object)
+	return setFileVisibility(ctx, layoutv1.NewLayoutServiceClient(conn), opts, nil, user, dataHash, public, object, payer)
 }
 
 // SetFileVisibility is the package-level SetFileVisibility over c's layout
 // connection, carrying auth: the Publish, PublishObject or Unpublish
 // statement user signed, which a relayer carries for any user (nil on the
 // user's own call, whose connection presents the user's identity).
-func (c *Client) SetFileVisibility(ctx context.Context, auth *layoutv1.RelayAuthorization, user string, dataHash []byte, public, object bool) (Visibility, error) {
+func (c *Client) SetFileVisibility(ctx context.Context, auth *layoutv1.RelayAuthorization, user string, dataHash []byte, public, object bool, payer Payer) (Visibility, error) {
 	if err := c.pool.checkOpen(); err != nil {
 		return Visibility{}, err
 	}
-	return setFileVisibility(ctx, c.svc, c.opts, auth, user, dataHash, public, object)
+	return setFileVisibility(ctx, c.svc, c.opts, auth, user, dataHash, public, object, payer)
 }
 
 // setFileVisibility is SetFileVisibility through svc.
-func setFileVisibility(ctx context.Context, svc layoutv1.LayoutServiceClient, opts Options, auth *layoutv1.RelayAuthorization, user string, dataHash []byte, public, object bool) (Visibility, error) {
+func setFileVisibility(ctx context.Context, svc layoutv1.LayoutServiceClient, opts Options, auth *layoutv1.RelayAuthorization, user string, dataHash []byte, public, object bool, payer Payer) (Visibility, error) {
 	var resp *layoutv1.SetFileVisibilityResponse
 	err := retryControlPlane(ctx, opts, "set file visibility", isTransient, func(c context.Context) error {
 		var e error
-		resp, e = svc.SetFileVisibility(c, &layoutv1.SetFileVisibilityRequest{User: user, DataHash: dataHash, Public: public, Object: object, Authorization: auth})
+		resp, e = svc.SetFileVisibility(c, &layoutv1.SetFileVisibilityRequest{User: user, DataHash: dataHash, Public: public, Object: object, Authorization: auth,
+			PaidBy: payer.Account, PayerSignedAt: payer.SignedAt, PayerSignature: payer.Signature})
 		return e
 	})
 	if status.Code(err) == codes.NotFound {
@@ -65,7 +84,30 @@ func setFileVisibility(ctx context.Context, svc layoutv1.LayoutServiceClient, op
 	if err != nil {
 		return Visibility{}, fmt.Errorf("transfer: set the visibility of %x: %w", dataHash, err)
 	}
-	return Visibility{FileID: resp.GetFileId(), Public: resp.GetPublic(), Object: resp.GetObject(), AccountID: resp.GetAccountId()}, nil
+	return Visibility{FileID: resp.GetFileId(), Public: resp.GetPublic(), Object: resp.GetObject(), AccountID: resp.GetAccountId(), PaidBy: resp.GetPaidBy()}, nil
+}
+
+// StopPaying ends user's account's paying for the downloads of the public
+// file with data hash dataHash of owner, an account id, through the layout
+// service on conn, riding out a layout restart as SetFileVisibility does:
+// each reader pays from then on (paid-by-design.md §4). It answers whether
+// the account was paying; false changed nothing. The key must have its read
+// and publish flags on, as to agree. option is as in UploadFile.
+func StopPaying(ctx context.Context, conn grpc.ClientConnInterface, user, owner string, dataHash []byte, option ...Options) (bool, error) {
+	opts, err := resolveOptions(option)
+	if err != nil {
+		return false, err
+	}
+	var resp *layoutv1.StopPayingResponse
+	err = retryControlPlane(ctx, opts, "stop paying", isTransient, func(c context.Context) error {
+		var e error
+		resp, e = layoutv1.NewLayoutServiceClient(conn).StopPaying(c, &layoutv1.StopPayingRequest{User: user, Owner: owner, DataHash: dataHash})
+		return e
+	})
+	if err != nil {
+		return false, fmt.Errorf("transfer: stop paying for %x: %w", dataHash, err)
+	}
+	return resp.GetStopped(), nil
 }
 
 // GrantsEnded is a file's grant cutoff after EndReadGrants: every read

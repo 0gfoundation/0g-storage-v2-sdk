@@ -8,9 +8,12 @@ import type { GetPricesResponse, GetStandingResponse } from "./gen/layout/v1/lay
 // reason and resetsAt when a stop on a budget or a cap lifts by itself, each
 // absent when there is none. allowanceMicros is what the signer's budgets
 // alone leave, in micro-USD, never the payer's balance: absent when no
-// budget bounds the signer, which is not 0 (D35). payer is the paying
-// account's figures, for an owner of an account that pays for itself alone:
-// absent for anyone else (S15).
+// budget bounds the signer, which is not 0 (D35). unpaidSince and reclaimAt
+// are there while the account is unpaid: since when, and from when its data
+// may be erased (§11). emailBound is whether an owner or a billing manager of
+// the account has an email login: without one nobody is warned before
+// reclaimAt. payer is the paying account's figures, for an owner of an
+// account that pays for itself alone: absent for anyone else (S15).
 export interface Standing {
   accountId: string;
   principalId: string;
@@ -19,6 +22,9 @@ export interface Standing {
   reason?: string;
   resetsAt?: Date;
   allowanceMicros?: bigint;
+  unpaidSince?: Date;
+  reclaimAt?: Date;
+  emailBound: boolean;
   payer?: PayerStanding;
 }
 
@@ -47,9 +53,10 @@ export interface Prices {
 // checkStanding is s, unless it is no standing, as the Go client's
 // Standing.Check says: an empty account id, a verdict other than serve or
 // stop, a stop without a reason or a serve with one, a reset before the Unix
-// epoch, a negative allowance, a payer's negative recurring cost or runway;
-// never a negative live balance, which an owner in debt reads (§15). That is
-// the layout's fault, a StorageError.
+// epoch, a negative allowance, data to be erased before it went unpaid, a
+// payer's negative recurring cost or runway; never a negative live balance,
+// which an owner in debt reads (§15). That is the layout's fault, a
+// StorageError.
 export function checkStanding(s: Standing): Standing {
   const fault = faultOf(s);
   if (fault) throw new StorageError(`the standing is malformed: ${fault}`);
@@ -65,18 +72,23 @@ function faultOf(s: Standing): string | undefined {
   if (s.resetsAt !== undefined && Number.isNaN(s.resetsAt.getTime())) return "a reset at no valid time";
   if (s.resetsAt !== undefined && s.resetsAt.getTime() < 0) return `resets at ${s.resetsAt.toISOString()}, before 1970`;
   if (s.allowanceMicros !== undefined && s.allowanceMicros < 0n) return `a negative allowance, ${s.allowanceMicros}`;
+  if (s.unpaidSince !== undefined && !(s.reclaimAt !== undefined && s.reclaimAt >= s.unpaidSince)) return "unpaid, with no later time its data may be erased from";
   if (s.payer !== undefined && s.payer.recurringMicros < 0n) return `a negative recurring cost, ${s.payer.recurringMicros}`;
   if (s.payer !== undefined && s.payer.runwaySecs < 0n) return `a negative runway, ${s.payer.runwaySecs}`;
   return undefined;
 }
 
 // standingOf is the layout's GetStanding answer, checked: a resets_at of 0
-// and an empty reason are none, an unset allowance_micros no budget, an
-// unset payer no payer's figures.
+// and an empty reason are none, an unpaid_since of 0 a paid account, an unset
+// allowance_micros no budget, an unset payer no payer's figures.
 export function standingOf(r: GetStandingResponse): Standing {
-  const s: Standing = { accountId: r.accountId, principalId: r.principalId, keyId: r.keyId, verdict: r.verdict as Standing["verdict"] };
+  const s: Standing = { accountId: r.accountId, principalId: r.principalId, keyId: r.keyId, verdict: r.verdict as Standing["verdict"], emailBound: r.emailBound };
   if (r.reason !== "") s.reason = r.reason;
   if (r.resetsAt !== 0n) s.resetsAt = new Date(Number(r.resetsAt) * 1000);
+  if (r.unpaidSince !== 0n) {
+    s.unpaidSince = new Date(Number(r.unpaidSince) * 1000);
+    s.reclaimAt = new Date(Number(r.reclaimAt) * 1000);
+  }
   if (r.allowanceMicros !== undefined) s.allowanceMicros = r.allowanceMicros;
   if (r.payer !== undefined) {
     const { payerId, liveMicros, recurringMicros, runwaySecs, lasts } = r.payer;

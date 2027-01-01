@@ -100,7 +100,7 @@ func TestBalancePrintsTheStandingAndThePrices(t *testing.T) {
 	key, addr := testKeyHex(t)
 	allowance := int64(4_200_000)
 	l := &balanceLayout{
-		standing: &layoutv1.GetStandingResponse{AccountId: acct, PrincipalId: "pri", KeyId: "key", Verdict: "serve", AllowanceMicros: &allowance},
+		standing: &layoutv1.GetStandingResponse{AccountId: acct, PrincipalId: "pri", KeyId: "key", Verdict: "serve", AllowanceMicros: &allowance, EmailBound: true},
 		prices:   &layoutv1.GetPricesResponse{StorageMicrosPerTibHour: 13_700, HotMicrosPerGib: 50_000, Replicas: 5},
 	}
 	var stdout, stderr strings.Builder
@@ -153,7 +153,7 @@ func TestBalanceThroughARelayerShowsThePrices(t *testing.T) {
 	f := relayfake.New(t)
 	allowance := int64(4_200_000)
 	f.Standings = map[common.Address]relaywire.Standing{common.HexToAddress(addr): {AccountID: acct, PrincipalID: "pri", KeyID: "key",
-		Verdict: "serve", AllowanceMicros: &allowance,
+		Verdict: "serve", AllowanceMicros: &allowance, EmailBound: true,
 		Payer: &relaywire.PayerStanding{PayerID: acct, LiveMicros: 10_500_000, RecurringMicros: 1_250_000, RunwaySecs: 725_760}}}
 	f.Prices = relaywire.Prices{StorageMicrosPerTiBHour: 13_700, HotMicrosPerGiB: 50_000, Replicas: 5}
 	keyPath := keyFile(t, key, 0o600)
@@ -200,10 +200,10 @@ func TestBalanceRefusedNamesWhatToDo(t *testing.T) {
 
 // balance names a stop's reason and when it lifts, a serve's allowance or
 // that no budget limits it, an owner's payer figures (no runway while the
-// balance lasts; none for a member), and, for a stop for no funds, where to
-// top up:
-// -console, else the testnet's console while -layout is unset, else the 0G
-// account console by name.
+// balance lasts; none for a member), since when an unpaid account is so and
+// from when its files may be erased, for a stop for no funds where to
+// top up: -console, else the testnet's console while -layout is unset, else
+// the 0G account console by name; and that no email is bound, when none is.
 func TestBalanceStops(t *testing.T) {
 	key, addr := testKeyHex(t)
 	who := common.HexToAddress(addr)
@@ -214,21 +214,29 @@ func TestBalanceStops(t *testing.T) {
 		args     []string
 		want     []string
 	}{
-		"member serve": {relaywire.Standing{Verdict: "serve", AllowanceMicros: &million}, nil,
+		"no email": {relaywire.Standing{Verdict: "serve"}, nil,
+			[]string{"client: balance: account " + acct + ": serving, not limited by a budget",
+				"client: balance: no email is bound: no warning comes before unpaid files are erased; an owner or billing manager binds one with client bind-email"}},
+		"unpaid": {relaywire.Standing{Verdict: "stop", Reason: "no_funds", UnpaidSince: 1_800_000_000, ReclaimAt: 1_800_007_200, EmailBound: true},
+			[]string{"-console", "https://console.example"},
+			[]string{"client: balance: account " + acct + ": stopped (no_funds)",
+				"client: balance: unpaid since 2027-01-15T08:00:00Z: its files may be erased from 2027-01-15T10:00:00Z on",
+				"client: balance: top up at https://console.example"}},
+		"member serve": {relaywire.Standing{Verdict: "serve", AllowanceMicros: &million, EmailBound: true}, nil,
 			[]string{"client: balance: account " + acct + ": serving, allowance $1.00"}},
-		"no budget": {relaywire.Standing{Verdict: "serve"}, nil,
+		"no budget": {relaywire.Standing{Verdict: "serve", EmailBound: true}, nil,
 			[]string{"client: balance: account " + acct + ": serving, not limited by a budget"}},
-		"no funds, -console": {relaywire.Standing{Verdict: "stop", Reason: "no_funds"}, []string{"-console", "https://console.example/acme"},
+		"no funds, -console": {relaywire.Standing{Verdict: "stop", Reason: "no_funds", EmailBound: true}, []string{"-console", "https://console.example/acme"},
 			[]string{"client: balance: account " + acct + ": stopped (no_funds)", "client: balance: top up at https://console.example/acme"}},
-		"no funds, another layout": {relaywire.Standing{Verdict: "stop", Reason: "no_funds"}, []string{"-layout", "127.0.0.1:1"},
+		"no funds, another layout": {relaywire.Standing{Verdict: "stop", Reason: "no_funds", EmailBound: true}, []string{"-layout", "127.0.0.1:1"},
 			[]string{"client: balance: account " + acct + ": stopped (no_funds)", "client: balance: top up in the 0G account console"}},
-		"key budget": {relaywire.Standing{Verdict: "stop", Reason: "key_budget", ResetsAt: 1_800_086_400}, nil,
+		"key budget": {relaywire.Standing{Verdict: "stop", Reason: "key_budget", ResetsAt: 1_800_086_400, EmailBound: true}, nil,
 			[]string{"client: balance: account " + acct + ": stopped (key_budget), until 2027-01-16T08:00:00Z"}},
-		"owner, no funds": {relaywire.Standing{Verdict: "stop", Reason: "no_funds",
+		"owner, no funds": {relaywire.Standing{Verdict: "stop", Reason: "no_funds", EmailBound: true,
 			Payer: &relaywire.PayerStanding{PayerID: acct, RecurringMicros: 1_250_000}}, []string{"-console", "https://console.example"},
 			[]string{"client: balance: account " + acct + ": stopped (no_funds)", "client: balance: live $0.00, recurring $1.25 a day, runway under 1h",
 				"client: balance: top up at https://console.example"}},
-		"owner, nothing recurs": {relaywire.Standing{Verdict: "serve", AllowanceMicros: &five,
+		"owner, nothing recurs": {relaywire.Standing{Verdict: "serve", AllowanceMicros: &five, EmailBound: true,
 			Payer: &relaywire.PayerStanding{PayerID: acct, LiveMicros: 5, Lasts: true}}, nil,
 			[]string{"client: balance: account " + acct + ": serving, allowance $0.000005", "client: balance: live $0.000005, recurring $0.00 a day"}},
 	} {
@@ -251,11 +259,13 @@ func TestBalanceStops(t *testing.T) {
 		}
 	}
 
-	// The reset shows in UTC, whatever zone the standing carries it in.
-	s := transfer.Standing{AccountID: acct, Verdict: "stop", Reason: "key_budget",
-		ResetsAt: time.Unix(1_800_086_400, 0).In(time.FixedZone("", 8*3600))}
-	if got, want := describeStanding(s, ""), "client: balance: account "+acct+": stopped (key_budget), until 2027-01-16T08:00:00Z\n"; got != want {
-		t.Errorf("describeStanding(UTC+8 reset) = %q, want %q", got, want)
+	// Times show in UTC, whatever zone the standing carries them in.
+	zone := time.FixedZone("", 8*3600)
+	s := transfer.Standing{AccountID: acct, Verdict: "stop", Reason: "key_budget", ResetsAt: time.Unix(1_800_086_400, 0).In(zone),
+		UnpaidSince: time.Unix(1_800_000_000, 0).In(zone), ReclaimAt: time.Unix(1_800_007_200, 0).In(zone), EmailBound: true}
+	if got, want := describeStanding(s, ""), "client: balance: account "+acct+": stopped (key_budget), until 2027-01-16T08:00:00Z\n"+
+		"client: balance: unpaid since 2027-01-15T08:00:00Z: its files may be erased from 2027-01-15T10:00:00Z on\n"; got != want {
+		t.Errorf("describeStanding(times in UTC+8) = %q, want %q", got, want)
 	}
 }
 

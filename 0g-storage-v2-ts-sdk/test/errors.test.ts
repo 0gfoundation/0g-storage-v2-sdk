@@ -68,6 +68,14 @@ it("refusals.json carries NOT_A_LOG_READER, PermissionDenied, not retried", () =
   expect(LayoutReason.NOT_A_LOG_READER).toBe(32);
 });
 
+// An unsigned read of a file whose readers pay is refused, not retried as it
+// is: signed, it is charged to its signer (paid-by-design.md §2).
+it("refusals.json carries READER_PAYS, Unauthenticated, not retried", () => {
+  const v = refusals.find((r) => r.reason === "REFUSAL_REASON_READER_PAYS");
+  expect(v && [v.code, v.retry]).toEqual([Code.Unauthenticated, false]);
+  expect(LayoutReason.READER_PAYS).toBe(33);
+});
+
 const nodeErr = (reason: NodeReason, retry = false, code = Code.FailedPrecondition, currentEpoch = 0n) =>
   new ConnectError("refused", code, undefined, [{ desc: NodeRefusalSchema, value: create(NodeRefusalSchema, { reason, retry, currentEpoch }) }]);
 
@@ -201,6 +209,8 @@ describe("the relayer's refusals", () => {
     ["a spent re-token budget", relayed(409, "ResourceExhausted", "RETRY_BUDGET"), RefusedError, Code.ResourceExhausted, "RETRY_BUDGET"],
     ["a stale statement", relayed(401, "PermissionDenied", "AUTHORIZATION_EXPIRED"), RefusedError, Code.PermissionDenied, "AUTHORIZATION_EXPIRED"],
     ["a relayer the layout does not list", relayed(403, "PermissionDenied", "UNAUTHORIZED"), RefusedError, Code.PermissionDenied, "UNAUTHORIZED"],
+    ["an unsigned read its reader pays for", relayed(401, "Unauthenticated", "READER_PAYS"), RefusedError, Code.Unauthenticated, "READER_PAYS"],
+    ["an agreement to pay that does not hold", relayed(401, "PermissionDenied", "PAYER_SIGNATURE_INVALID"), RefusedError, Code.PermissionDenied, "PAYER_SIGNATURE_INVALID"],
     ["a full relayer", relayed(503, "Unavailable", "AT_CAPACITY", true), RefusedError, Code.Unavailable, "AT_CAPACITY"],
     ["no hot node to try", relayed(503, "Unavailable", "NO_HOT_NODE", true), RefusedError, Code.Unavailable, "NO_HOT_NODE"],
     ["a hot node refusing its ticket", relayed(401, "PermissionDenied", "TICKET_INVALID"), RefusedError, Code.PermissionDenied, "TICKET_INVALID"],
@@ -220,12 +230,12 @@ describe("the relayer's refusals", () => {
   });
 
   it("makes OWNER_CANNOT_PAY its own error, not the reader's InsufficientBalanceError, and exports it", async () => {
-    const answer = { code: "FailedPrecondition", reason: "OWNER_CANNOT_PAY", message: "the file's owner cannot pay for downloads now", retry: false };
+    const answer = { code: "FailedPrecondition", reason: "OWNER_CANNOT_PAY", message: "the file's owner, or the account paying for its downloads, cannot pay now", retry: false };
     const owner = publicError(new RelayerError(402, answer), "download") as RefusedError;
     expect(owner).toBeInstanceOf(OwnerCannotPayError);
     expect(owner).not.toBeInstanceOf(InsufficientBalanceError);
     expect(owner).toMatchObject({ code: Code.FailedPrecondition, reason: "OWNER_CANNOT_PAY", retry: false });
-    expect(owner.message).toBe("download: the file's owner cannot pay for downloads now");
+    expect(owner.message).toBe("download: the file's owner, or the account paying for its downloads, cannot pay now");
     expect(publicError(relayedAccount(402, "FailedPrecondition", "no_funds"), "download")).toBeInstanceOf(InsufficientBalanceError);
     expect((await import("../src/index.js")).OwnerCannotPayError).toBe(OwnerCannotPayError);
   });

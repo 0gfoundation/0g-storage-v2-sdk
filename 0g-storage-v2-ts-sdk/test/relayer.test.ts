@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { addressOf } from "../src/auth/binding.js";
 import { RelayerError, StorageError, UsageError, isRelayerTransient } from "../src/errors.js";
 import { MAX_CHUNK_SIZE } from "../src/layout.js";
-import { digest, type Domain, type Statement } from "../src/relayauth.js";
+import { OWNER_PAYS, READERS_PAY, digest, type Domain, type Statement } from "../src/relayauth.js";
 import { RelayerClient, relayerURL } from "../src/relayer.js";
 import { fast } from "./support/fakes.js";
 import { serveHttp, type Answer, type Seen } from "./support/servers.js";
@@ -325,10 +325,10 @@ describe("RelayerClient's upload calls", () => {
   });
 
   it("lists the key's account's files a page at a time, signed as a List", async () => {
-    const page = { files: [{ fileId: "9007199254740993", dataHash: hash, fileSize: 10, availableAt: 1_790_000_000, public: true, object: false }], next: "9007199254740993" };
+    const page = { files: [{ fileId: "9007199254740993", dataHash: hash, fileSize: 10, availableAt: 1_790_000_000, public: true, object: false, paidBy: "acct" }], next: "9007199254740993" };
     const { r, seen } = await relayer((req) => ({ status: 200, body: req.url.includes("before") ? { files: [] } : page }));
     expect(await r.listFiles(1)).toEqual({
-      files: [{ fileId: 9007199254740993n, dataHash: hash, size: 10n, availableAt: new Date(1_790_000_000_000), public: true, object: false }], next: 9007199254740993n,
+      files: [{ fileId: 9007199254740993n, dataHash: hash, size: 10n, availableAt: new Date(1_790_000_000_000), public: true, object: false, paidBy: "acct" }], next: 9007199254740993n,
     });
     expect(await r.listFiles(undefined, 9007199254740993n)).toEqual({ files: [] });
     const lists = seen.filter((x) => x.url.startsWith("/v1/files"));
@@ -336,9 +336,57 @@ describe("RelayerClient's upload calls", () => {
     for (const x of lists) expect(signerOf(x, (signedAt) => ({ kind: "List", signedAt })).signer).toBe(addressOf(key));
   });
 
-  it("refuses a listed file without its public and object bits as malformed", async () => {
-    const { r } = await relayer(() => ({ status: 200, body: { files: [{ fileId: "9", dataHash: hash, fileSize: 10, availableAt: 1_790_000_000, public: true }] } }));
-    await expect(r.listFiles()).rejects.toThrow(/malformed.*public and object/);
+  it("refuses a listed file without its public and object bits, or its payer, as malformed", async () => {
+    const file = { fileId: "9", dataHash: hash, fileSize: 10, availableAt: 1_790_000_000, public: true };
+    for (const bad of [file, { ...file, object: false }]) {
+      const { r } = await relayer(() => ({ status: 200, body: { files: [bad] } }));
+      await expect(r.listFiles()).rejects.toThrow(/malformed.*public and object.*paidBy/);
+    }
+  });
+
+  // paid-by-design.md §3: the body names who pays, and the signature covers it.
+  it("names a publish's payer in its body, and sends no body when readers pay", async () => {
+    const file = unhex(hash);
+    const { r, seen } = await relayer(() => ({ status: 200, body: { fileId: "9", public: true, object: false, accountId: "acct", paidBy: "acct" } }));
+    expect(await r.publish(file, false, OWNER_PAYS)).toEqual({ fileId: 9n, public: true, object: false, accountId: "acct", paidBy: "acct" });
+    await r.publish(file, true, READERS_PAY);
+    const [paid, readers] = seen.filter((x) => x.method === "PUT");
+    expect(paid).toMatchObject({ url: `/v1/files/${hash}/public`, headers: { "content-type": "application/json" } });
+    expect(JSON.parse(paid!.body.toString())).toEqual({ paidBy: "owner" });
+    expect(signerOf(paid!, (signedAt) => ({ kind: "Publish", dataHash: file, paidBy: "owner", signedAt })).signer).toBe(addressOf(key));
+    expect(readers).toMatchObject({ url: `/v1/files/${hash}/public?object=true` });
+    expect(readers!.body).toHaveLength(0);
+    expect(signerOf(readers!, (signedAt) => ({ kind: "PublishObject", dataHash: file, paidBy: "", signedAt })).signer).toBe(addressOf(key));
+  });
+
+  // §4: another account's agreement goes in the body beside its id, which
+  // the publish's own signature covers.
+  it("carries another account's agreement in a publish's body", async () => {
+    const file = unhex(hash);
+    const account = "0193a8f0-6c1e-7a00-8000-00000000000b";
+    const { r, seen } = await relayer(() => ({ status: 200, body: { fileId: "9", public: true, object: false, accountId: "acct", paidBy: account } }));
+    await r.publish(file, false, { account, signedAt: 1_800_000_000n, signature: new Uint8Array(65).fill(0xab) });
+    const put = seen.find((x) => x.method === "PUT")!;
+    expect(JSON.parse(put.body.toString())).toEqual({ paidBy: account, payerSignedAt: 1_800_000_000, payerSignature: "0x" + "ab".repeat(65) });
+    expect(signerOf(put, (signedAt) => ({ kind: "Publish", dataHash: file, paidBy: account, signedAt })).signer).toBe(addressOf(key));
+  });
+
+  it("stops paying by a DELETE of the file's payer, signed over its owner, and refuses an answer without stopped", async () => {
+    const file = unhex(hash);
+    const owner = "0193a8f0-6c1e-7a00-8000-00000000000a";
+    let body: object = { stopped: true };
+    const { r, seen } = await relayer(() => ({ status: 200, body }));
+    expect(await r.stopPaying(owner, file)).toBe(true);
+    const stop = seen.find((x) => x.method === "DELETE")!;
+    expect(stop.url).toBe(`/v1/files/${hash}/payer?owner=${owner}`);
+    expect(signerOf(stop, (signedAt) => ({ kind: "StopPaying", owner, dataHash: file, signedAt })).signer).toBe(addressOf(key));
+    body = {};
+    await expect(r.stopPaying(owner, file)).rejects.toThrow(/malformed.*stopped/);
+  });
+
+  it("refuses a visibility answer without who pays as malformed", async () => {
+    const { r } = await relayer(() => ({ status: 200, body: { fileId: "9", public: true, object: false, accountId: "acct" } }));
+    await expect(r.publish(unhex(hash), false, READERS_PAY)).rejects.toThrow(/malformed.*accountId and paidBy/);
   });
 });
 
@@ -456,19 +504,19 @@ describe("RelayerClient's tickets and standing", () => {
   });
 
   it("signs standing() with a Standing statement", async () => {
-    const standing = { accountId: "acc", principalId: "pri", keyId: "key", verdict: "serve", reason: "", resetsAt: 0, allowanceMicros: 4_000_000 };
+    const standing = { accountId: "acc", principalId: "pri", keyId: "key", verdict: "serve", reason: "", resetsAt: 0, unpaidSince: 0, reclaimAt: 0, emailBound: true, allowanceMicros: 4_000_000 };
     const now = 1_790_000_000_500;
     const { r, seen } = await relayer(() => ({ status: 200, body: standing }), { now: () => now });
-    expect(await r.standing()).toEqual({ accountId: "acc", principalId: "pri", keyId: "key", verdict: "serve", allowanceMicros: 4_000_000n });
+    expect(await r.standing()).toEqual({ accountId: "acc", principalId: "pri", keyId: "key", verdict: "serve", allowanceMicros: 4_000_000n, emailBound: true });
     const get = seen.find((s) => s.url === "/v1/standing")!;
     expect(get).toMatchObject({ method: "GET", headers: { "x-0g-signed-at": "1790000000" } });
     expect(signerOf(get, (signedAt) => ({ kind: "Standing", signedAt }))).toEqual({ signer: addressOf(key), signedAt: 1_790_000_000n });
 
-    const unbounded = { accountId: "acc", principalId: "pri", keyId: "key", verdict: "stop", reason: "key_budget", resetsAt: 1_767_225_600 };
+    const unbounded = { accountId: "acc", principalId: "pri", keyId: "key", verdict: "stop", reason: "key_budget", resetsAt: 1_767_225_600, unpaidSince: 0, reclaimAt: 0, emailBound: true };
     const { r: r2 } = await relayer(() => ({ status: 200, body: unbounded }));
     const s = await r2.standing();
     expect("allowanceMicros" in s).toBe(false);
-    expect(s).toEqual({ accountId: "acc", principalId: "pri", keyId: "key", verdict: "stop", reason: "key_budget", resetsAt: new Date(1_767_225_600_000) });
+    expect(s).toEqual({ accountId: "acc", principalId: "pri", keyId: "key", verdict: "stop", reason: "key_budget", resetsAt: new Date(1_767_225_600_000), emailBound: true });
 
     for (const bad of [{ verdict: "maybe" }, { accountId: 5 }, { allowanceMicros: -1 }, { allowanceMicros: "5" }, { resetsAt: "0" }]) {
       const { r: r3 } = await relayer(() => ({ status: 200, body: { ...standing, ...bad } }));

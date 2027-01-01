@@ -1,6 +1,7 @@
 import { TypedDataEncoder, concat, id, keccak256, toBeHex, toUtf8Bytes } from "ethers";
 import { describe, expect, it } from "vitest";
-import { digest, separator, sign, structHash, typedData, type Domain, type Statement } from "../src/relayauth.js";
+import { UsageError } from "../src/errors.js";
+import { agree, digest, parsePayer, payerText, separator, sign, structHash, typedData, type Domain, type Statement } from "../src/relayauth.js";
 import { recoverSigner } from "./support/sigs.js";
 import { hex, unhex, vector } from "./support/vectors.js";
 
@@ -12,18 +13,30 @@ interface RelayCase {
   owner?: string;
   label?: string;
   data_hash: string;
+  paid_by?: string;
   file_size: number | bigint;
   signed_at: number | bigint;
   expires_at?: number | bigint;
   grantee?: string;
   daily_byte_cap?: number | bigint;
+  object?: boolean;
   separator: string;
   struct_hash: string;
   digest: string;
   signature: string;
   verdict: { ok: boolean; signer?: string };
 }
-const relay = vector<{ key: string; signer: string; cases: RelayCase[] }>("testdata/conformance/relay.json");
+// PayerCase is who pays for a public file as text, and what it reads as;
+// ok false, text no publish takes.
+interface PayerCase {
+  name: string;
+  text: string;
+  ok: boolean;
+  account: string;
+  signed_at: number;
+  signature: string;
+}
+const relay = vector<{ key: string; signer: string; cases: RelayCase[]; payers: PayerCase[] }>("testdata/conformance/relay.json");
 
 const unhex0x = (s: string) => unhex(s.replace(/^0x/, ""));
 const domainOf = (c: RelayCase): Domain => ({ chainId: BigInt(c.chain_id), verifyingContract: c.verifying_contract });
@@ -57,6 +70,13 @@ function statementOf(c: RelayCase): Statement {
       return { kind: "Read", dataHash: unhex0x(c.data_hash), signedAt: BigInt(c.signed_at), expiresAt: BigInt(c.expires_at ?? 0) };
     case "ReadObject":
       return { kind: "ReadObject", objectId: unhex0x(c.data_hash), signedAt: BigInt(c.signed_at), expiresAt: BigInt(c.expires_at ?? 0) };
+    case "Publish":
+    case "PublishObject":
+      return { kind: c.kind, dataHash: unhex0x(c.data_hash), paidBy: c.paid_by ?? "", signedAt: BigInt(c.signed_at) };
+    case "PayForDownloads":
+      return { kind: c.kind, owner: c.owner ?? "", dataHash: unhex0x(c.data_hash), object: c.object ?? false, signedAt: BigInt(c.signed_at) };
+    case "StopPaying":
+      return { kind: c.kind, owner: c.owner ?? "", dataHash: unhex0x(c.data_hash), signedAt: BigInt(c.signed_at) };
     default:
       return { kind: c.kind, dataHash: unhex0x(c.data_hash), signedAt: BigInt(c.signed_at) };
   }
@@ -66,16 +86,17 @@ function statementOf(c: RelayCase): Statement {
 // recovering to it but the high-S twin, which it never signs.
 const SIGNED = [
   "upload", "delete", "hot-download", "standing", "list", "empty-file", "widest-values",
-  "publish", "publish-object", "unpublish", "end-read-grants", "read", "read-object",
+  "publish", "publish-object", "publish-paid-by-owner", "publish-object-paid-by-account", "unpublish", "end-read-grants", "read", "read-object",
   "upload-own", "upload-owner", "upload-labelled", "upload-owner-labelled", "delete-labelled", "delete-unlabelled",
   "grant-upload", "revoke-upload", "list-upload-grants", "list-uploads",
   "grant-log-reader", "revoke-log-reader", "list-log-readers",
+  "pay-for-downloads", "pay-for-downloads-object", "stop-paying",
 ];
 
 describe("relay statements, against Go's vectors", () => {
   it("holds the cases Go's tests pin, and no KV call", () => {
     expect(relay.cases.map((c) => c.name)).toEqual(
-      expect.arrayContaining([...SIGNED, "high-s", "recovery-id-27", "upload-verified-as-delete", "list-verified-as-standing"]),
+      expect.arrayContaining([...SIGNED, "high-s", "recovery-id-27", "upload-verified-as-delete", "list-verified-as-standing", "pay-for-downloads-verified-as-object"]),
     );
     // A Delete names a label besides its data hash: it is crossed with no kind.
     expect(relay.cases.filter((c) => c.name.startsWith("delete-verified-as-"))).toEqual([]);
@@ -192,28 +213,42 @@ describe("sign", () => {
 });
 
 describe("the visibility statements", () => {
-  // Each has a Delete's fields and its own type: keccak256(typeHash ‖
-  // dataHash ‖ signedAt), as Go's relayauth hashes it
-  // (private-reads-design.md §8.4).
-  const VISIBILITY = ["Publish", "PublishObject", "Unpublish", "EndReadGrants"] as const;
+  // Each is keccak256 of its own type's hash, the data hash, a publish's
+  // payer and signedAt, as Go's relayauth hashes it (private-reads-design.md
+  // §8.4, paid-by-design.md §3).
+  const PUBLISHES = ["Publish", "PublishObject"] as const;
+  const PLAIN = ["Unpublish", "EndReadGrants"] as const;
+  const h = new Uint8Array(32).fill(0x9f);
+  const visibility = (kind: (typeof PUBLISHES)[number] | (typeof PLAIN)[number], signedAt: bigint): Statement =>
+    kind === "Publish" || kind === "PublishObject" ? { kind, dataHash: h, paidBy: "", signedAt } : { kind, dataHash: h, signedAt };
 
   it("hashes keccak256(typeHash ‖ dataHash ‖ signedAt) under its own type", () => {
-    const h = new Uint8Array(32).fill(0x9f);
-    for (const kind of VISIBILITY) {
+    for (const kind of PLAIN) {
       const want = keccak256(concat([id(`${kind}(bytes32 dataHash,uint64 signedAt)`), h, toBeHex(1_762_000_000n, 32)]));
       expect("0x" + hex(structHash({ kind, dataHash: h, signedAt: 1_762_000_000n }))).toBe(want);
+    }
+  });
+
+  it("hashes a publish's payer, as keccak256 of its text, between the data hash and signedAt", () => {
+    for (const kind of PUBLISHES) {
+      for (const paidBy of ["", "owner", "0193a8f0-6c1e-7a00-8000-00000000000a"]) {
+        const want = keccak256(concat([
+          id(`${kind}(bytes32 dataHash,string paidBy,uint64 signedAt)`), h, keccak256(toUtf8Bytes(paidBy)), toBeHex(1_762_000_000n, 32),
+        ]));
+        expect("0x" + hex(structHash({ kind, dataHash: h, paidBy, signedAt: 1_762_000_000n }))).toBe(want);
+      }
     }
   });
 
   it("recovers its signer as itself alone", () => {
     const d = domainOf(relay.cases.find((x) => x.name === "upload")!);
     const key = unhex0x(relay.key);
-    const h = new Uint8Array(32).fill(0x9f);
-    for (const kind of VISIBILITY) {
-      const sig = sign(d, { kind, dataHash: h, signedAt: 9n }, key);
-      for (const other of [...VISIBILITY, "Delete"] as const) {
-        const got = recoverSigner(digest(d, { kind: other, dataHash: h, signedAt: 9n }), sig);
-        if (other === kind) expect(got).toBe(relay.signer);
+    const all: Statement[] = [...[...PUBLISHES, ...PLAIN].map((kind) => visibility(kind, 9n)), { kind: "Delete", dataHash: h, signedAt: 9n }];
+    for (const s of all) {
+      const sig = sign(d, s, key);
+      for (const other of all) {
+        const got = recoverSigner(digest(d, other), sig);
+        if (other === s) expect(got).toBe(relay.signer);
         else expect(got).not.toBe(relay.signer);
       }
     }
@@ -342,5 +377,29 @@ describe("the log-reader statements", () => {
     for (const kind of ["List", "ListUploadGrants"] as const) {
       expect(recoverSigner(digest(d, { kind, signedAt: 9n }), list)).not.toBe(relay.signer);
     }
+  });
+});
+
+describe("who pays for a public file, as text", () => {
+  // The text an agreement is passed on as is one string: Go's CLI prints it
+  // and an SDK takes it, and the other way round.
+  it.each(relay.payers.map((p) => [p.name, p] as const))("%s reads as Go reads it, and writes back as it was", (_name, p) => {
+    if (!p.ok) {
+      expect(() => parsePayer(p.text)).toThrow(UsageError);
+      return;
+    }
+    const got = parsePayer(p.text);
+    expect({ account: got.account, signedAt: got.signedAt, signature: hex(got.signature) })
+      .toEqual({ account: p.account, signedAt: BigInt(p.signed_at), signature: p.signature.replace(/^0x/, "") });
+    expect(payerText(got)).toBe(p.text);
+  });
+
+  // An agreement is the payer's signature over the owner, the file and
+  // whether it is the object: a whole one as Go makes it.
+  it("agrees as Go agrees", () => {
+    const c = relay.cases.find((x) => x.name === "pay-for-downloads")!;
+    const p = relay.payers.find((x) => x.name === "agreement")!;
+    const s = statementOf(c) as Statement & { kind: "PayForDownloads" };
+    expect(payerText(agree(domainOf(c), p.account, s, unhex0x(relay.key)))).toBe(p.text);
   });
 });

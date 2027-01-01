@@ -9,8 +9,8 @@
 //	HotDownload(bytes32 dataHash,uint64 signedAt)
 //	Standing(uint64 signedAt)
 //	List(uint64 signedAt)
-//	Publish(bytes32 dataHash,uint64 signedAt)
-//	PublishObject(bytes32 dataHash,uint64 signedAt)
+//	Publish(bytes32 dataHash,string paidBy,uint64 signedAt)
+//	PublishObject(bytes32 dataHash,string paidBy,uint64 signedAt)
 //	Unpublish(bytes32 dataHash,uint64 signedAt)
 //	EndReadGrants(bytes32 dataHash,uint64 signedAt)
 //	Read(bytes32 dataHash,uint64 signedAt,uint64 expiresAt)
@@ -22,6 +22,8 @@
 //	GrantLogReader(string reader,bytes label,uint64 signedAt)
 //	RevokeLogReader(string reader,bytes label,uint64 signedAt)
 //	ListLogReaders(uint64 signedAt)
+//	PayForDownloads(string owner,bytes32 dataHash,bool object,uint64 signedAt)
+//	StopPaying(string owner,bytes32 dataHash,uint64 signedAt)
 //
 // signed by the user's key as 65 bytes, R ‖ S ‖ V with V in {0, 1}. An
 // Upload names the account that owns the file, "" for the signer's own, and
@@ -33,11 +35,14 @@
 // Publish, a PublishObject and an Unpublish change a file's visibility,
 // carried on SetFileVisibility, and an EndReadGrants ends the file's read
 // grants signed so far, carried on EndReadGrants (private-reads-design.md
-// §5.2, §8.4): each has a HotDownload's fields and its own type hash. A Read
-// and a ReadObject are read grants (private-reads-design.md §6.1): bearer
-// statements that let whoever holds one download a file, or an object and
-// its pieces, until expiresAt. They travel as a layout.v1.ReadGrant and in
-// URLs (grant.go), never as a RelayAuthorization. A GrantUpload lets the
+// §5.2, §8.4). A Publish and a PublishObject name who pays for the file's
+// downloads (paid-by-design.md §3): PaidByOwner, an account id, or "" for
+// each reader; the other two have a HotDownload's fields and their own type
+// hashes. A Read and a ReadObject are read grants (private-reads-design.md
+// §6.1): bearer statements that let whoever holds one download a file, or an
+// object and its pieces, until expiresAt. They travel as a
+// layout.v1.ReadGrant and in URLs (grant.go), never as a RelayAuthorization.
+// A GrantUpload lets the
 // grantee account upload, under the label, files the signer's account owns
 // and pays for, at most dailyByteCap bytes a UTC day (0 = uncapped); a
 // RevokeUpload ends that grant; a ListUploadGrants reads the signer's
@@ -48,11 +53,17 @@
 // reader of the signer's account's label (kv-replay-design.md S6): its keys
 // may list, settle and download the account's uploads of the label, billed
 // to the account; a RevokeLogReader ends that, and a ListLogReaders reads
-// the account's log readers. A log reader's reader travels as a grantee.
+// the account's log readers. A log reader's reader travels as a grantee. A
+// PayForDownloads agrees that the signer's account pays for the downloads of
+// another account's public file, and with object of the pieces its list
+// names (paid-by-design.md §4): the file's publisher sends it with the
+// publish (payer.go), so no RelayAuthorization carries it. A StopPaying ends
+// that agreement.
 // The encoder is hand-rolled: every field is a static word but an owner, a
-// grantee and a label, which are hashed as keccak256 of their bytes, as
-// EIP-712 hashes a string and a bytes. The layout verifies the relayer's statements; the relayer checks
-// them on arrival and carries them; the Go CLI and the e2e sign them.
+// payer, a grantee and a label, which are hashed as keccak256 of their
+// bytes, as EIP-712 hashes a string and a bytes. The layout verifies the
+// relayer's statements; the relayer checks them on arrival and carries them;
+// the Go CLI and the e2e sign them.
 package relayauth
 
 import (
@@ -74,6 +85,10 @@ const (
 	Version = "1"
 )
 
+// PaidByOwner is a publish's PaidBy for the file's own account, whichever
+// that is: a signer need not know its account's id (paid-by-design.md §3).
+const PaidByOwner = "owner"
+
 const (
 	domainType   = "EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)"
 	uploadType   = "Upload(string owner,bytes label,bytes32 dataHash,uint64 fileSize,uint64 signedAt)"
@@ -82,8 +97,8 @@ const (
 	standingType = "Standing(uint64 signedAt)"
 	listType     = "List(uint64 signedAt)"
 
-	publishType       = "Publish(bytes32 dataHash,uint64 signedAt)"
-	publishObjectType = "PublishObject(bytes32 dataHash,uint64 signedAt)"
+	publishType       = "Publish(bytes32 dataHash,string paidBy,uint64 signedAt)"
+	publishObjectType = "PublishObject(bytes32 dataHash,string paidBy,uint64 signedAt)"
 	unpublishType     = "Unpublish(bytes32 dataHash,uint64 signedAt)"
 	endReadGrantsType = "EndReadGrants(bytes32 dataHash,uint64 signedAt)"
 	readType          = "Read(bytes32 dataHash,uint64 signedAt,uint64 expiresAt)"
@@ -97,6 +112,9 @@ const (
 	grantLogReaderType  = "GrantLogReader(string reader,bytes label,uint64 signedAt)"
 	revokeLogReaderType = "RevokeLogReader(string reader,bytes label,uint64 signedAt)"
 	listLogReadersType  = "ListLogReaders(uint64 signedAt)"
+
+	payForDownloadsType = "PayForDownloads(string owner,bytes32 dataHash,bool object,uint64 signedAt)"
+	stopPayingType      = "StopPaying(string owner,bytes32 dataHash,uint64 signedAt)"
 )
 
 // The type hashes and the hashed domain strings, computed once.
@@ -125,6 +143,9 @@ var (
 	grantLogReaderTypeHash  = crypto.Keccak256([]byte(grantLogReaderType))
 	revokeLogReaderTypeHash = crypto.Keccak256([]byte(revokeLogReaderType))
 	listLogReadersTypeHash  = crypto.Keccak256([]byte(listLogReadersType))
+
+	payForDownloadsTypeHash = crypto.Keccak256([]byte(payForDownloadsType))
+	stopPayingTypeHash      = crypto.Keccak256([]byte(stopPayingType))
 )
 
 // The reasons a statement is refused before its content is compared with a
@@ -162,7 +183,7 @@ const (
 	// List covers ListFiles: the files of the signer's account.
 	List
 	// Publish covers SetFileVisibility{public: true, object: false}: the
-	// file opens to every reader, billed to its account.
+	// file opens to every reader, paid for as PaidBy says.
 	Publish
 	// PublishObject covers SetFileVisibility{public: true, object: true}:
 	// the file opens as an object list, and the pieces it names with it.
@@ -197,6 +218,13 @@ const (
 	// ListLogReaders covers ListLogReaders: the log readers of the signer's
 	// account.
 	ListLogReaders
+	// PayForDownloads is the signer's account's agreement to pay for the
+	// downloads of Owner's file, or with Object of its object's pieces too.
+	// It travels in a publish's payer fields, never in a RelayAuthorization.
+	PayForDownloads
+	// StopPaying covers StopPaying: the signer's account pays for the
+	// downloads of Owner's file no more.
+	StopPaying
 )
 
 // String is the kind's EIP-712 type name; a kind relayauth does not know is
@@ -239,6 +267,10 @@ func (k Kind) String() string {
 		return "RevokeLogReader"
 	case ListLogReaders:
 		return "ListLogReaders"
+	case PayForDownloads:
+		return "PayForDownloads"
+	case StopPaying:
+		return "StopPaying"
 	}
 	return fmt.Sprintf("Kind(%d)", int(k))
 }
@@ -255,6 +287,19 @@ func (k Kind) takesLabel() bool {
 	return k == Upload || k == Delete || k == ListUploads || k.takesGrantee()
 }
 
+// carried reports whether a relayer carries k's statements in a
+// RelayAuthorization: every kind's but a read grant's and an agreement's,
+// which travel in fields of their own.
+func (k Kind) carried() bool { return k != Read && k != ReadObject && k != PayForDownloads }
+
+// takesOwner reports whether k's statements name the account that owns the
+// file: an Upload's, a PayForDownloads' and a StopPaying's.
+func (k Kind) takesOwner() bool { return k == Upload || k == PayForDownloads || k == StopPaying }
+
+// takesPayer reports whether k's statements name who pays: a Publish's and a
+// PublishObject's.
+func (k Kind) takesPayer() bool { return k == Publish || k == PublishObject }
+
 // takesGrantee reports whether k's statements name a grantee: a
 // GrantUpload's, a RevokeUpload's, and a GrantLogReader's and a
 // RevokeLogReader's, whose grantee is the reader.
@@ -267,16 +312,17 @@ func (k Kind) takesGrantee() bool {
 func (k Kind) namesLogReader() bool { return k == GrantLogReader || k == RevokeLogReader }
 
 // Statement is what a user signs. DataHash is every content kind's (an
-// Upload's, a Delete's, a HotDownload's, the visibility kinds' and a read
-// grant's, an object id for a ReadObject), Owner and FileSize an Upload's
-// alone, Label an Upload's, a Delete's, a ListUploads' and a grant's or a
-// revoke's, Grantee a grant's or a revoke's (a log reader's reader),
-// DailyByteCap a GrantUpload's alone, and ExpiresAt a read grant's alone;
-// what a kind does not take is zero.
+// Upload's, a Delete's, a HotDownload's, the visibility kinds', the payer's
+// two and a read grant's, an object id for a ReadObject), Owner an Upload's
+// and the payer's two, FileSize an Upload's alone, Label an Upload's, a
+// Delete's, a ListUploads' and a grant's or a revoke's, PaidBy a Publish's and
+// a PublishObject's, Object a PayForDownloads' alone, Grantee a grant's or a
+// revoke's (a log reader's reader), DailyByteCap a GrantUpload's alone, and
+// ExpiresAt a read grant's alone; what a kind does not take is zero.
 type Statement struct {
 	Kind Kind
-	// Owner is the account an Upload's file belongs to, a lowercase UUID,
-	// or "" for the signer's own account.
+	// Owner is the account the file belongs to, a lowercase UUID; an
+	// Upload's may be "", the signer's own account.
 	Owner string
 	// Label is the file's opaque label; empty is none.
 	Label    []byte
@@ -290,6 +336,12 @@ type Statement struct {
 	Grantee string
 	// DailyByteCap is a GrantUpload's cap, bytes a UTC day; 0 is uncapped.
 	DailyByteCap uint64
+	// PaidBy is who pays for the downloads of the file a Publish or a
+	// PublishObject opens: PaidByOwner, an account id, or "" for each reader.
+	PaidBy string
+	// Object is whether a PayForDownloads pays for the pieces the file, an
+	// object's list, names too.
+	Object bool
 }
 
 // Separator is the domain separator:
@@ -326,9 +378,11 @@ func (s Statement) StructHash() common.Hash {
 	case Publish:
 		b = append(b, publishTypeHash...)
 		b = append(b, s.DataHash.Bytes()...)
+		b = append(b, crypto.Keccak256([]byte(s.PaidBy))...)
 	case PublishObject:
 		b = append(b, publishObjectTypeHash...)
 		b = append(b, s.DataHash.Bytes()...)
+		b = append(b, crypto.Keccak256([]byte(s.PaidBy))...)
 	case Unpublish:
 		b = append(b, unpublishTypeHash...)
 		b = append(b, s.DataHash.Bytes()...)
@@ -369,6 +423,19 @@ func (s Statement) StructHash() common.Hash {
 		b = append(b, crypto.Keccak256(s.Label)...)
 	case ListLogReaders:
 		b = append(b, listLogReadersTypeHash...)
+	case PayForDownloads:
+		b = append(b, payForDownloadsTypeHash...)
+		b = append(b, crypto.Keccak256([]byte(s.Owner))...)
+		b = append(b, s.DataHash.Bytes()...)
+		if s.Object {
+			b = appendUint(b, 1)
+		} else {
+			b = appendUint(b, 0)
+		}
+	case StopPaying:
+		b = append(b, stopPayingTypeHash...)
+		b = append(b, crypto.Keccak256([]byte(s.Owner))...)
+		b = append(b, s.DataHash.Bytes()...)
 	default:
 		panic("relayauth: no statement of " + s.Kind.String())
 	}
@@ -425,13 +492,15 @@ func RecoverDigest(digest [32]byte, sig []byte) (common.Address, error) {
 }
 
 // FromProto reads the statement a carried authorization makes, as the RPC
-// names its kind, and its signature. Nil is ErrMissing, and a read grant,
-// which no relayer carries, ErrInvalid. An owner on any kind but an Upload,
-// a label on any kind but an Upload, a Delete, a ListUploads and a grant or
-// a revoke, a grantee on any kind but a grant or a revoke, and a cap on any
-// but a GrantUpload, is ErrInvalid: the signature covers none of them. A
-// GrantLogReader or a RevokeLogReader without its reader or its label is
-// ErrInvalid. A Standing, a List, a grant kind, a list of grants or of log
+// names its kind, and its signature. Nil is ErrMissing, and a read grant or
+// an agreement to pay, which no relayer carries, ErrInvalid. An owner on any
+// kind but an Upload and a StopPaying, a label on any kind but an Upload, a
+// Delete, a ListUploads and a grant or a revoke, a payer on any but a
+// Publish and a PublishObject, a grantee on any kind but a grant or a
+// revoke, and a cap on any but a GrantUpload, is ErrInvalid: the signature
+// covers none of them. A StopPaying without its owner, and a GrantLogReader
+// or a RevokeLogReader without its reader or its label, is ErrInvalid. A
+// Standing, a List, a grant kind, a list of grants or of log
 // readers or a ListUploads carrying a data hash or a file size is
 // ErrInvalid, since none names content; for every other kind, a data hash
 // other than 32 bytes is. The signature is checked by Recover.
@@ -439,14 +508,18 @@ func FromProto(kind Kind, a *layoutv1.RelayAuthorization) (Statement, []byte, er
 	if a == nil {
 		return Statement{}, nil, ErrMissing
 	}
-	if kind == Read || kind == ReadObject {
-		return Statement{}, nil, fmt.Errorf("%w: a read grant is never carried", ErrInvalid)
+	if !kind.carried() {
+		return Statement{}, nil, fmt.Errorf("%w: a %s is never carried", ErrInvalid, kind)
 	}
 	switch {
-	case a.GetOwner() != "" && kind != Upload:
+	case a.GetOwner() != "" && !kind.takesOwner():
 		return Statement{}, nil, fmt.Errorf("%w: a %s with an owner", ErrInvalid, kind)
+	case a.GetOwner() == "" && kind == StopPaying:
+		return Statement{}, nil, fmt.Errorf("%w: a %s without its owner", ErrInvalid, kind)
 	case len(a.GetLabel()) != 0 && !kind.takesLabel():
 		return Statement{}, nil, fmt.Errorf("%w: a %s with a label", ErrInvalid, kind)
+	case a.GetPaidBy() != "" && !kind.takesPayer():
+		return Statement{}, nil, fmt.Errorf("%w: a %s with a payer", ErrInvalid, kind)
 	case a.GetGrantee() != "" && !kind.takesGrantee():
 		return Statement{}, nil, fmt.Errorf("%w: a %s with a grantee", ErrInvalid, kind)
 	case a.GetDailyByteCap() != 0 && kind != GrantUpload:
@@ -454,7 +527,7 @@ func FromProto(kind Kind, a *layoutv1.RelayAuthorization) (Statement, []byte, er
 	case kind.namesLogReader() && (a.GetGrantee() == "" || len(a.GetLabel()) == 0):
 		return Statement{}, nil, fmt.Errorf("%w: a %s without its reader or its label", ErrInvalid, kind)
 	}
-	s := Statement{Kind: kind, SignedAt: a.GetSignedAt(), Grantee: a.GetGrantee(), DailyByteCap: a.GetDailyByteCap()}
+	s := Statement{Kind: kind, SignedAt: a.GetSignedAt(), PaidBy: a.GetPaidBy(), Grantee: a.GetGrantee(), DailyByteCap: a.GetDailyByteCap()}
 	if len(a.GetLabel()) != 0 {
 		s.Label = a.GetLabel()
 	}
@@ -471,20 +544,25 @@ func FromProto(kind Kind, a *layoutv1.RelayAuthorization) (Statement, []byte, er
 		return Statement{}, nil, fmt.Errorf("%w: a %d-byte data hash", ErrInvalid, len(a.GetDataHash()))
 	}
 	s.DataHash = common.BytesToHash(a.GetDataHash())
+	if kind.takesOwner() {
+		s.Owner = a.GetOwner()
+	}
 	if kind == Upload {
-		s.Owner, s.FileSize = a.GetOwner(), a.GetFileSize()
+		s.FileSize = a.GetFileSize()
 	}
 	return s, a.GetSignature(), nil
 }
 
 // Proto is s with its signature, as a relayer carries it: the data hash of
-// every kind that names content, the owner and the file size of an Upload
-// alone, the label of an Upload, a Delete, a ListUploads and a grant or a
-// revoke, the grantee of a grant or a revoke and the cap of a GrantUpload
-// alone. A read grant panics: no relayer carries one, so that is its caller's bug.
+// every kind that names content, the owner of an Upload and a StopPaying, the
+// file size of an Upload alone, the label of an Upload, a Delete, a
+// ListUploads and a grant or a revoke, the payer of a Publish and a
+// PublishObject, the grantee of a grant or a revoke and the cap of a
+// GrantUpload alone. A read grant or an agreement panics: no relayer carries
+// one, so that is its caller's bug.
 func (s Statement) Proto(sig []byte) *layoutv1.RelayAuthorization {
-	if s.Kind == Read || s.Kind == ReadObject {
-		panic("relayauth: a read grant is never carried")
+	if !s.Kind.carried() {
+		panic("relayauth: a " + s.Kind.String() + " is never carried")
 	}
 	a := &layoutv1.RelayAuthorization{SignedAt: s.SignedAt, Signature: sig}
 	if s.Kind.namesContent() {
@@ -493,8 +571,14 @@ func (s Statement) Proto(sig []byte) *layoutv1.RelayAuthorization {
 	if s.Kind.takesLabel() {
 		a.Label = s.Label
 	}
+	if s.Kind.takesOwner() {
+		a.Owner = s.Owner
+	}
 	if s.Kind == Upload {
-		a.Owner, a.FileSize = s.Owner, s.FileSize
+		a.FileSize = s.FileSize
+	}
+	if s.Kind.takesPayer() {
+		a.PaidBy = s.PaidBy
 	}
 	if s.Kind.takesGrantee() {
 		a.Grantee = s.Grantee

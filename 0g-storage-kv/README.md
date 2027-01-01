@@ -9,12 +9,14 @@ fate (available or released); a node only reports what replay made of it.
 ## Install
 
 ```bash
-go get github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-kv/sdk@v0.6.0
+go get github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-kv/sdk@v0.7.0
 ```
 
-`kvload` comes in every release archive beside `client` (the client
+`kvload` comes in every platform's release archive beside `client` (the client
 README's [Install](../0g-storage-client/README.md#install)), or builds from
-source ([kvload](#kvload)). KV nodes are 0G's: there is no node to install.
+source ([kvload](#kvload)). Anyone can run a KV node: each release ships
+`zg_kv` for Linux x86-64 in its `kv-node` archive, with an example config and
+the runner's guide.
 
 ## Dial
 

@@ -30,7 +30,7 @@ describe("the README", () => {
 
   it("teaches registerKey and the account's standing", async () => {
     const guide = await readFile(fileURLToPath(new URL("../README.md", import.meta.url)), "utf8");
-    for (const want of ["registerKey(", "balance()", "allowanceMicros", "absent when no cap or budget is set", "InsufficientBalanceError", "resetsAt", "consoleUrl", "no_funds", "sponsorship's cap", "TICKET_EXHAUSTED"]) {
+    for (const want of ["registerKey(", "balance()", "allowanceMicros", "absent when no cap or budget is set", "InsufficientBalanceError", "resetsAt", "consoleUrl", "no_funds", "sponsorship's cap", "reclaimAt", "emailBound", "TICKET_EXHAUSTED"]) {
       expect(guide).toContain(want);
     }
     // process.env gives string | undefined, which mgmtKey (a string) refuses
@@ -62,11 +62,12 @@ describe("the README", () => {
   });
 
   // Sharing and publishing: each call, its answer and its bounds, the
-  // exports that go with them, what outside readers cost the account, and
-  // that an app sharing its users' uploads never shares them as objects.
+  // exports that go with them, another account's agreement to pay and its
+  // stop, what outside readers cost the account, and that an app sharing its
+  // users' uploads never shares them as objects.
   it("teaches sharing and publishing", async () => {
     const guide = (await readFile(fileURLToPath(new URL("../README.md", import.meta.url)), "utf8")).split(/\s+/).join(" ");
-    for (const want of ["## Sharing and publishing", "client.share(dataHash", "client.shareObject(objectId", "client.endLinks(dataHash)", "client.setPublic(dataHash, true)", "client.publishObject(objectId)", "{ public: true }", "expiresInSecs", "604800", "shareExpiresInSecs", "DEFAULT_SHARE_EXPIRES_IN_SECS", "MAX_GRANT_LIFE_SECS", "decodeGrant", "`Grant`", "`Link`", "`Published`", "`LinksEnded`", "stored and private", "clock is behind", "never `shareObject`", "storage.publish", "whose member is the account's own id", "set an account budget", "unverified"]) {
+    for (const want of ["## Sharing and publishing", "client.share(dataHash", "client.shareObject(objectId", "client.endLinks(dataHash)", "client.setPublic(dataHash, true)", "client.setPublic(dataHash, true, { paidBy: \"owner\" })", "client.publishObject(objectId, { paidBy: \"owner\" })", "{ public: true, paidBy: \"owner\" }", "`PublishOptions`", "READER_PAYS", "each reader pays", "expiresInSecs", "604800", "shareExpiresInSecs", "DEFAULT_SHARE_EXPIRES_IN_SECS", "MAX_GRANT_LIFE_SECS", "decodeGrant", "`Grant`", "`Link`", "`Published`", "`LinksEnded`", "stored and private", "clock is behind", "never `shareObject`", "### Another account pays", "payer.payForDownloads({ owner, dataHash })", "client.setPublic(dataHash, true, { paidBy: agreement })", "payer.stopPaying({ owner, dataHash })", "`object: true`", "PAYER_SIGNATURE_INVALID", "within 15 minutes", "storage.publish", "whose member is the account's own id", "set an account budget", "unverified"]) {
       expect(guide).toContain(want);
     }
   });
@@ -157,12 +158,13 @@ describe("the README", () => {
     }
   });
 
-  // The browser section signs the visibility statements, calls their
-  // routes, reads a listed file's visibility and the changedAt of a refused
-  // change, and gives the relayer's ticket and link rates per client.
+  // The browser section signs the visibility statements, naming who pays,
+  // calls their routes, reads a listed file's visibility and payer and the
+  // changedAt of a refused change, and gives the relayer's ticket and link
+  // rates per client.
   it("publishes, unpublishes and ends links over HTTP", async () => {
     const guide = (await readFile(fileURLToPath(new URL("../README.md", import.meta.url)), "utf8")).split(/\s+/).join(" ");
-    for (const want of ["Publish: [{ name: \"dataHash\", type: \"bytes32\" }, { name: \"signedAt\", type: \"uint64\" }]", "PublishObject: [", "Unpublish: [", "EndReadGrants: [", "`/v1/files/${dataHash}/public`", "`/v1/files/${dataHash}/public?object=true`", "`/v1/files/${dataHash}/grants`", "{ fileId, public, object, accountId }", "{ fileId, grantsCutoff }", "availableAt, public, object", "changedAt", "`publish`", "10 unsigned hot ticket requests", "20 link requests", "256 ticket requests in flight"]) {
+    for (const want of ["Publish: [{ name: \"dataHash\", type: \"bytes32\" }, { name: \"paidBy\", type: \"string\" }, { name: \"signedAt\", type: \"uint64\" }]", "body: JSON.stringify({ paidBy: \"owner\" })", "`paidBy: \"\"`", "PublishObject: [", "Unpublish: [", "EndReadGrants: [", "`/v1/files/${dataHash}/public`", "`/v1/files/${dataHash}/public?object=true`", "`/v1/files/${dataHash}/grants`", "PayForDownloads: [", "StopPaying: [", "payerSignedAt", "payerSignature", "`/v1/files/${dataHash}/payer?owner=${owner}`", "`{ stopped }`", "{ fileId, public, object, accountId, paidBy }", "{ fileId, grantsCutoff }", "availableAt, public, object, paidBy", "changedAt", "`publish`", "10 unsigned hot ticket requests", "20 link requests", "256 ticket requests in flight"]) {
       expect(guide).toContain(want);
     }
     expect(guide).not.toContain("2 unsigned hot ticket requests");

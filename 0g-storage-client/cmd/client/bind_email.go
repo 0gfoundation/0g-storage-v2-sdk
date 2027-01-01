@@ -25,14 +25,14 @@ const bindEmailUsage = "usage: client bind-email -wallet-key <path> -email <addr
 // It signs in to the account service with the wallet whose key -wallet-key
 // holds, as register -wallet-key does, has the service mail a code to
 // -email, reads it as typed on stdin and binds the address as the email of
-// the wallet's user (register.BindEmail): what a wallet sign-up needs before
-// the layout admits its data. It binds to whichever user the wallet signs in
-// as, a new one for a wallet that never signed in, which it says, and how to
-// move the address with unbind-email. It prints the wallet's address, which
-// shows a storage key passed by mistake against what register and address
-// print, the user and the address bound, as the service stores it, or the
-// service's refusal. It returns the exit code: 2 for a usage error, before
-// any call; 1 for a failure.
+// the wallet's user (register.BindEmail), who is then warned before unpaid
+// data is erased. It binds to whichever user the wallet signs in as, a new
+// one for a wallet that never signed in, which it says, and how to move the
+// address with unbind-email. It prints the wallet's address, which shows a
+// storage key passed by mistake against what register and address print, the
+// user and the address bound, as the service stores it, or the service's
+// refusal. It returns the exit code: 2 for a usage error, before any call; 1
+// for a failure.
 func runBindEmail(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	a, exit := parseEmailLoginArgs("bind-email", bindEmailUsage, "the address to bind: the account service mails it a code to type",
 		args, stderr)

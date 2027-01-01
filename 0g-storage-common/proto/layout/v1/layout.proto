@@ -31,10 +31,11 @@ option go_package = "github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-common
 // GetReadTickets need a user-context binding, Unauthenticated without one,
 // and their handlers apply the read rule (private-reads-design.md §4.6);
 // VerifyFile is operator-gated, like the admin RPCs. SetFileVisibility and
-// EndReadGrants change who may read a user's file, so they require a
-// user-context binding that controls user (private-reads-design.md §13.1),
-// or from a relayer the user's Publish, PublishObject, Unpublish or
-// EndReadGrants statement. GrantUpload, RevokeUpload and ListUploadGrants
+// EndReadGrants change who may read a user's file, and StopPaying what the
+// user's account pays for, so they require a user-context binding that
+// controls user (private-reads-design.md §13.1), or from a relayer the
+// user's Publish, PublishObject, Unpublish, EndReadGrants or StopPaying
+// statement. GrantUpload, RevokeUpload and ListUploadGrants
 // act on the account of user's key, so they require a user-context binding
 // that controls user, or from a relayer the user's GrantUpload, RevokeUpload
 // or ListUploadGrants statement; their handlers admit only the account's
@@ -163,13 +164,16 @@ service LayoutService {
   // account whose list a ReadObject grant grants, else of each account that
   // published the list as an object, when the file passes the piece checks
   // (§6.3); then the public copies, the reader's own account's first, at
-  // most MaxPublicCandidates, or owner_account_id's alone; none is NotFound,
-  // as for a hash no file has (§4.4). The first
-  // copy admitted is billed to its owner: a reader of the owning account
-  // under its own principal and key, its verdict weighed; anyone else on the
-  // owner's account line, OWNER_CANNOT_PAY when the owner refuses, HOT_BUSY
-  // past the outside admissions in flight (§7). A live hot node is picked
-  // and the ticket recorded and signed.
+  // most MaxPublicCandidates, or owner_account_id's alone, those whose
+  // readers pay last; none is NotFound, as for a hash no file has (§4.4).
+  // The first copy admitted is billed to its payer: the file's account, or,
+  // for a copy a publish opened, the publish's paid_by, or the reader's own
+  // account when that is empty (paid-by-design.md §2). A reader of the paying
+  // account is billed under its own principal and key, its verdict weighed;
+  // anyone else on the payer's account line, OWNER_CANNOT_PAY when the payer
+  // refuses, HOT_BUSY past the outside admissions in flight (§7). With no
+  // statement, a copy whose readers pay is READER_PAYS. A live hot node is
+  // picked and the ticket recorded and signed.
   // A relayer carries the reader's HotDownload statement; a call carrying
   // none is an anonymous reader's, which names its client's address in
   // zg-client-ip (InvalidArgument without one).
@@ -210,6 +214,11 @@ service LayoutService {
   // publish, or private again, and answers the state after the call
   // (private-reads-design.md §5.2, §5.3). User-gated.
   rpc SetFileVisibility(SetFileVisibilityRequest) returns (SetFileVisibilityResponse);
+
+  // StopPaying ends user's account's paying for the downloads of another
+  // account's public file: each reader pays from then on (paid-by-design.md
+  // §4). User-gated.
+  rpc StopPaying(StopPayingRequest) returns (StopPayingResponse);
 
   // EndReadGrants sets a file's grant cutoff: every read grant signed at or
   // before it grants nothing for the file (private-reads-design.md §6.4).
@@ -387,7 +396,8 @@ enum RefusalReason {
   // A read grant past its expires_at on the layout's clock (§6.2).
   REFUSAL_REASON_READ_GRANT_EXPIRED = 23;
   // The file's owner cannot pay for a reader from outside its account now;
-  // no account detail is shown (§7.4).
+  // no account detail is shown (§7.4). A public file's payer, when its
+  // publish names one, answers the same (paid-by-design.md §2).
   REFUSAL_REASON_OWNER_CANNOT_PAY = 24;
   // The file's owner has too many outside downloads being admitted, or one
   // could not be admitted just now (§7.3). Retried: admissions finish with
@@ -407,6 +417,17 @@ enum RefusalReason {
   // that account for the label. PermissionDenied, not retried: it passes
   // once the owner grants.
   REFUSAL_REASON_NOT_A_LOG_READER = 32;
+  // An unsigned download of a public file whose readers pay: there is no
+  // account to charge (paid-by-design.md §2). Unauthenticated, not retried:
+  // the same request signed is charged to its signer's account.
+  REFUSAL_REASON_READER_PAYS = 33;
+  // A publish that names another account to pay, whose agreement does not
+  // hold (paid-by-design.md §4): none sent, for another file, owner or kind
+  // of publish, by no key of that account that may spend on outside readers,
+  // out of the signature window, or not signed after the file's upload and
+  // the last payer's statement on it. PermissionDenied, not retried: the
+  // paying account signs again, or the publish names another payer.
+  REFUSAL_REASON_PAYER_SIGNATURE_INVALID = 34;
 }
 
 // Refusal is the detail every refusal for a reason carries in its status
@@ -428,9 +449,10 @@ message Refusal {
   // for a signing key the layout does not take; account_unavailable (the
   // account service out of reach) or lookup_rate (a client's key lookups
   // past their rate, every cache miss counted); at admission
-  // (storage-accounts-design.md §10), email_required (no owner or billing
-  // manager holds an email login), runway (the payer's balance does not
-  // cover its storage, the growth included), no_price (no price in effect),
+  // (storage-accounts-design.md §10), email_required (the layout requires an
+  // email login and no owner or billing manager holds one), runway (the
+  // payer's balance does not cover its storage, the growth included),
+  // no_price (no price in effect),
   // contention (the admission lost its rows), erasing (the account's data is
   // being erased, §11) or limit_<name> (a bundle's flag off or limit past,
   // limit_upload, limit_hot_tickets_per_minute, ...).
@@ -450,7 +472,8 @@ message Refusal {
   // AUTHORIZATION_MISMATCH (private-reads-design.md §5.3): max(the
   // visibility row's changed_at, the file's submitted_at − 1), in Unix
   // seconds, so one statement signed again at max(now, changed_at + 1)
-  // passes. 0 on every other refusal.
+  // passes; and on a StopPaying refused so: when the last payer's statement
+  // on the file was signed. 0 on every other refusal.
   int64 changed_at = 6;
 }
 
@@ -516,18 +539,19 @@ message SubmitUploadRequest {
 // List (storage-accounts-design.md §6), SetFileVisibility's a Publish,
 // PublishObject or Unpublish (private-reads-design.md §5.2), EndReadGrants's
 // an EndReadGrants (§6.4), GrantUpload's, RevokeUpload's,
-// ListUploadGrants's and ListUploads's their namesakes, every other one an
-// Upload. A read
-// grant never travels as one (§6.1).
+// ListUploadGrants's, ListUploads's and StopPaying's their namesakes, every
+// other one an Upload. A read grant (§6.1) and an agreement to pay
+// (SetFileVisibilityRequest.payer_signature) never travel as one.
 message RelayAuthorization {
   bytes data_hash = 1;       // 32 bytes; empty for Standing, List and the grant kinds
   uint64 file_size = 2;      // Upload statements; 0 for every other kind
   uint64 signed_at = 3;      // unix seconds
   bytes signature = 4;       // 65 bytes, R ‖ S ‖ V, V in {0, 1}
-  string owner = 5;          // Upload: the owner account id; "" = the signer's own
+  string owner = 5;          // Upload: the owner account id, "" = the signer's own; StopPaying: the file's
   bytes label = 6;           // Upload, Delete, GrantUpload, RevokeUpload, ListUploads: the label; empty = none
   string grantee = 7;        // GrantUpload, RevokeUpload: the grantee account id
   uint64 daily_byte_cap = 8; // GrantUpload: the cap; 0 = uncapped
+  string paid_by = 9;        // Publish, PublishObject: who pays, as SetFileVisibilityRequest.paid_by
 }
 
 // ReadGrant is a Read or ReadObject statement (private-reads-design.md §6):
@@ -688,12 +712,15 @@ message ListedFile {
   int64 file_size = 3;
   // available_at is unix seconds, when the layout found every copy stored.
   int64 available_at = 4;
-  // public is whether anyone may download the file, billed to its account
+  // public is whether anyone may download the file
   // (private-reads-design.md §5.1).
   bool public = 5;
   // object is whether the publish also opens the pieces of the object list
   // the file is (private-reads-design.md §6.3); set only with public.
   bool object = 6;
+  // paid_by is the account that pays for a public file's downloads; empty,
+  // each reader's own (paid-by-design.md §2).
+  string paid_by = 7;
 }
 
 // ListFilesResponse is one page, newest first. next_before_file_id is the
@@ -1011,6 +1038,15 @@ message GetStandingResponse {
   // payer is the paying account's figures, set only for an owner of an
   // account that pays for itself; anyone else sees its allowance alone.
   PayerStanding payer = 15;
+  // unpaid_since and reclaim_at are, while the account is unpaid, since when
+  // and from when its data may be erased, in unix seconds; both 0 otherwise
+  // (storage-accounts-design.md §11). Every key of the account sees them.
+  int64 unpaid_since = 16;
+  int64 reclaim_at = 17;
+  // email_bound says whether an owner or a billing manager of the account
+  // has an email login: without one, the account service warns nobody before
+  // reclaim_at.
+  bool email_bound = 18;
 }
 
 // PayerStanding is the paying account's figures from the cached verdict
@@ -1124,15 +1160,44 @@ message SetFileVisibilityRequest {
   // authorization is user's Publish, PublishObject or Unpublish statement,
   // from a relayer only (§5.3).
   RelayAuthorization authorization = 5;
+  // paid_by, only with public, is who pays for the file's downloads
+  // (paid-by-design.md §3): "owner", the file's account, which its id names
+  // too; empty, each reader's own account; else the account of this id, with
+  // its agreement.
+  string paid_by = 6;
+  // payer_signed_at and payer_signature are another account's agreement to
+  // pay (paid-by-design.md §4): the PayForDownloads(owner, data_hash,
+  // object, payer_signed_at) one of its keys signed, owner being the file's
+  // account.
+  uint64 payer_signed_at = 7;  // unix seconds
+  bytes payer_signature = 8;   // 65 bytes, R ‖ S ‖ V, V in {0, 1}
 }
 
-// SetFileVisibilityResponse is the file's visibility after the call, and the
-// account a public link bills (§8.2).
+// SetFileVisibilityResponse is the file's visibility after the call, the
+// file's account, which a public link names (§8.2), and the account that pays
+// for its downloads while it is public: empty, each reader's own.
 message SetFileVisibilityResponse {
   uint64 file_id = 1;
   bool public = 2;
   bool object = 3;
   string account_id = 4;
+  string paid_by = 5;
+}
+
+// StopPayingRequest ends user's account's paying for the downloads of
+// owner's public file with data_hash (paid-by-design.md §4).
+message StopPayingRequest {
+  string user = 1;      // the signing key's address
+  string owner = 2;     // the file's account id, a lowercase UUID
+  bytes data_hash = 3;  // 32 bytes
+  // authorization is user's StopPaying statement, from a relayer only.
+  RelayAuthorization authorization = 4;
+}
+
+// StopPayingResponse is whether the account was paying for the file: false
+// changed nothing.
+message StopPayingResponse {
+  bool stopped = 1;
 }
 
 // EndReadGrantsRequest ends every read grant signed so far for user's

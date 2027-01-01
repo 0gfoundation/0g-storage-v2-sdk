@@ -20,13 +20,14 @@ import (
 	"time"
 
 	"github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-common/hostport"
+	"github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-common/httptransport"
 )
 
 // Config is a Client's configuration.
 type Config struct {
 	URL            string            // the service's base URL: https://host[:port] (http: loopback only), no path, query or fragment
 	Key            *ecdsa.PrivateKey // this component's product key
-	HTTP           *http.Client      // nil: http.DefaultClient; New uses a copy that never follows a redirect
+	HTTP           *http.Client      // nil: http.DefaultClient; New uses a copy that never follows a redirect, sending through httptransport's transport when it names none
 	Now            func() time.Time  // X-0G-Timestamp; nil: time.Now
 	MaxAnswerBytes int64             // 0: DefaultMaxAnswerBytes
 }
@@ -51,7 +52,8 @@ type Client struct {
 // call in the clear could replay it within its window, or forge its answer.
 // No error echoes the URL, which may carry credentials. Calls go through a
 // copy of cfg.HTTP (http.DefaultClient when nil) that never follows a
-// redirect.
+// redirect and, with no transport of its own, sends through httptransport's,
+// so a connection that died without a word is replaced.
 func New(cfg Config) (*Client, error) {
 	u, err := url.Parse(cfg.URL)
 	switch {
@@ -68,6 +70,9 @@ func New(cfg Config) (*Client, error) {
 	hc := *http.DefaultClient
 	if cfg.HTTP != nil {
 		hc = *cfg.HTTP
+	}
+	if hc.Transport == nil {
+		hc.Transport = httptransport.New()
 	}
 	hc.CheckRedirect = noRedirect
 	c := &Client{base: url.URL{Scheme: u.Scheme, Host: u.Host}, key: cfg.Key, http: &hc, now: cfg.Now,

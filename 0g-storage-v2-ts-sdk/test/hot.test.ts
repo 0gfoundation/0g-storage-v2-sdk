@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { addressOf } from "../src/auth/binding.js";
 import type { Sink } from "../src/sink.js";
-import { IntegrityError, NoSuchFileError, OwnerCannotPayError, RelayerError, StorageError, publicError } from "../src/errors.js";
+import { Code, IntegrityError, NoSuchFileError, OwnerCannotPayError, RefusedError, RelayerError, StorageError, publicError } from "../src/errors.js";
 import { downloadHot } from "../src/hot.js";
 import { RelayerClient, relayerURL } from "../src/relayer.js";
 import type { Tuning } from "../src/tuning.js";
@@ -221,6 +221,18 @@ describe("downloadHot", () => {
     expect(bad).toMatchObject({ status: 401, answer: { reason: "READ_GRANT_INVALID" } });
     expect(bad.message).toContain("[read] grant_max_secs");
     expect(bad.message).not.toContain(GRANT);
+  });
+
+  // Signed, the same read is charged to its signer (paid-by-design.md §2).
+  it("takes an unsigned read of a file whose readers pay as refused, asking once", async () => {
+    const { fake, t, u } = await hot(bytes(10), [7n]);
+    const anon = new RelayerClient(relayerURL(fake.url), fake.domain, undefined, t);
+    closers.push(() => anon.close());
+    fake.onTicket = () => ({ status: 401, code: "Unauthenticated", reason: "READER_PAYS" });
+    const err = publicError(await downloadHot(anon, u.dataHash, collector().sink, t).catch((e) => e), "download");
+    expect(err).toBeInstanceOf(RefusedError);
+    expect(err).toMatchObject({ code: Code.Unauthenticated, reason: "READER_PAYS", retry: false });
+    expect(fake.ticketAsks).toHaveLength(1);
   });
 
   it("waits for a live hot node on its first ticket within hotWaitMs, backing off, and gives up naming NO_HOT_NODE", async () => {

@@ -36,7 +36,7 @@ export type Access = Omit<HotAsk, "avoid">;
 // ticket asks for a ticket to the file with dataHash from the hot node of a
 // provider not in ask.avoid: a 404 is a NoSuchFileError; a 501, a deployment
 // that runs no hot storage (private-reads-design.md §9.5), serves no
-// downloads; an owner who cannot pay (402 OWNER_CANNOT_PAY) is thrown as it
+// downloads; an owner or a payer who cannot pay (402 OWNER_CANNOT_PAY) is thrown as it
 // came, for publicError to make an OwnerCannotPayError; a grant refused
 // READ_GRANT_INVALID names the deployment's grant_max_secs among the causes;
 // and a refusal for the user's standing (any other 402) or for want of a hot

@@ -519,6 +519,17 @@ func (p *unitPool) checkOpen() error {
 // raised to it, with a warning on every dial.
 const minKeepaliveTime = 10 * time.Second
 
+// pinged drops a connection that died without a word — its far end's host
+// lost power, or the path to it black-holes. TCP takes many minutes to give up
+// on one with data unacknowledged, failing every RPC on it meanwhile, even
+// once the far end is back. So while an RPC is in flight and nothing was heard
+// for rpcTimeout (at least gRPC's 10s), the far end is pinged, and the
+// connection dropped unless it answers within rpcTimeout: the next RPC dials
+// afresh. An idle connection is not pinged.
+func pinged(rpcTimeout time.Duration) grpc.DialOption {
+	return grpc.WithKeepaliveParams(keepalive.ClientParameters{Time: max(rpcTimeout, minKeepaliveTime), Timeout: rpcTimeout})
+}
+
 // client returns a StorageUnit client for node, dialing (once) on first use and
 // reusing the connection thereafter (keyed by node). grpc.NewClient is
 // lazy, so this does not block on connectivity; the connection is established
@@ -555,17 +566,8 @@ func (p *unitPool) client(node layout.NodeRef) (storagev1.StorageUnitClient, err
 		// IdleConnTimeout is closed, and the next RPC dials it again (gRPC's
 		// idle mode, which an RPC in flight keeps out of); zero turns that
 		// off, as a negative IdleConnTimeout asks.
-		//
-		// A kept connection can also die without a word — the node's host
-		// lost power, or the path to it black-holes — and TCP takes many
-		// minutes to give up on one with data unacknowledged, failing every
-		// RPC on it meanwhile, even once the node is back. So while an RPC is
-		// in flight and nothing was heard for RPCTimeout (at least gRPC's
-		// 10s), the node is pinged, and the connection dropped unless it
-		// answers within RPCTimeout: the next attempt dials afresh, as a new
-		// file's would. An idle connection is not pinged.
 		conn, err = grpc.NewClient(target, grpc.WithTransportCredentials(creds),
-			grpc.WithKeepaliveParams(keepalive.ClientParameters{Time: max(p.opts.RPCTimeout, minKeepaliveTime), Timeout: p.opts.RPCTimeout}),
+			pinged(p.opts.RPCTimeout),
 			grpc.WithDefaultCallOptions(grpc.MaxCallRecvMsgSize(layout.MaxMessageSize)),
 			grpc.WithIdleTimeout(max(p.opts.IdleConnTimeout, 0)),
 			grpc.WithConnectParams(grpc.ConnectParams{
@@ -616,11 +618,16 @@ func (p *unitPool) nodeCreds(node layout.NodeRef) (credentials.TransportCredenti
 // empty or malformed LayoutServiceAddress is an error: there is nothing to
 // verify the server against. opts.InsecureTransport dials plaintext (dev/test
 // only), whatever addr's scheme. Like grpc.NewClient, the
-// returned connection is lazy; a bad binding surfaces on the first RPC.
+// returned connection is lazy; a bad binding surfaces on the first RPC. It is
+// pinged as a node's is, by opts.RPCTimeout, DefaultRPCTimeout at least.
 func DialLayout(addr string, opts Options) (*grpc.ClientConn, error) {
 	target, err := layoutaddr.Parse(addr)
 	if err != nil {
 		return nil, fmt.Errorf("transfer: DialLayout: %w", err)
+	}
+	dial := func(creds credentials.TransportCredentials) (*grpc.ClientConn, error) {
+		return grpc.NewClient(target, grpc.WithTransportCredentials(creds), pinged(max(opts.RPCTimeout, DefaultRPCTimeout)),
+			grpc.WithDefaultCallOptions(grpc.MaxCallRecvMsgSize(layout.MaxMessageSize)))
 	}
 	if opts.InsecureTransport {
 		if opts.UserKey != "" {
@@ -630,7 +637,7 @@ func DialLayout(addr string, opts Options) (*grpc.ClientConn, error) {
 			log.Print("transfer: WARN Options.UserKey is ignored with InsecureTransport: " +
 				"there is no TLS to carry the binding, so the caller is anonymous")
 		}
-		return grpc.NewClient(target, grpc.WithTransportCredentials(insecure.NewCredentials()), grpc.WithDefaultCallOptions(grpc.MaxCallRecvMsgSize(layout.MaxMessageSize)))
+		return dial(insecure.NewCredentials())
 	}
 	if opts.LayoutServiceAddress == "" {
 		return nil, errors.New("transfer: DialLayout requires Options.LayoutServiceAddress (the layout service's on-chain identity address) in secure mode; set Options.InsecureTransport for plaintext (dev only)")
@@ -647,7 +654,7 @@ func DialLayout(addr string, opts Options) (*grpc.ClientConn, error) {
 		return nil, err
 	}
 	cfg := authtls.ClientTLS(id, authtls.LayoutCertContext, authtls.LayoutProviderID, want)
-	return grpc.NewClient(target, grpc.WithTransportCredentials(credentials.NewTLS(cfg)), grpc.WithDefaultCallOptions(grpc.MaxCallRecvMsgSize(layout.MaxMessageSize)))
+	return dial(credentials.NewTLS(cfg))
 }
 
 // userIdentity mints the TLS identity opts.UserKey binds under

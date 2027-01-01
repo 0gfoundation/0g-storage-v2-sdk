@@ -108,6 +108,12 @@ func TestLayoutRefusalReasonEnumValues(t *testing.T) {
 		// found no log-reader grant from the owner for the label: not
 		// retried, it passes once the owner grants.
 		"REFUSAL_REASON_NOT_A_LOG_READER": 32,
+		// An unsigned download of a public file whose readers pay: the
+		// relayer's 401, not retried: the client signs it (paid-by-design.md §2).
+		"REFUSAL_REASON_READER_PAYS": 33,
+		// A publish whose payer's agreement does not hold: the relayer's 401,
+		// not retried: the paying account signs again (§4).
+		"REFUSAL_REASON_PAYER_SIGNATURE_INVALID": 34,
 	}
 	for name, num := range want {
 		got, ok := lv1.RefusalReason_value[name]
@@ -187,9 +193,9 @@ func TestRelayerFields(t *testing.T) {
 	// LB-04: an Upload statement names its owner and label, a Delete its
 	// label; GR-19: a GrantUpload its grantee and daily byte cap.
 	pinFields(t, &lv1.RelayAuthorization{}, map[string]int32{"data_hash": 1, "file_size": 2, "signed_at": 3, "signature": 4,
-		"owner": 5, "label": 6, "grantee": 7, "daily_byte_cap": 8})
+		"owner": 5, "label": 6, "grantee": 7, "daily_byte_cap": 8, "paid_by": 9})
 	pinKinds(t, &lv1.RelayAuthorization{}, map[string]protoreflect.Kind{"owner": protoreflect.StringKind, "label": protoreflect.BytesKind,
-		"grantee": protoreflect.StringKind, "daily_byte_cap": protoreflect.Uint64Kind})
+		"grantee": protoreflect.StringKind, "daily_byte_cap": protoreflect.Uint64Kind, "paid_by": protoreflect.StringKind})
 	pinFields(t, &lv1.NextTokensRequest{}, map[string]int32{"count": 1, "file_id": 2, "authorization": 3})
 	pinFields(t, &lv1.CompleteUploadRequest{}, map[string]int32{"file_id": 1, "positions": 2, "authorization": 3})
 	pinFields(t, &lv1.GetLayoutResponse{}, map[string]int32{"epoch": 1, "r": 2, "chunk_size": 3, "segments": 4, "max_file_size": 5})
@@ -305,7 +311,7 @@ func TestGetFileResponseOwnerFields(t *testing.T) {
 func TestListFilesFields(t *testing.T) {
 	pinFields(t, &lv1.ListFilesRequest{}, map[string]int32{"user": 1, "limit": 2, "before_file_id": 3, "authorization": 4})
 	pinFields(t, &lv1.ListedFile{}, map[string]int32{"file_id": 1, "data_hash": 2, "file_size": 3, "available_at": 4,
-		"public": 5, "object": 6})
+		"public": 5, "object": 6, "paid_by": 7})
 	pinFields(t, &lv1.ListFilesResponse{}, map[string]int32{"files": 1, "next_before_file_id": 2})
 }
 
@@ -346,11 +352,14 @@ func TestHotResponseReservesTheIDs(t *testing.T) {
 // and what the signer's budgets alone leave (§13, S15). No budget bounding
 // the signer is an absent allowance, not 0 (S15), so allowance_micros has
 // presence where resets_at, 0 for none, has none. The payer's figures are
-// in payer alone, for an owner of an account paying for itself (§13).
+// in payer alone, for an owner of an account paying for itself (§13). While
+// the account is unpaid, unpaid_since and reclaim_at say since when and from
+// when its data may be erased (§11); email_bound, whether anyone is warned.
 func TestStandingFields(t *testing.T) {
 	pinFields(t, &lv1.GetStandingRequest{}, map[string]int32{"user": 1, "authorization": 2})
 	pinFields(t, &lv1.GetStandingResponse{}, map[string]int32{"account_id": 8, "principal_id": 9, "key_id": 10,
-		"verdict": 11, "reason": 12, "resets_at": 13, "allowance_micros": 14, "payer": 15})
+		"verdict": 11, "reason": 12, "resets_at": 13, "allowance_micros": 14, "payer": 15,
+		"unpaid_since": 16, "reclaim_at": 17, "email_bound": 18})
 	pinFields(t, &lv1.PayerStanding{}, map[string]int32{"payer_id": 1, "live_micros": 2, "recurring_micros": 3,
 		"runway_secs": 4, "lasts": 5})
 	fields := (&lv1.GetStandingResponse{}).ProtoReflect().Descriptor().Fields()
@@ -410,9 +419,17 @@ func TestVerifyFileFields(t *testing.T) {
 // the layout read them by number (private-reads-design.md §5.2, §13.1).
 func TestVisibilityFields(t *testing.T) {
 	pinFields(t, &lv1.SetFileVisibilityRequest{}, map[string]int32{
-		"user": 1, "data_hash": 2, "public": 3, "object": 4, "authorization": 5,
+		"user": 1, "data_hash": 2, "public": 3, "object": 4, "authorization": 5, "paid_by": 6,
+		"payer_signed_at": 7, "payer_signature": 8,
 	})
-	pinFields(t, &lv1.SetFileVisibilityResponse{}, map[string]int32{"file_id": 1, "public": 2, "object": 3, "account_id": 4})
+	pinFields(t, &lv1.SetFileVisibilityResponse{}, map[string]int32{"file_id": 1, "public": 2, "object": 3, "account_id": 4, "paid_by": 5})
+}
+
+// StopPaying's messages are wire contract: the relayer, the SDKs and the
+// layout read them by number (paid-by-design.md §4).
+func TestStopPayingFields(t *testing.T) {
+	pinFields(t, &lv1.StopPayingRequest{}, map[string]int32{"user": 1, "owner": 2, "data_hash": 3, "authorization": 4})
+	pinFields(t, &lv1.StopPayingResponse{}, map[string]int32{"stopped": 1})
 }
 
 // EndReadGrants' messages are wire contract: the relayer, the SDKs and the

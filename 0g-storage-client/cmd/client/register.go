@@ -25,6 +25,10 @@ const registerUsage = "usage: client register (-email <address> | -wallet-key <p
 const walletAsKeyWarning = "client: register: warning: the wallet you sign in with is now also a storage key of the account: " +
 	"anyone holding it can use and spend the account, and removing the wallet from your user revokes the key"
 
+// noEmail is what balance and register say of an account with no email
+// bound: the account service warns by email alone.
+const noEmail = "no email is bound: no warning comes before unpaid files are erased"
+
 // runRegister implements:
 //
 //	client register (-email <address> | -wallet-key <path> | -mgmt-key <path>) [-account <id>] [-principal <id>] (-user-key <path> | -wallet-as-key) [-name <name>] [-account-service <url>] [-console <url>] [-chain-id <id>]
@@ -39,10 +43,12 @@ const walletAsKeyWarning = "client: register: warning: the wallet you sign in wi
 // key of the account and principal -account and -principal name: by default
 // the signed-in user's personal account and own principal. With
 // -wallet-as-key it registers the wallet itself instead, saves nothing and
-// warns. The key never leaves this process; only its address and a
-// signature do. A refused registration removes the file; one whose outcome
-// is unknown keeps it and says how to find out. It returns the exit code: 2
-// for a usage error, before any call; 1 for a failure.
+// warns. A wallet's user whose own account has no email is told that no
+// warning will come before its unpaid files are erased. The key never leaves
+// this process; only its address and a signature do. A refused registration
+// removes the file; one whose outcome is unknown keeps it and says how to
+// find out. It returns the exit code: 2 for a usage error, before any call; 1
+// for a failure.
 func runRegister(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("register", flag.ContinueOnError)
 	fs.SetOutput(stderr)
@@ -154,14 +160,24 @@ func runRegister(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		}
 		return 1
 	}
+	saved := "; saved to " + *userKey
 	if *walletAsKey {
-		fmt.Fprintf(stdout, "client: register: key %s registered as %s in account %s (principal %s)\n",
-			got.Address, got.KeyID, got.AccountID, got.PrincipalID)
-		fmt.Fprintln(stderr, walletAsKeyWarning)
-		return 0
+		saved = ""
 	}
-	fmt.Fprintf(stdout, "client: register: key %s registered as %s in account %s (principal %s); saved to %s\n",
-		got.Address, got.KeyID, got.AccountID, got.PrincipalID, *userKey)
+	fmt.Fprintf(stdout, "client: register: key %s registered as %s in account %s (principal %s)%s\n",
+		got.Address, got.KeyID, got.AccountID, got.PrincipalID, saved)
+	if *walletAsKey {
+		fmt.Fprintln(stderr, walletAsKeyWarning)
+	}
+	if got.NoEmail {
+		bind := "client bind-email -wallet-key " + *walletKey + " -email <address>"
+		for _, name := range []string{"account-service", "console", "chain-id"} {
+			if given(fs, name) {
+				bind += " -" + name + " " + fs.Lookup(name).Value.String()
+			}
+		}
+		fmt.Fprintf(stderr, "client: register: %s (client balance shows from when); bind one with %s\n", noEmail, bind)
+	}
 	return 0
 }
 

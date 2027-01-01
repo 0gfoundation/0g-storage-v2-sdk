@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { addressOf } from "../src/auth/binding.js";
 import { StorageClient } from "../src/client.js";
 import { NoSuchFileError, UsageError } from "../src/errors.js";
+import { OWNER_PAYS, READERS_PAY } from "../src/relayauth.js";
 import { RelayerClient, relayerURL } from "../src/relayer.js";
 import type { Tuning } from "../src/tuning.js";
 import { FakeCluster } from "./support/cluster.js";
@@ -35,29 +36,29 @@ async function relayed(data = bytes(10), opts: { tuning?: Tuning; now?: () => nu
 }
 
 describe("the relayer client's visibility changes", () => {
-  it("publishes, publishes as an object and unpublishes a file, answering its visibility", async () => {
+  it("publishes, publishes as an object and unpublishes a file, answering its visibility and who pays", async () => {
     const { fake, relayer, u, h } = await relayed();
     const who = accountId(addressOf(k));
-    expect(await relayer.publish(h, false)).toEqual({ fileId: u.fileId, public: true, object: false, accountId: who });
-    expect(await relayer.publish(h, true)).toEqual({ fileId: u.fileId, public: true, object: true, accountId: who });
-    expect(await relayer.unpublish(h)).toEqual({ fileId: u.fileId, public: false, object: false, accountId: who });
-    expect(fake.visibilityAsks.map((a) => a.kind)).toEqual(["Publish", "PublishObject", "Unpublish"]);
+    expect(await relayer.publish(h, false, READERS_PAY)).toEqual({ fileId: u.fileId, public: true, object: false, accountId: who, paidBy: "" });
+    expect(await relayer.publish(h, true, OWNER_PAYS)).toEqual({ fileId: u.fileId, public: true, object: true, accountId: who, paidBy: who });
+    expect(await relayer.unpublish(h)).toEqual({ fileId: u.fileId, public: false, object: false, accountId: who, paidBy: "" });
+    expect(fake.visibilityAsks.map((a) => [a.kind, a.paidBy])).toEqual([["Publish", ""], ["PublishObject", "owner"], ["Unpublish", undefined]]);
   });
 
   it("signs each file's statements strictly increasing, each file on its own clock", async () => {
     const base = Date.now();
     const { fake, relayer, upload, h } = await relayed(bytes(10), { now: () => base });
     const h2 = unhex((await upload(bytes(10, 2))).dataHash);
-    await relayer.publish(h, false);
+    await relayer.publish(h, false, READERS_PAY);
     await relayer.unpublish(h);
-    await relayer.publish(h2, false);
+    await relayer.publish(h2, false, READERS_PAY);
     const t = BigInt(Math.floor(base / 1000));
     expect(fake.visibilityAsks.map((a) => a.signedAt)).toEqual([t, t + 1n, t]);
   });
 
   it("re-signs a statement from a clock ahead at the corrected clock, which the file's next statement keeps", async () => {
     const { fake, relayer, h } = await relayed(bytes(10), { now: () => Date.now() + 20 * 60_000 });
-    await relayer.publish(h, false);
+    await relayer.publish(h, false, READERS_PAY);
     expect(fake.calls.filter((c) => c === "publish" || c === "unpublish")).toHaveLength(2);
     await relayer.unpublish(h);
     expect(fake.calls.filter((c) => c === "publish" || c === "unpublish")).toHaveLength(3);
@@ -69,7 +70,7 @@ describe("the relayer client's visibility changes", () => {
   it("never signs two statements on one file at the same signedAt, made at once", async () => {
     const base = Date.now();
     const { fake, relayer, h } = await relayed(bytes(10), { now: () => base });
-    await Promise.all([relayer.publish(h, false), relayer.unpublish(h), relayer.publish(h, true)].map((p) => p.catch(() => undefined)));
+    await Promise.all([relayer.publish(h, false, READERS_PAY), relayer.unpublish(h), relayer.publish(h, true, READERS_PAY)].map((p) => p.catch(() => undefined)));
     const at = fake.visibilityAsks.map((a) => a.signedAt);
     expect(new Set(at).size).toBe(at.length);
   });
@@ -81,14 +82,37 @@ describe("the relayer client's visibility changes", () => {
 });
 
 describe("setPublic and publishObject", () => {
-  it("publish through the relayer and answer the owner's link, an unpublish none", async () => {
+  it("publish through the relayer, the owner paying, and answer the owner's link, an unpublish none", async () => {
     const { fake, sdk, u } = await relayed();
     const who = accountId(addressOf(k));
     const link = `${fake.url}/v1/files/${u.dataHash}?owner=${who}`;
-    expect(await sdk.setPublic(u.dataHash, true)).toEqual({ fileId: u.fileId, public: true, object: false, accountId: who, url: link });
-    expect(await sdk.publishObject(u.dataHash)).toEqual({ fileId: u.fileId, public: true, object: true, accountId: who, url: link });
-    expect(await sdk.setPublic(u.dataHash, false)).toEqual({ fileId: u.fileId, public: false, object: false, accountId: who });
-    expect(fake.visibilityAsks.map((a) => a.kind)).toEqual(["Publish", "PublishObject", "Unpublish"]);
+    const paid = { fileId: u.fileId, public: true, accountId: who, paidBy: who, url: link };
+    expect(await sdk.setPublic(u.dataHash, true, { paidBy: "owner" })).toEqual({ ...paid, object: false });
+    expect(await sdk.publishObject(u.dataHash, { paidBy: "owner" })).toEqual({ ...paid, object: true });
+    expect(await sdk.setPublic(u.dataHash, false)).toEqual({ fileId: u.fileId, public: false, object: false, accountId: who, paidBy: "" });
+    expect(fake.visibilityAsks.map((a) => [a.kind, a.paidBy])).toEqual([["Publish", "owner"], ["PublishObject", "owner"], ["Unpublish", undefined]]);
+  });
+
+  // A plain link to a file whose readers pay is refused, so there is none to
+  // give (paid-by-design.md §5).
+  it("leave each reader to pay unless told, answering no link", async () => {
+    const { fake, sdk, u } = await relayed();
+    const readers = { fileId: u.fileId, public: true, accountId: accountId(addressOf(k)), paidBy: "" };
+    expect(await sdk.setPublic(u.dataHash, true)).toEqual({ ...readers, object: false });
+    expect(await sdk.publishObject(u.dataHash, {})).toEqual({ ...readers, object: true });
+    expect(fake.visibilityAsks.map((a) => a.paidBy)).toEqual(["", ""]);
+    expect((await sdk.listFiles()).files[0]).toMatchObject({ public: true, object: true, paidBy: "" });
+  });
+
+  it("refuse a payer they cannot take, and one for a private file, sending nothing", async () => {
+    const { fake, sdk, u } = await relayed();
+    const asked = fake.calls.length;
+    for (const paidBy of ["", "readers", accountId(addressOf(k))]) {
+      await expect(sdk.setPublic(u.dataHash, true, { paidBy })).rejects.toThrow(/paidBy is ("owner", the file's account, or another account's agreement|empty: leave it out)/);
+      await expect(sdk.publishObject(u.dataHash, { paidBy })).rejects.toThrow(UsageError);
+    }
+    await expect(sdk.setPublic(u.dataHash, false, { paidBy: "owner" })).rejects.toThrow(/paidBy goes with a public file/);
+    expect(fake.calls.length).toBe(asked);
   });
 
   it("go direct to the layout without a relayer, answering no link", async () => {
@@ -96,13 +120,14 @@ describe("setPublic and publishObject", () => {
     const sdk = StorageClient.fromParts({ env: c.env(fast), key: k, close: async () => {} });
     const u = await sdk.upload(bytes(10));
     const who = addressOf(k);
-    expect(await sdk.setPublic(u.dataHash, true)).toEqual({ fileId: u.fileId, public: true, object: false, accountId: who });
-    expect(await sdk.publishObject(unhex(u.dataHash))).toEqual({ fileId: u.fileId, public: true, object: true, accountId: who });
-    expect(await sdk.setPublic(u.dataHash, false)).toMatchObject({ public: false, object: false });
+    expect(await sdk.setPublic(u.dataHash, true)).toEqual({ fileId: u.fileId, public: true, object: false, accountId: who, paidBy: "" });
+    expect(await sdk.publishObject(unhex(u.dataHash), { paidBy: "owner" })).toEqual({ fileId: u.fileId, public: true, object: true, accountId: who, paidBy: who });
+    expect((await sdk.listFiles()).files[0]).toMatchObject({ public: true, object: true, paidBy: who });
+    expect(await sdk.setPublic(u.dataHash, false)).toMatchObject({ public: false, object: false, paidBy: "" });
     expect(c.visibilityCalls).toEqual([
-      { user: who, dataHash: u.dataHash, public: true, object: false },
-      { user: who, dataHash: u.dataHash, public: true, object: true },
-      { user: who, dataHash: u.dataHash, public: false, object: false },
+      { user: who, dataHash: u.dataHash, public: true, object: false, paidBy: "" },
+      { user: who, dataHash: u.dataHash, public: true, object: true, paidBy: "owner" },
+      { user: who, dataHash: u.dataHash, public: false, object: false, paidBy: "" },
     ]);
     await expect(sdk.setPublic("ab".repeat(32), true)).rejects.toThrow(NoSuchFileError);
   });
@@ -147,12 +172,12 @@ describe("a visibility statement refused as out of order", () => {
     const { fake, relayer, u, h } = await relayed(bytes(10), { tuning: slow, now: () => Date.now() - (row.behindMs ?? 0) });
     await intoASecond();
     const t = Math.floor(Date.now() / 1000);
-    if (row.changedAt !== undefined) fake.visibility.set(u.fileId, { public: false, object: false, changedAt: t + row.changedAt, grantsCutoff: 0 });
+    if (row.changedAt !== undefined) fake.visibility.set(u.fileId, { public: false, object: false, paidBy: "", changedAt: t + row.changedAt, grantsCutoff: 0 });
     fake.skewMs = row.skewMs ?? 0;
     let i = 0;
     if (row.plan) fake.onVisibility = () => row.plan!(t, i++);
     const start = Date.now();
-    const got = await relayer.publish(h, false).then(() => true, () => false);
+    const got = await relayer.publish(h, false, READERS_PAY).then(() => true, () => false);
     const sends = fake.calls.filter((c) => c === "publish").length;
     const at = fake.visibilityAsks.map((a) => Number(a.signedAt));
     expect({ ok: got, sent: row.sent(t, at, sends) }).toEqual({ ok: row.ok, sent: true });
@@ -245,31 +270,36 @@ describe("a public upload", () => {
       ? ((refused = true), { refuse: { status: 403, code: "PermissionDenied", reason: "ACCOUNT", accountReason: "limit_publish" } })
       : undefined);
     const data = bytes(10, 9);
-    await expect(sdk.upload(data, { public: true })).rejects.toThrow(/limit_publish|ACCOUNT/);
-    const again = await sdk.upload(data, { public: true });
-    expect(again).toMatchObject({ dedup: true, public: true, url: `${fake.url}/v1/files/${again.dataHash}?owner=${accountId(addressOf(k))}` });
-    expect((await sdk.listFiles()).files.find((f) => f.dataHash === again.dataHash)).toMatchObject({ public: true, object: false });
+    const who = accountId(addressOf(k));
+    await expect(sdk.upload(data, { public: true, paidBy: "owner" })).rejects.toThrow(/limit_publish|ACCOUNT/);
+    const again = await sdk.upload(data, { public: true, paidBy: "owner" });
+    expect(again).toMatchObject({ dedup: true, public: true, paidBy: who, url: `${fake.url}/v1/files/${again.dataHash}?owner=${who}` });
+    expect((await sdk.listFiles()).files.find((f) => f.dataHash === again.dataHash)).toMatchObject({ public: true, object: false, paidBy: who });
   });
 
   it("that is a dedup hit publishes once, direct or through the relayer", async () => {
     const c = new FakeCluster([[1]]);
     const direct = StorageClient.fromParts({ env: c.env(fast), key: k, close: async () => {} });
     await direct.upload(bytes(10));
-    expect(await direct.upload(bytes(10), { public: true })).toMatchObject({ dedup: true, public: true });
-    expect(c.visibilityCalls).toEqual([{ user: addressOf(k), dataHash: expect.any(String), public: true, object: false }]);
+    expect(await direct.upload(bytes(10), { public: true, paidBy: "owner" })).toMatchObject({ dedup: true, public: true, paidBy: addressOf(k) });
+    expect(c.visibilityCalls).toEqual([{ user: addressOf(k), dataHash: expect.any(String), public: true, object: false, paidBy: "owner" }]);
 
+    // Its readers pay when it names no payer, so it has no link.
     const { fake, sdk, u } = await relayed();
-    expect(await sdk.upload(bytes(10), { public: true })).toMatchObject({ dataHash: u.dataHash, dedup: true, public: true });
-    expect(fake.visibilityAsks.map((a) => a.kind)).toEqual(["Publish"]);
+    const readers = await sdk.upload(bytes(10), { public: true });
+    expect(readers).toMatchObject({ dataHash: u.dataHash, dedup: true, public: true, paidBy: "" });
+    expect(readers).not.toHaveProperty("url");
+    expect(fake.visibilityAsks.map((a) => [a.kind, a.paidBy])).toEqual([["Publish", ""]]);
   });
 
   it("of an object publishes its list once, the list already held", async () => {
     const { fake, sdk } = await relayed();
     const data = bytes(200, 3);
     const first = await sdk.uploadObject(data, { pieceSize: 64n });
-    expect(first.public).toBeUndefined();
-    const o = await sdk.uploadObject(data, { pieceSize: 64n, public: true });
-    expect(o).toMatchObject({ objectId: first.objectId, public: true, url: `${fake.url}/v1/files/${first.objectId}?owner=${accountId(addressOf(k))}` });
-    expect(fake.visibilityAsks.map((a) => [a.kind, a.dataHash])).toEqual([["PublishObject", first.objectId]]);
+    expect([first.public, first.paidBy]).toEqual([undefined, undefined]);
+    const who = accountId(addressOf(k));
+    const o = await sdk.uploadObject(data, { pieceSize: 64n, public: true, paidBy: "owner" });
+    expect(o).toMatchObject({ objectId: first.objectId, public: true, paidBy: who, url: `${fake.url}/v1/files/${first.objectId}?owner=${who}` });
+    expect(fake.visibilityAsks.map((a) => [a.kind, a.dataHash, a.paidBy])).toEqual([["PublishObject", first.objectId, "owner"]]);
   });
 });

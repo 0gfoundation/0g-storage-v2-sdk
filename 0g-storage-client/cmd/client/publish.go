@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"strings"
 	"time"
 
 	"github.com/ethereum/go-ethereum/crypto"
@@ -13,11 +14,25 @@ import (
 
 	"github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-client/relayclient"
 	"github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-client/transfer"
+	"github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-common/relayauth"
 )
 
-// fileVerb is what publish, unpublish and end-links share: the account's
-// file they name, the key that signs, and the path they go by, a relayer
-// (rc) or, rc nil, the layout directly.
+// paidByUsage describes the -paid-by flag of upload -public, and of publish
+// but for another account's agreement.
+const paidByUsage = "who pays for the file's downloads: owner, the file's account; without it each reader pays, and an unsigned download or a plain link is refused"
+
+// setEmpty reports whether name was given on fs's command line with nothing
+// in it, as a script's unset variable leaves it: never the choice that
+// leaving the flag out is.
+func setEmpty(fs *flag.FlagSet, name string) bool {
+	empty := false
+	fs.Visit(func(f *flag.Flag) { empty = empty || f.Name == name && f.Value.String() == "" })
+	return empty
+}
+
+// fileVerb is what publish, unpublish, end-links, pay-for and stop-paying
+// share: the file they name, the key that signs, and the path they go by, a
+// relayer (rc) or, rc nil, the layout directly.
 type fileVerb struct {
 	name string
 	hash []byte
@@ -34,8 +49,8 @@ type fileVerb struct {
 func parseFileVerb(fs *flag.FlagSet, args []string, usageLine string, opts relayclient.Options, stderr io.Writer) (fileVerb, bool) {
 	tf := addTransportFlags(fs)
 	rf := addRelayerFlags(fs)
-	hashHex := fs.String("hash", "", "data hash of your file (hex), as upload and hash print it; for an object, its id")
-	keyPath := fs.String("user-key", "", "path to a 0600 file holding the hex secp256k1 private key of a key of the file's account (or CLIENT_USER_KEY)")
+	hashHex := fs.String("hash", "", "data hash of the file (hex), as upload and hash print it; for an object, its id")
+	keyPath := fs.String("user-key", "", "path to a 0600 file holding the hex secp256k1 private key of a key of the file's account, or for pay-for and stop-paying of the account that pays (or CLIENT_USER_KEY)")
 	fs.Parse(args)
 
 	v := fileVerb{name: fs.Name(), tf: tf}
@@ -90,22 +105,34 @@ func (v fileVerb) failed(err error, stderr io.Writer) int {
 
 // runPublish implements:
 //
-//	client publish -hash <hex> [-object] -user-key <path> [-relayer <url>]
+//	client publish -hash <hex> [-object] [-paid-by owner|<agreement>] -user-key <path> [-relayer <url>]
 //
 // It makes the key's account's file with -hash public, or with -object the
 // object with that id, its list and every piece it names, directly or
 // through a relayer (private-reads-design.md §5.2, §6.3): anyone downloads
-// it, billed to the account. Through a relayer it prints the account's link
-// for the file too, which names the account as the owner, so its readers
-// bill the account; the direct path names no relayer, so it prints none.
+// it, paid for by the account with -paid-by owner, by another account with
+// the agreement that account's pay-for printed, else by each reader
+// (paid-by-design.md §1). When an account pays, it prints through a relayer
+// the file's link too, which names its account as the owner; the direct path
+// names no relayer, so it prints none. When readers pay, a plain link is
+// refused, so it prints how one downloads the file.
 func runPublish(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("publish", flag.ExitOnError)
 	object := fs.Bool("object", false, "publish the object with id -hash: its list and every piece it names")
-	v, ok := parseFileVerb(fs, args, "usage: client publish -hash <hex> [-object] -user-key <path> [-relayer <url>]", relayclient.Options{}, stderr)
+	paidBy := fs.String("paid-by", "", paidByUsage+"; or another account's agreement, as its client pay-for printed it, for that account to pay")
+	const usageLine = "usage: client publish -hash <hex> [-object] [-paid-by owner|<agreement>] -user-key <path> [-relayer <url>]"
+	v, ok := parseFileVerb(fs, args, usageLine, relayclient.Options{}, stderr)
 	if !ok {
 		return 2
 	}
-	p, err := v.publish(context.Background(), *object)
+	agreement, whole := strings.CutPrefix(*paidBy, agreementLabel) // pay-for's line, copied whole
+	payer, err := relayauth.ParsePayer(agreement)
+	if err != nil || setEmpty(fs, "paid-by") || whole && payer.SignedAt == 0 {
+		fmt.Fprintf(stderr, "client publish: -paid-by %q: want %s, or an agreement as client pay-for printed it; leave it out for each reader to pay\n%s\n",
+			*paidBy, relayauth.PaidByOwner, usageLine)
+		return 2
+	}
+	p, err := v.publish(context.Background(), *object, payer)
 	if err != nil {
 		return v.failed(err, stderr)
 	}
@@ -113,29 +140,31 @@ func runPublish(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-// publish makes v's file public, as an object with object, by v's path.
-func (v fileVerb) publish(ctx context.Context, object bool) (relayclient.Published, error) {
+// publish makes v's file public, as an object with object, paid for by
+// payer, by v's path.
+func (v fileVerb) publish(ctx context.Context, object bool, payer transfer.Payer) (relayclient.Published, error) {
 	if v.rc != nil {
-		return publishFile(ctx, v.rc, nil, transfer.Options{}, v.user, v.hash, object)
+		return publishFile(ctx, v.rc, nil, transfer.Options{}, v.user, v.hash, object, payer)
 	}
 	conn, opts, err := v.layout()
 	if err != nil {
 		return relayclient.Published{}, err
 	}
 	defer conn.Close()
-	return publishFile(ctx, nil, conn, opts, v.user, v.hash, object)
+	return publishFile(ctx, nil, conn, opts, v.user, v.hash, object, payer)
 }
 
 // publishFile makes user's file with hash public, as an object with
-// object, through rc, or with rc nil directly over conn with opts.
-func publishFile(ctx context.Context, rc *relayclient.Client, conn grpc.ClientConnInterface, opts transfer.Options, user string, hash []byte, object bool) (relayclient.Published, error) {
+// object, paid for by payer, through rc, or with rc nil directly over conn
+// with opts.
+func publishFile(ctx context.Context, rc *relayclient.Client, conn grpc.ClientConnInterface, opts transfer.Options, user string, hash []byte, object bool, payer transfer.Payer) (relayclient.Published, error) {
 	switch {
 	case rc != nil && object:
-		return rc.PublishObject(ctx, hash)
+		return rc.PublishObject(ctx, hash, payer)
 	case rc != nil:
-		return rc.SetPublic(ctx, hash, true)
+		return rc.SetPublic(ctx, hash, true, payer)
 	}
-	vis, err := transfer.SetFileVisibility(ctx, conn, user, hash, true, object, opts)
+	vis, err := transfer.SetFileVisibility(ctx, conn, user, hash, true, object, payer, opts)
 	return relayclient.Published{Visibility: vis}, err
 }
 
@@ -171,7 +200,7 @@ func (v fileVerb) unpublish(ctx context.Context) (transfer.Visibility, error) {
 		return transfer.Visibility{}, err
 	}
 	defer conn.Close()
-	return transfer.SetFileVisibility(ctx, conn, v.user, v.hash, false, false, opts)
+	return transfer.SetFileVisibility(ctx, conn, v.user, v.hash, false, false, transfer.ReadersPay, opts)
 }
 
 // runEndLinks implements:
@@ -212,14 +241,25 @@ func (v fileVerb) endLinks(ctx context.Context) (transfer.GrantsEnded, error) {
 	return transfer.EndReadGrants(ctx, conn, v.user, v.hash, opts)
 }
 
-// describePublished renders a publish's outcome, and its link on a line of
-// its own when it has one.
+// describePublished renders a publish's outcome and who pays for its
+// downloads, then its link on a line of its own when it has one, or, when
+// readers pay, how one downloads it.
 func describePublished(hash []byte, p relayclient.Published) string {
-	as := ""
+	as, what, pays := "", "-hash", "the account pays for its downloads"
 	if p.Object {
-		as = " as an object"
+		as, what = " as an object", "-object"
 	}
-	s := fmt.Sprintf("client: publish: 0x%x is public%s (file %d, account %s)\n", hash, as, p.FileID, p.AccountID)
+	switch p.PaidBy {
+	case "":
+		pays = "each reader pays for its own downloads"
+	case p.AccountID:
+	default:
+		pays = "account " + p.PaidBy + " pays for its downloads"
+	}
+	s := fmt.Sprintf("client: publish: 0x%x is public%s (file %d, account %s): %s\n", hash, as, p.FileID, p.AccountID, pays)
+	if p.PaidBy == "" {
+		s += fmt.Sprintf("client: publish: a reader runs client download %s %x -owner %s -user-key <its key>\n", what, hash, p.AccountID)
+	}
 	if p.Link != "" {
 		s += "link=" + p.Link + "\n"
 	}

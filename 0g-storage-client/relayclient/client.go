@@ -33,6 +33,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-common/hostport"
+	"github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-common/httptransport"
 	"github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-common/layout"
 	layoutv1 "github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-common/proto/gen/layoutv1"
 
@@ -67,6 +68,12 @@ const (
 	// for 30 s is left for the next, not waited on for the 15 minutes a
 	// relayed part needs.
 	DefaultHotHeaderTimeout = 30 * time.Second
+	// pingWait is how long a ping may go unanswered before its connection is
+	// dropped. On a slow uplink the ping waits behind the part being sent,
+	// and a balancer that buffers the part sends nothing back until it has
+	// all of it: httptransport's 5 s would cut such an upload, and each retry
+	// of it.
+	pingWait = time.Minute
 	// DefaultHotProviders is how many hot nodes a hot read tries before it
 	// fails (hot-storage-design.md §3.5): the file's home node and the next
 	// two in rank.
@@ -242,11 +249,13 @@ func New(relayer string, key *ecdsa.PrivateKey, domain relayauth.Domain, opts Op
 }
 
 // httpClient is an HTTP client waiting headerTimeout for a response's
-// headers. A redirect is answered as it came, never followed: following it
-// would send the request's signature and permission, or a hot ticket, to
-// wherever it points, maybe over plain HTTP.
+// headers, through a transport that replaces a connection that died without a
+// word (httptransport). A redirect is answered as it came, never followed:
+// following it would send the request's signature and permission, or a hot
+// ticket, to wherever it points, maybe over plain HTTP.
 func httpClient(headerTimeout time.Duration) *http.Client {
-	t := http.DefaultTransport.(*http.Transport).Clone()
+	t := httptransport.New()
+	t.HTTP2.PingTimeout = pingWait
 	t.ResponseHeaderTimeout = headerTimeout
 	noRedirect := func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	return &http.Client{Transport: t, CheckRedirect: noRedirect}
@@ -470,13 +479,19 @@ func (c *Client) do(ctx context.Context, r request, out any) error {
 // clock, past the file's last and at least floor. It answers it and the
 // file's last before it, and records it as the last.
 func (c *Client) fileSignedAt(file [32]byte, floor uint64) (s, prev uint64) {
+	return c.fileSignedFrom(file, c.signedAt(), floor)
+}
+
+// fileSignedFrom is fileSignedAt at now, unix seconds, in place of the
+// signing clock.
+func (c *Client) fileSignedFrom(file [32]byte, now, floor uint64) (s, prev uint64) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.lastSigned == nil {
 		c.lastSigned = map[[32]byte]uint64{}
 	}
 	prev = c.lastSigned[file]
-	s = max(uint64(c.opts.Now().Add(c.skew).Unix()), prev+1, floor)
+	s = max(now, prev+1, floor)
 	c.lastSigned[file] = s
 	return s, prev
 }
@@ -771,7 +786,7 @@ func (c *Client) ListFiles(ctx context.Context, limit uint32, before uint64) (tr
 	l := transfer.Listing{Files: make([]transfer.ListedFile, len(a.Files)), Next: uint64(a.Next)}
 	for i, f := range a.Files {
 		l.Files[i] = transfer.ListedFile{FileID: uint64(f.FileID), DataHash: f.DataHash[:], FileSize: f.FileSize, AvailableAt: time.Unix(f.AvailableAt, 0).UTC(),
-			Public: f.Public, Object: f.Object}
+			Public: f.Public, Object: f.Object, PaidBy: f.PaidBy}
 	}
 	return l, nil
 }

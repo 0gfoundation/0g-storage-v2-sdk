@@ -13,7 +13,9 @@ nodes, and the `client` and `kvload` binaries on the
 | `0g-storage-common` | the Go packages both take: the wire types and gRPC stubs, the layout and placement, signing, the KV record format |
 | [`0g-storage-v2-ts-sdk`](0g-storage-v2-ts-sdk/README.md) | the TypeScript SDK for Node.js, with a client of a KV node, on npm as `@0glabs/0g-storage-v2-ts-sdk` |
 
-KV nodes are run by 0G: these are their clients, and no node is here.
+These are the clients of KV nodes. Anyone can run a node: each release ships
+`zg_kv` for Linux x86-64 in its `kv-node` archive, with an example config and
+the runner's guide.
 
 `go.work` ties the three Go modules together for a build in a clone of
 this repository; `go get` and `go install` ignore it and take the modules
@@ -51,8 +53,9 @@ release does not, so pin the release you build against (`@vX.Y.Z` for Go,
 
 Each release on the
 [Releases page](https://github.com/0gfoundation/0g-storage-v2-sdk/releases)
-has one archive per platform, `0g-storage-vX.Y.Z-OS-ARCH.tar.gz`, and
-`SHA256SUMS`, the archives' SHA-256 hashes:
+has one archive per platform, `0g-storage-vX.Y.Z-OS-ARCH.tar.gz`, the KV
+node's, `0g-storage-vX.Y.Z-linux-amd64-kv-node.tar.gz`, and `SHA256SUMS`, the
+archives' SHA-256 hashes:
 
 | Archive | Holds |
 |---|---|
@@ -60,6 +63,7 @@ has one archive per platform, `0g-storage-vX.Y.Z-OS-ARCH.tar.gz`, and
 | `linux-arm64` | `client`, `kvload`, `LICENSE` |
 | `darwin-amd64` (Intel Mac) | `client`, `kvload`, `LICENSE` |
 | `darwin-arm64` (Apple silicon) | `client`, `kvload`, `LICENSE` |
+| `linux-amd64-kv-node` | `zg_kv`, `kv.example.toml`, `README.md` (how to run a node), `LICENSE` |
 
 The client README's [Install](0g-storage-client/README.md#install) downloads
 one and checks it, or builds `client` from source.

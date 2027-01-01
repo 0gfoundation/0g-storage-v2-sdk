@@ -7,7 +7,7 @@ import {
   CompleteUploadResponseSchema, DeleteFileResponseSchema, EndReadGrantsResponseSchema, FileStatus, GetFileByHashResponseSchema, GetFileResponseSchema,
   GetLayoutResponseSchema, GrantLogReaderResponseSchema, GrantUploadResponseSchema, ListFilesResponseSchema, ListLogReadersResponseSchema,
   ListUploadGrantsResponseSchema, ListUploadsResponseSchema, NextTokensResponseSchema, RevokeLogReaderResponseSchema, RevokeUploadResponseSchema,
-  SetFileVisibilityResponseSchema, SubmitUploadResponseSchema,
+  SetFileVisibilityResponseSchema, StopPayingResponseSchema, SubmitUploadResponseSchema,
   OwnerState, type GetPricesResponse, type GetStandingResponse,
 } from "../../src/gen/layout/v1/layout_pb.js";
 import { EntryState, RefusalReason as NodeReason } from "../../src/gen/storage/v1/storage_pb.js";
@@ -46,10 +46,11 @@ interface FakeFile {
   submittedAt: bigint;
   availableAt?: bigint;
   deletedAt?: bigint;
-  // Its visibility row: none is private, never changed, with no grant
-  // cutoff.
+  // Its visibility row: none is private, paid for by no account, never
+  // changed, with no grant cutoff.
   public?: boolean;
   object?: boolean;
+  paidBy?: string;
   changedAt?: bigint;
   grantsCutoff?: bigint;
 }
@@ -84,8 +85,13 @@ export class FakeCluster {
   readonly standingUsers: string[] = [];
   // Each SetFileVisibility asked for, and a hook that may answer one, or an
   // EndReadGrants, with an error instead.
-  readonly visibilityCalls: { user: string; dataHash: string; public: boolean; object: boolean }[] = [];
+  readonly visibilityCalls: {
+    user: string; dataHash: string; public: boolean; object: boolean; paidBy: string; payerSignedAt?: bigint; payerSignature?: string;
+  }[] = [];
   onVisibility: (() => Fault) | undefined;
+  // Each StopPaying asked for, and what it answers.
+  readonly stopCalls: { user: string; owner: string; dataHash: string }[] = [];
+  stopped = false;
   // The upload grants made, in the order first made, each with its
   // granter; each grant call as it came, its cursor as grantee and label
   // for a listing; and at most grantsPageSize grants a page.
@@ -260,7 +266,7 @@ export class FakeCluster {
         .sort((a, b) => (a.fileId < b.fileId ? 1 : -1));
       const page = mine.slice(0, limit);
       return create(ListFilesResponseSchema, {
-        files: page.map((f) => ({ fileId: f.fileId, dataHash: f.dataHash, fileSize: f.size, availableAt: f.availableAt!, public: f.public ?? false, object: f.object ?? false })),
+        files: page.map((f) => ({ fileId: f.fileId, dataHash: f.dataHash, fileSize: f.size, availableAt: f.availableAt!, public: f.public ?? false, object: f.object ?? false, paidBy: f.paidBy ?? "" })),
         nextBeforeFileId: mine.length > limit ? page[page.length - 1]!.fileId : 0n,
       });
     },
@@ -285,11 +291,18 @@ export class FakeCluster {
       if (fault) throw fault;
       if (req.object && !req.public) throw new ConnectError("object goes with public", Code.InvalidArgument);
       const f = this.live(req.user!, req.dataHash!);
-      this.visibilityCalls.push({ user: req.user!, dataHash: hex(req.dataHash!), public: req.public!, object: req.object! });
-      if ((f.public ?? false) !== req.public || (f.object ?? false) !== req.object) {
-        Object.assign(f, { public: req.public, object: req.object, changedAt: max(nowSecs(), (f.changedAt ?? 0n) + 1n) });
+      this.visibilityCalls.push({ user: req.user!, dataHash: hex(req.dataHash!), public: req.public!, object: req.object!, paidBy: req.paidBy!,
+        ...(req.payerSignature?.length && { payerSignedAt: req.payerSignedAt!, payerSignature: hex(req.payerSignature) }) });
+      const paidBy = req.paidBy === "owner" ? f.user : req.paidBy!;
+      if ((f.public ?? false) !== req.public || (f.object ?? false) !== req.object || (f.paidBy ?? "") !== paidBy) {
+        Object.assign(f, { public: req.public, object: req.object, paidBy, changedAt: max(nowSecs(), (f.changedAt ?? 0n) + 1n) });
       }
-      return create(SetFileVisibilityResponseSchema, { fileId: f.fileId, public: f.public ?? false, object: f.object ?? false, accountId: f.user });
+      return create(SetFileVisibilityResponseSchema, { fileId: f.fileId, public: f.public ?? false, object: f.object ?? false, accountId: f.user, paidBy: f.paidBy ?? "" });
+    },
+    stopPaying: async (req) => {
+      this.calls.push("StopPaying");
+      this.stopCalls.push({ user: req.user!, owner: req.owner!, dataHash: hex(req.dataHash!) });
+      return create(StopPayingResponseSchema, { stopped: this.stopped });
     },
     // The cutoff moves to now, never back (§6.4).
     endReadGrants: async (req) => {

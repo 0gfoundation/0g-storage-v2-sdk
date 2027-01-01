@@ -45,9 +45,11 @@ export interface ObjectResult {
   objectId: string;
   size: bigint;
   pieces: number;
-  // Set once a public upload published the object, with its public link
-  // through a relayer.
+  // Set once a public upload published the object: the account that pays for
+  // its downloads ("": each reader), and when one does, through a relayer,
+  // its public link.
   public?: true;
+  paidBy?: string;
   url?: string;
 }
 

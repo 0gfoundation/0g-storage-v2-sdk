@@ -38,16 +38,19 @@ func standingLayout(answer *layoutv1.GetStandingResponse, fails int) *fakeLayout
 
 // GetStanding asks the layout for the key's standing, rides out a layout
 // restart, and reads the answer: the three ids, the verdict, a stop's reason
-// and when it lifts, and the allowance, nil when no budget bounds the key. A
+// and when it lifts, the allowance, nil when no budget bounds the key, an
+// unpaid account's clock, and whether an email is bound. A
 // verdict that is neither serve nor stop is no standing. An owner's answer
 // carries the payer's figures; anyone else's, none.
 func TestGetStandingReadsTheLayoutsAnswer(t *testing.T) {
 	zero := int64(0)
 	srv := standingLayout(&layoutv1.GetStandingResponse{AccountId: acctA, PrincipalId: princC, KeyId: keyB,
-		Verdict: "stop", Reason: "account_budget", ResetsAt: 1_800_086_400, AllowanceMicros: &zero}, 1)
+		Verdict: "stop", Reason: "account_budget", ResetsAt: 1_800_086_400, AllowanceMicros: &zero,
+		UnpaidSince: 1_800_000_000, ReclaimAt: 1_800_007_200, EmailBound: true}, 1)
 	got, err := GetStanding(context.Background(), serveLayout(t, srv), testUser, listOpts)
 	want := Standing{AccountID: acctA, PrincipalID: princC, KeyID: keyB, Verdict: "stop", Reason: "account_budget",
-		ResetsAt: time.Unix(1_800_086_400, 0), AllowanceMicros: &zero}
+		ResetsAt: time.Unix(1_800_086_400, 0), AllowanceMicros: &zero,
+		UnpaidSince: time.Unix(1_800_000_000, 0), ReclaimAt: time.Unix(1_800_007_200, 0), EmailBound: true}
 	if err != nil || !reflect.DeepEqual(got, want) {
 		t.Fatalf("GetStanding = %s, %v; want %s", show(got), err, show(want))
 	}
@@ -80,9 +83,9 @@ func TestGetStandingReadsTheLayoutsAnswer(t *testing.T) {
 	}
 }
 
-// Check refuses what is no standing, a negative recurring cost or runway
-// among them, and passes a serve or a stop as the layout answers them, a
-// negative live balance too.
+// Check refuses what is no standing, a negative recurring cost or runway and
+// half an unpaid clock among them, and passes a serve or a stop as the layout
+// answers them, a negative live balance too.
 func TestStandingCheck(t *testing.T) {
 	one, minusOne := int64(1), int64(-1)
 	for name, s := range map[string]Standing{
@@ -94,6 +97,9 @@ func TestStandingCheck(t *testing.T) {
 		"a reset before 1970":     {AccountID: acctA, Verdict: "stop", Reason: "account_budget", ResetsAt: time.Unix(-1, 0)},
 		"a negative recurring":    {AccountID: acctA, Verdict: "serve", Payer: &PayerStanding{PayerID: acctA, RecurringMicros: -1}},
 		"a negative runway":       {AccountID: acctA, Verdict: "serve", Payer: &PayerStanding{PayerID: acctA, RunwaySecs: -1}},
+		"unpaid, with no end":     {AccountID: acctA, Verdict: "stop", Reason: "no_funds", UnpaidSince: time.Unix(1_800_000_000, 0)},
+		"an end before unpaid": {AccountID: acctA, Verdict: "stop", Reason: "no_funds",
+			UnpaidSince: time.Unix(1_800_000_000, 0), ReclaimAt: time.Unix(1_799_999_999, 0)},
 	} {
 		if err := s.Check(); err == nil {
 			t.Errorf("%s: Check passed %s, want an error", name, show(s))
@@ -104,7 +110,8 @@ func TestStandingCheck(t *testing.T) {
 		"a serve with no allowance": {AccountID: acctA, Verdict: "serve"},
 		// An owner in debt reads its balance (spec §15).
 		"a no_funds stop in debt": {AccountID: acctA, Verdict: "stop", Reason: "no_funds",
-			Payer: &PayerStanding{PayerID: acctA, LiveMicros: -2_500_000}},
+			Payer:       &PayerStanding{PayerID: acctA, LiveMicros: -2_500_000},
+			UnpaidSince: time.Unix(1_800_000_000, 0), ReclaimAt: time.Unix(1_800_007_200, 0)},
 	} {
 		if err := s.Check(); err != nil {
 			t.Errorf("%s: Check = %v, want nil", name, err)

@@ -165,6 +165,9 @@ func TestDownloadHints(t *testing.T) {
 			t.Errorf("hintOwnerCannotPay %q does not name %s", hintOwnerCannotPay, want)
 		}
 	}
+	if !strings.Contains(hintReaderPays, "-user-key") {
+		t.Errorf("hintReaderPays %q does not name -user-key", hintReaderPays)
+	}
 	notFound := &relayclient.Error{Status: 404, Code: "NotFound", Message: "not found"}
 	for name, c := range map[string]struct {
 		verb string
@@ -177,6 +180,7 @@ func TestDownloadHints(t *testing.T) {
 		"owner cannot pay": {"download", fmt.Errorf("%w: %w", relayclient.ErrOwnerCannotPay, &relayclient.Error{Status: 402, Code: "FailedPrecondition", Reason: "OWNER_CANNOT_PAY"}), hintOwnerCannotPay},
 		"bad grant":        {"download", fmt.Errorf("the grant is not this file's: %w", &relayclient.Error{Status: 401, Code: "PermissionDenied", Reason: "READ_GRANT_INVALID"}), hintBadGrant},
 		"expired grant":    {"download", &relayclient.Error{Status: 401, Code: "PermissionDenied", Reason: "READ_GRANT_EXPIRED"}, hintBadGrant},
+		"readers pay":      {"download", &relayclient.Error{Status: 401, Code: "Unauthenticated", Reason: "READER_PAYS"}, hintReaderPays},
 		"a missing piece":  {"download", transfer.ErrPieceMissing{Index: 1, Pieces: 3}, ""},
 		"a delete's":       {"delete", fmt.Errorf("x: %w", transfer.ErrNoSuchFile), ""},
 		"unknown":          {"download", errors.New("x"), ""},

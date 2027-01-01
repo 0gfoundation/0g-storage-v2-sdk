@@ -57,11 +57,15 @@ export interface TicketAsk {
 }
 
 // FakeVisibility is one file's visibility row as the fake keeps it: whether
-// it is public, and as an object; when it last changed and its grant
-// cutoff, unix seconds, 0 for never and none.
+// it is public, and as an object; the account that pays for its downloads,
+// "" each reader's own, and when the last agreement to pay for it, or stop,
+// was signed (absent for none); when it last changed and its grant cutoff,
+// unix seconds, 0 for never and none.
 export interface FakeVisibility {
   public: boolean;
   object: boolean;
+  paidBy: string;
+  payerSignedAt?: number;
   changedAt: number;
   grantsCutoff: number;
 }
@@ -206,8 +210,9 @@ export class FakeRelayer {
   onTicketed: ((t: Record<string, unknown>) => void) | undefined;
   // Each file's visibility row, by file id: none is private.
   readonly visibility = new Map<bigint, FakeVisibility>();
-  // Each signed visibility request: its kind, signer, signedAt and hash.
-  readonly visibilityAsks: { kind: VisibilityKind; user: string; signedAt: bigint; dataHash: string }[] = [];
+  // Each signed visibility request, and each StopPaying: its kind, signer,
+  // signedAt, hash and a publish's payer.
+  readonly visibilityAsks: { kind: VisibilityKind | "StopPaying"; user: string; signedAt: bigint; dataHash: string; paidBy?: string }[] = [];
   // onVisibility may plan the answer to a visibility request of kind for u.
   onVisibility: ((kind: VisibilityKind, u: FakeUpload) => VisibilityPlan | undefined) | undefined;
   // accountOf names user's account in a visibility answer.
@@ -219,7 +224,8 @@ export class FakeRelayer {
   // What GET /v1/standing answers, by the lowercased address of its
   // Standing statement's signer, a payer's figures in it for an owner of an
   // account that pays for itself; another signer serves, unlimited by a
-  // budget, with no payer, as a member does.
+  // budget, with no payer, as a member does. An answer that names no unpaid
+  // clock or email state is of a paid account with its email bound.
   readonly standings = new Map<string, Record<string, unknown>>();
   // standingRefusal, when set, answers every standing with it instead.
   standingRefusal: Refusal | undefined;
@@ -478,16 +484,19 @@ export class FakeRelayer {
       const kind: VisibilityKind = m[3] === "grants" ? "EndReadGrants" : m[1] === "DELETE" ? "Unpublish" : object === "true" ? "PublishObject" : "Publish";
       this.calls.push(kind === "EndReadGrants" ? "end grants" : kind === "Unpublish" ? "unpublish" : "publish");
       const dataHash = unhex(m[2]!);
+      const publishes = kind === "Publish" || kind === "PublishObject";
+      const named = (publishes && body.length > 0 ? JSON.parse(body.toString()) : {}) as { paidBy?: string; payerSignedAt?: number; payerSignature?: string };
+      const paidBy = named.paidBy ?? "";
       let at = 0n;
-      const user = signer((signedAt) => { at = signedAt; return { kind, dataHash, signedAt }; });
+      const user = signer((signedAt) => { at = signedAt; return publishes ? { kind, dataHash, paidBy, signedAt } : { kind, dataHash, signedAt }; });
       if (!user) return;
-      this.visibilityAsks.push({ kind, user, signedAt: at, dataHash: m[2]! });
+      this.visibilityAsks.push({ kind, user, signedAt: at, dataHash: m[2]!, ...(publishes && { paidBy }) });
       const u = this.uploads.find((x) => x.user === user && x.label.length === 0 && equal(x.dataHash, dataHash) && !x.deleted);
       if (!u) return refuse({ status: 404, code: "NotFound", reason: "" });
       const plan = this.onVisibility?.(kind, u) ?? {};
       if (plan.refuse && !plan.applied) return refuse(plan.refuse);
       let v = this.visibility.get(u.fileId);
-      if (!v) this.visibility.set(u.fileId, (v = { public: false, object: false, changedAt: 0, grantsCutoff: 0 }));
+      if (!v) this.visibility.set(u.fileId, (v = { public: false, object: false, paidBy: "", changedAt: 0, grantsCutoff: 0 }));
       if (kind === "EndReadGrants") {
         v.grantsCutoff = Math.max(v.grantsCutoff, Math.min(Number(at), Math.floor(this.now() / 1000)));
         if (plan.refuse) return refuse(plan.refuse);
@@ -495,12 +504,45 @@ export class FakeRelayer {
       }
       const pub = kind !== "Unpublish";
       const obj = kind === "PublishObject";
-      if (v.public !== pub || v.object !== obj) {
+      const mine = this.accountOf(u.user);
+      const pays = paidBy === "owner" ? mine : paidBy;
+      const other = pays !== "" && pays !== mine;
+      const agreedAt = named.payerSignedAt ?? 0;
+      if (v.public !== pub || v.object !== obj || v.paidBy !== pays || (other && v.payerSignedAt !== agreedAt)) {
+        // Another account pays by its agreement alone (paid-by-design.md §4):
+        // its signature over the owner, the file and the kind of publish,
+        // made after the last payer's statement on the file.
+        if (other) {
+          const agreed: Statement = { kind: "PayForDownloads", owner: mine, dataHash, object: obj, signedAt: BigInt(agreedAt) };
+          const by = recoverSigner(digest(this.domain, agreed), unhex((named.payerSignature ?? "").replace(/^0x/, "")));
+          if (by === undefined || this.accountOf(by) !== pays || agreedAt <= (v.payerSignedAt ?? 0)) {
+            return refuse({ status: 401, code: "PermissionDenied", reason: "PAYER_SIGNATURE_INVALID" });
+          }
+          v.payerSignedAt = agreedAt;
+        }
         if (Number(at) <= v.changedAt) return refuse({ status: 401, code: "PermissionDenied", reason: "AUTHORIZATION_MISMATCH", changedAt: v.changedAt });
-        Object.assign(v, { public: pub, object: obj, changedAt: Number(at) });
+        Object.assign(v, { public: pub, object: obj, paidBy: pays, changedAt: Number(at) });
       }
       if (plan.refuse) return refuse(plan.refuse);
-      return answer(200, { fileId: String(u.fileId), public: v.public, object: v.object, accountId: this.accountOf(u.user) });
+      return answer(200, { fileId: String(u.fileId), public: v.public, object: v.object, accountId: this.accountOf(u.user), paidBy: v.paidBy });
+    }
+    if ((m = route.match(/^DELETE \/v1\/files\/([0-9a-f]{64})\/payer$/))) {
+      // The signer's account pays for owner's file no more, ordered after the
+      // last payer's statement on it; with nothing to stop, false (§4).
+      this.calls.push("stop paying");
+      const dataHash = unhex(m[1]!);
+      const owner = url.searchParams.get("owner") ?? "";
+      let at = 0n;
+      const user = signer((signedAt) => { at = signedAt; return { kind: "StopPaying", owner, dataHash, signedAt }; });
+      if (!user) return;
+      this.visibilityAsks.push({ kind: "StopPaying", user, signedAt: at, dataHash: m[1]! });
+      const u = this.uploads.find((x) => this.accountOf(x.user) === owner && x.label.length === 0 && equal(x.dataHash, dataHash) && !x.deleted);
+      const v = u && this.visibility.get(u.fileId);
+      if (!v || v.paidBy !== this.accountOf(user)) return answer(200, { stopped: false });
+      const last = v.payerSignedAt ?? 0;
+      if (Number(at) <= last) return refuse({ status: 401, code: "PermissionDenied", reason: "AUTHORIZATION_MISMATCH", changedAt: last });
+      Object.assign(v, { paidBy: "", payerSignedAt: Number(at) });
+      return answer(200, { stopped: true });
     }
     if (route === "GET /v1/files") {
       this.calls.push("list");
@@ -515,6 +557,7 @@ export class FakeRelayer {
         files: page.map((u) => ({
           fileId: String(u.fileId), dataHash: hex(u.dataHash), fileSize: Number(u.size), availableAt: 1_790_000_000 + Number(u.fileId),
           public: this.visibility.get(u.fileId)?.public ?? false, object: this.visibility.get(u.fileId)?.object ?? false,
+          paidBy: this.visibility.get(u.fileId)?.paidBy ?? "",
         })),
         ...(mine.length > limit && { next: String(page[page.length - 1]!.fileId) }),
       });
@@ -635,8 +678,8 @@ export class FakeRelayer {
       const user = signer((signedAt) => ({ kind: "Standing", signedAt }));
       if (!user) return;
       if (this.standingRefusal) return refuse(this.standingRefusal);
-      const serving = { accountId: "", principalId: "", keyId: "", verdict: "serve", reason: "", resetsAt: 0 };
-      return answer(200, this.standings.get(user.toLowerCase()) ?? serving);
+      const serving = { accountId: this.accountOf(user), principalId: "", keyId: "", verdict: "serve", reason: "", resetsAt: 0 };
+      return answer(200, { unpaidSince: 0, reclaimAt: 0, emailBound: true, ...this.standings.get(user.toLowerCase()) ?? serving });
     }
     if (route === "GET /v1/prices") {
       this.calls.push("prices");

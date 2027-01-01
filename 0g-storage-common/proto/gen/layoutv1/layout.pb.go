@@ -64,7 +64,8 @@ const (
 	// A read grant past its expires_at on the layout's clock (§6.2).
 	RefusalReason_REFUSAL_REASON_READ_GRANT_EXPIRED RefusalReason = 23
 	// The file's owner cannot pay for a reader from outside its account now;
-	// no account detail is shown (§7.4).
+	// no account detail is shown (§7.4). A public file's payer, when its
+	// publish names one, answers the same (paid-by-design.md §2).
 	RefusalReason_REFUSAL_REASON_OWNER_CANNOT_PAY RefusalReason = 24
 	// The file's owner has too many outside downloads being admitted, or one
 	// could not be admitted just now (§7.3). Retried: admissions finish with
@@ -84,6 +85,17 @@ const (
 	// that account for the label. PermissionDenied, not retried: it passes
 	// once the owner grants.
 	RefusalReason_REFUSAL_REASON_NOT_A_LOG_READER RefusalReason = 32
+	// An unsigned download of a public file whose readers pay: there is no
+	// account to charge (paid-by-design.md §2). Unauthenticated, not retried:
+	// the same request signed is charged to its signer's account.
+	RefusalReason_REFUSAL_REASON_READER_PAYS RefusalReason = 33
+	// A publish that names another account to pay, whose agreement does not
+	// hold (paid-by-design.md §4): none sent, for another file, owner or kind
+	// of publish, by no key of that account that may spend on outside readers,
+	// out of the signature window, or not signed after the file's upload and
+	// the last payer's statement on it. PermissionDenied, not retried: the
+	// paying account signs again, or the publish names another payer.
+	RefusalReason_REFUSAL_REASON_PAYER_SIGNATURE_INVALID RefusalReason = 34
 )
 
 // Enum value maps for RefusalReason.
@@ -107,26 +119,30 @@ var (
 		30: "REFUSAL_REASON_NO_UPLOAD_GRANT",
 		31: "REFUSAL_REASON_UPLOAD_GRANT_CAP",
 		32: "REFUSAL_REASON_NOT_A_LOG_READER",
+		33: "REFUSAL_REASON_READER_PAYS",
+		34: "REFUSAL_REASON_PAYER_SIGNATURE_INVALID",
 	}
 	RefusalReason_value = map[string]int32{
-		"REFUSAL_REASON_UNSPECIFIED":            0,
-		"REFUSAL_REASON_RECONFIG_PENDING":       1,
-		"REFUSAL_REASON_STRIPE_DOWN":            2,
-		"REFUSAL_REASON_RETRY_BUDGET":           3,
-		"REFUSAL_REASON_PENDING_CAP":            4,
-		"REFUSAL_REASON_AUTHORIZATION_MISSING":  16,
-		"REFUSAL_REASON_AUTHORIZATION_INVALID":  17,
-		"REFUSAL_REASON_AUTHORIZATION_EXPIRED":  18,
-		"REFUSAL_REASON_AUTHORIZATION_MISMATCH": 19,
-		"REFUSAL_REASON_NO_HOT_NODE":            20,
-		"REFUSAL_REASON_ACCOUNT":                21,
-		"REFUSAL_REASON_READ_GRANT_INVALID":     22,
-		"REFUSAL_REASON_READ_GRANT_EXPIRED":     23,
-		"REFUSAL_REASON_OWNER_CANNOT_PAY":       24,
-		"REFUSAL_REASON_HOT_BUSY":               25,
-		"REFUSAL_REASON_NO_UPLOAD_GRANT":        30,
-		"REFUSAL_REASON_UPLOAD_GRANT_CAP":       31,
-		"REFUSAL_REASON_NOT_A_LOG_READER":       32,
+		"REFUSAL_REASON_UNSPECIFIED":             0,
+		"REFUSAL_REASON_RECONFIG_PENDING":        1,
+		"REFUSAL_REASON_STRIPE_DOWN":             2,
+		"REFUSAL_REASON_RETRY_BUDGET":            3,
+		"REFUSAL_REASON_PENDING_CAP":             4,
+		"REFUSAL_REASON_AUTHORIZATION_MISSING":   16,
+		"REFUSAL_REASON_AUTHORIZATION_INVALID":   17,
+		"REFUSAL_REASON_AUTHORIZATION_EXPIRED":   18,
+		"REFUSAL_REASON_AUTHORIZATION_MISMATCH":  19,
+		"REFUSAL_REASON_NO_HOT_NODE":             20,
+		"REFUSAL_REASON_ACCOUNT":                 21,
+		"REFUSAL_REASON_READ_GRANT_INVALID":      22,
+		"REFUSAL_REASON_READ_GRANT_EXPIRED":      23,
+		"REFUSAL_REASON_OWNER_CANNOT_PAY":        24,
+		"REFUSAL_REASON_HOT_BUSY":                25,
+		"REFUSAL_REASON_NO_UPLOAD_GRANT":         30,
+		"REFUSAL_REASON_UPLOAD_GRANT_CAP":        31,
+		"REFUSAL_REASON_NOT_A_LOG_READER":        32,
+		"REFUSAL_REASON_READER_PAYS":             33,
+		"REFUSAL_REASON_PAYER_SIGNATURE_INVALID": 34,
 	}
 )
 
@@ -804,9 +820,10 @@ type Refusal struct {
 	// for a signing key the layout does not take; account_unavailable (the
 	// account service out of reach) or lookup_rate (a client's key lookups
 	// past their rate, every cache miss counted); at admission
-	// (storage-accounts-design.md §10), email_required (no owner or billing
-	// manager holds an email login), runway (the payer's balance does not
-	// cover its storage, the growth included), no_price (no price in effect),
+	// (storage-accounts-design.md §10), email_required (the layout requires an
+	// email login and no owner or billing manager holds one), runway (the
+	// payer's balance does not cover its storage, the growth included),
+	// no_price (no price in effect),
 	// contention (the admission lost its rows), erasing (the account's data is
 	// being erased, §11) or limit_<name> (a bundle's flag off or limit past,
 	// limit_upload, limit_hot_tickets_per_minute, ...).
@@ -826,7 +843,8 @@ type Refusal struct {
 	// AUTHORIZATION_MISMATCH (private-reads-design.md §5.3): max(the
 	// visibility row's changed_at, the file's submitted_at − 1), in Unix
 	// seconds, so one statement signed again at max(now, changed_at + 1)
-	// passes. 0 on every other refusal.
+	// passes; and on a StopPaying refused so: when the last payer's statement
+	// on the file was signed. 0 on every other refusal.
 	ChangedAt     int64 `protobuf:"varint,6,opt,name=changed_at,json=changedAt,proto3" json:"changed_at,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -1038,19 +1056,20 @@ func (x *SubmitUploadRequest) GetLabel() []byte {
 // List (storage-accounts-design.md §6), SetFileVisibility's a Publish,
 // PublishObject or Unpublish (private-reads-design.md §5.2), EndReadGrants's
 // an EndReadGrants (§6.4), GrantUpload's, RevokeUpload's,
-// ListUploadGrants's and ListUploads's their namesakes, every other one an
-// Upload. A read
-// grant never travels as one (§6.1).
+// ListUploadGrants's, ListUploads's and StopPaying's their namesakes, every
+// other one an Upload. A read grant (§6.1) and an agreement to pay
+// (SetFileVisibilityRequest.payer_signature) never travel as one.
 type RelayAuthorization struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	DataHash      []byte                 `protobuf:"bytes,1,opt,name=data_hash,json=dataHash,proto3" json:"data_hash,omitempty"`                // 32 bytes; empty for Standing, List and the grant kinds
 	FileSize      uint64                 `protobuf:"varint,2,opt,name=file_size,json=fileSize,proto3" json:"file_size,omitempty"`               // Upload statements; 0 for every other kind
 	SignedAt      uint64                 `protobuf:"varint,3,opt,name=signed_at,json=signedAt,proto3" json:"signed_at,omitempty"`               // unix seconds
 	Signature     []byte                 `protobuf:"bytes,4,opt,name=signature,proto3" json:"signature,omitempty"`                              // 65 bytes, R ‖ S ‖ V, V in {0, 1}
-	Owner         string                 `protobuf:"bytes,5,opt,name=owner,proto3" json:"owner,omitempty"`                                      // Upload: the owner account id; "" = the signer's own
+	Owner         string                 `protobuf:"bytes,5,opt,name=owner,proto3" json:"owner,omitempty"`                                      // Upload: the owner account id, "" = the signer's own; StopPaying: the file's
 	Label         []byte                 `protobuf:"bytes,6,opt,name=label,proto3" json:"label,omitempty"`                                      // Upload, Delete, GrantUpload, RevokeUpload, ListUploads: the label; empty = none
 	Grantee       string                 `protobuf:"bytes,7,opt,name=grantee,proto3" json:"grantee,omitempty"`                                  // GrantUpload, RevokeUpload: the grantee account id
 	DailyByteCap  uint64                 `protobuf:"varint,8,opt,name=daily_byte_cap,json=dailyByteCap,proto3" json:"daily_byte_cap,omitempty"` // GrantUpload: the cap; 0 = uncapped
+	PaidBy        string                 `protobuf:"bytes,9,opt,name=paid_by,json=paidBy,proto3" json:"paid_by,omitempty"`                      // Publish, PublishObject: who pays, as SetFileVisibilityRequest.paid_by
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1139,6 +1158,13 @@ func (x *RelayAuthorization) GetDailyByteCap() uint64 {
 		return x.DailyByteCap
 	}
 	return 0
+}
+
+func (x *RelayAuthorization) GetPaidBy() string {
+	if x != nil {
+		return x.PaidBy
+	}
+	return ""
 }
 
 // ReadGrant is a Read or ReadObject statement (private-reads-design.md §6):
@@ -2053,12 +2079,15 @@ type ListedFile struct {
 	FileSize int64                  `protobuf:"varint,3,opt,name=file_size,json=fileSize,proto3" json:"file_size,omitempty"`
 	// available_at is unix seconds, when the layout found every copy stored.
 	AvailableAt int64 `protobuf:"varint,4,opt,name=available_at,json=availableAt,proto3" json:"available_at,omitempty"`
-	// public is whether anyone may download the file, billed to its account
+	// public is whether anyone may download the file
 	// (private-reads-design.md §5.1).
 	Public bool `protobuf:"varint,5,opt,name=public,proto3" json:"public,omitempty"`
 	// object is whether the publish also opens the pieces of the object list
 	// the file is (private-reads-design.md §6.3); set only with public.
-	Object        bool `protobuf:"varint,6,opt,name=object,proto3" json:"object,omitempty"`
+	Object bool `protobuf:"varint,6,opt,name=object,proto3" json:"object,omitempty"`
+	// paid_by is the account that pays for a public file's downloads; empty,
+	// each reader's own (paid-by-design.md §2).
+	PaidBy        string `protobuf:"bytes,7,opt,name=paid_by,json=paidBy,proto3" json:"paid_by,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -2133,6 +2162,13 @@ func (x *ListedFile) GetObject() bool {
 		return x.Object
 	}
 	return false
+}
+
+func (x *ListedFile) GetPaidBy() string {
+	if x != nil {
+		return x.PaidBy
+	}
+	return ""
 }
 
 // ListFilesResponse is one page, newest first. next_before_file_id is the
@@ -3879,7 +3915,16 @@ type GetStandingResponse struct {
 	AllowanceMicros *int64 `protobuf:"varint,14,opt,name=allowance_micros,json=allowanceMicros,proto3,oneof" json:"allowance_micros,omitempty"`
 	// payer is the paying account's figures, set only for an owner of an
 	// account that pays for itself; anyone else sees its allowance alone.
-	Payer         *PayerStanding `protobuf:"bytes,15,opt,name=payer,proto3" json:"payer,omitempty"`
+	Payer *PayerStanding `protobuf:"bytes,15,opt,name=payer,proto3" json:"payer,omitempty"`
+	// unpaid_since and reclaim_at are, while the account is unpaid, since when
+	// and from when its data may be erased, in unix seconds; both 0 otherwise
+	// (storage-accounts-design.md §11). Every key of the account sees them.
+	UnpaidSince int64 `protobuf:"varint,16,opt,name=unpaid_since,json=unpaidSince,proto3" json:"unpaid_since,omitempty"`
+	ReclaimAt   int64 `protobuf:"varint,17,opt,name=reclaim_at,json=reclaimAt,proto3" json:"reclaim_at,omitempty"`
+	// email_bound says whether an owner or a billing manager of the account
+	// has an email login: without one, the account service warns nobody before
+	// reclaim_at.
+	EmailBound    bool `protobuf:"varint,18,opt,name=email_bound,json=emailBound,proto3" json:"email_bound,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -3968,6 +4013,27 @@ func (x *GetStandingResponse) GetPayer() *PayerStanding {
 		return x.Payer
 	}
 	return nil
+}
+
+func (x *GetStandingResponse) GetUnpaidSince() int64 {
+	if x != nil {
+		return x.UnpaidSince
+	}
+	return 0
+}
+
+func (x *GetStandingResponse) GetReclaimAt() int64 {
+	if x != nil {
+		return x.ReclaimAt
+	}
+	return 0
+}
+
+func (x *GetStandingResponse) GetEmailBound() bool {
+	if x != nil {
+		return x.EmailBound
+	}
+	return false
 }
 
 // PayerStanding is the paying account's figures from the cached verdict
@@ -4682,8 +4748,19 @@ type SetFileVisibilityRequest struct {
 	// authorization is user's Publish, PublishObject or Unpublish statement,
 	// from a relayer only (§5.3).
 	Authorization *RelayAuthorization `protobuf:"bytes,5,opt,name=authorization,proto3" json:"authorization,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	// paid_by, only with public, is who pays for the file's downloads
+	// (paid-by-design.md §3): "owner", the file's account, which its id names
+	// too; empty, each reader's own account; else the account of this id, with
+	// its agreement.
+	PaidBy string `protobuf:"bytes,6,opt,name=paid_by,json=paidBy,proto3" json:"paid_by,omitempty"`
+	// payer_signed_at and payer_signature are another account's agreement to
+	// pay (paid-by-design.md §4): the PayForDownloads(owner, data_hash,
+	// object, payer_signed_at) one of its keys signed, owner being the file's
+	// account.
+	PayerSignedAt  uint64 `protobuf:"varint,7,opt,name=payer_signed_at,json=payerSignedAt,proto3" json:"payer_signed_at,omitempty"` // unix seconds
+	PayerSignature []byte `protobuf:"bytes,8,opt,name=payer_signature,json=payerSignature,proto3" json:"payer_signature,omitempty"` // 65 bytes, R ‖ S ‖ V, V in {0, 1}
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *SetFileVisibilityRequest) Reset() {
@@ -4751,14 +4828,37 @@ func (x *SetFileVisibilityRequest) GetAuthorization() *RelayAuthorization {
 	return nil
 }
 
-// SetFileVisibilityResponse is the file's visibility after the call, and the
-// account a public link bills (§8.2).
+func (x *SetFileVisibilityRequest) GetPaidBy() string {
+	if x != nil {
+		return x.PaidBy
+	}
+	return ""
+}
+
+func (x *SetFileVisibilityRequest) GetPayerSignedAt() uint64 {
+	if x != nil {
+		return x.PayerSignedAt
+	}
+	return 0
+}
+
+func (x *SetFileVisibilityRequest) GetPayerSignature() []byte {
+	if x != nil {
+		return x.PayerSignature
+	}
+	return nil
+}
+
+// SetFileVisibilityResponse is the file's visibility after the call, the
+// file's account, which a public link names (§8.2), and the account that pays
+// for its downloads while it is public: empty, each reader's own.
 type SetFileVisibilityResponse struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	FileId        uint64                 `protobuf:"varint,1,opt,name=file_id,json=fileId,proto3" json:"file_id,omitempty"`
 	Public        bool                   `protobuf:"varint,2,opt,name=public,proto3" json:"public,omitempty"`
 	Object        bool                   `protobuf:"varint,3,opt,name=object,proto3" json:"object,omitempty"`
 	AccountId     string                 `protobuf:"bytes,4,opt,name=account_id,json=accountId,proto3" json:"account_id,omitempty"`
+	PaidBy        string                 `protobuf:"bytes,5,opt,name=paid_by,json=paidBy,proto3" json:"paid_by,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -4821,6 +4921,130 @@ func (x *SetFileVisibilityResponse) GetAccountId() string {
 	return ""
 }
 
+func (x *SetFileVisibilityResponse) GetPaidBy() string {
+	if x != nil {
+		return x.PaidBy
+	}
+	return ""
+}
+
+// StopPayingRequest ends user's account's paying for the downloads of
+// owner's public file with data_hash (paid-by-design.md §4).
+type StopPayingRequest struct {
+	state    protoimpl.MessageState `protogen:"open.v1"`
+	User     string                 `protobuf:"bytes,1,opt,name=user,proto3" json:"user,omitempty"`                         // the signing key's address
+	Owner    string                 `protobuf:"bytes,2,opt,name=owner,proto3" json:"owner,omitempty"`                       // the file's account id, a lowercase UUID
+	DataHash []byte                 `protobuf:"bytes,3,opt,name=data_hash,json=dataHash,proto3" json:"data_hash,omitempty"` // 32 bytes
+	// authorization is user's StopPaying statement, from a relayer only.
+	Authorization *RelayAuthorization `protobuf:"bytes,4,opt,name=authorization,proto3" json:"authorization,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *StopPayingRequest) Reset() {
+	*x = StopPayingRequest{}
+	mi := &file_layout_v1_layout_proto_msgTypes[66]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *StopPayingRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*StopPayingRequest) ProtoMessage() {}
+
+func (x *StopPayingRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_layout_v1_layout_proto_msgTypes[66]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use StopPayingRequest.ProtoReflect.Descriptor instead.
+func (*StopPayingRequest) Descriptor() ([]byte, []int) {
+	return file_layout_v1_layout_proto_rawDescGZIP(), []int{66}
+}
+
+func (x *StopPayingRequest) GetUser() string {
+	if x != nil {
+		return x.User
+	}
+	return ""
+}
+
+func (x *StopPayingRequest) GetOwner() string {
+	if x != nil {
+		return x.Owner
+	}
+	return ""
+}
+
+func (x *StopPayingRequest) GetDataHash() []byte {
+	if x != nil {
+		return x.DataHash
+	}
+	return nil
+}
+
+func (x *StopPayingRequest) GetAuthorization() *RelayAuthorization {
+	if x != nil {
+		return x.Authorization
+	}
+	return nil
+}
+
+// StopPayingResponse is whether the account was paying for the file: false
+// changed nothing.
+type StopPayingResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Stopped       bool                   `protobuf:"varint,1,opt,name=stopped,proto3" json:"stopped,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *StopPayingResponse) Reset() {
+	*x = StopPayingResponse{}
+	mi := &file_layout_v1_layout_proto_msgTypes[67]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *StopPayingResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*StopPayingResponse) ProtoMessage() {}
+
+func (x *StopPayingResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_layout_v1_layout_proto_msgTypes[67]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use StopPayingResponse.ProtoReflect.Descriptor instead.
+func (*StopPayingResponse) Descriptor() ([]byte, []int) {
+	return file_layout_v1_layout_proto_rawDescGZIP(), []int{67}
+}
+
+func (x *StopPayingResponse) GetStopped() bool {
+	if x != nil {
+		return x.Stopped
+	}
+	return false
+}
+
 // EndReadGrantsRequest ends every read grant signed so far for user's
 // account's live file with data_hash (private-reads-design.md §6.4).
 type EndReadGrantsRequest struct {
@@ -4835,7 +5059,7 @@ type EndReadGrantsRequest struct {
 
 func (x *EndReadGrantsRequest) Reset() {
 	*x = EndReadGrantsRequest{}
-	mi := &file_layout_v1_layout_proto_msgTypes[66]
+	mi := &file_layout_v1_layout_proto_msgTypes[68]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4847,7 +5071,7 @@ func (x *EndReadGrantsRequest) String() string {
 func (*EndReadGrantsRequest) ProtoMessage() {}
 
 func (x *EndReadGrantsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_layout_v1_layout_proto_msgTypes[66]
+	mi := &file_layout_v1_layout_proto_msgTypes[68]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4860,7 +5084,7 @@ func (x *EndReadGrantsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EndReadGrantsRequest.ProtoReflect.Descriptor instead.
 func (*EndReadGrantsRequest) Descriptor() ([]byte, []int) {
-	return file_layout_v1_layout_proto_rawDescGZIP(), []int{66}
+	return file_layout_v1_layout_proto_rawDescGZIP(), []int{68}
 }
 
 func (x *EndReadGrantsRequest) GetUser() string {
@@ -4896,7 +5120,7 @@ type EndReadGrantsResponse struct {
 
 func (x *EndReadGrantsResponse) Reset() {
 	*x = EndReadGrantsResponse{}
-	mi := &file_layout_v1_layout_proto_msgTypes[67]
+	mi := &file_layout_v1_layout_proto_msgTypes[69]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4908,7 +5132,7 @@ func (x *EndReadGrantsResponse) String() string {
 func (*EndReadGrantsResponse) ProtoMessage() {}
 
 func (x *EndReadGrantsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_layout_v1_layout_proto_msgTypes[67]
+	mi := &file_layout_v1_layout_proto_msgTypes[69]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4921,7 +5145,7 @@ func (x *EndReadGrantsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EndReadGrantsResponse.ProtoReflect.Descriptor instead.
 func (*EndReadGrantsResponse) Descriptor() ([]byte, []int) {
-	return file_layout_v1_layout_proto_rawDescGZIP(), []int{67}
+	return file_layout_v1_layout_proto_rawDescGZIP(), []int{69}
 }
 
 func (x *EndReadGrantsResponse) GetFileId() uint64 {
@@ -4956,7 +5180,7 @@ type GrantUploadRequest struct {
 
 func (x *GrantUploadRequest) Reset() {
 	*x = GrantUploadRequest{}
-	mi := &file_layout_v1_layout_proto_msgTypes[68]
+	mi := &file_layout_v1_layout_proto_msgTypes[70]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4968,7 +5192,7 @@ func (x *GrantUploadRequest) String() string {
 func (*GrantUploadRequest) ProtoMessage() {}
 
 func (x *GrantUploadRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_layout_v1_layout_proto_msgTypes[68]
+	mi := &file_layout_v1_layout_proto_msgTypes[70]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4981,7 +5205,7 @@ func (x *GrantUploadRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GrantUploadRequest.ProtoReflect.Descriptor instead.
 func (*GrantUploadRequest) Descriptor() ([]byte, []int) {
-	return file_layout_v1_layout_proto_rawDescGZIP(), []int{68}
+	return file_layout_v1_layout_proto_rawDescGZIP(), []int{70}
 }
 
 func (x *GrantUploadRequest) GetUser() string {
@@ -5028,7 +5252,7 @@ type GrantUploadResponse struct {
 
 func (x *GrantUploadResponse) Reset() {
 	*x = GrantUploadResponse{}
-	mi := &file_layout_v1_layout_proto_msgTypes[69]
+	mi := &file_layout_v1_layout_proto_msgTypes[71]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5040,7 +5264,7 @@ func (x *GrantUploadResponse) String() string {
 func (*GrantUploadResponse) ProtoMessage() {}
 
 func (x *GrantUploadResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_layout_v1_layout_proto_msgTypes[69]
+	mi := &file_layout_v1_layout_proto_msgTypes[71]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5053,7 +5277,7 @@ func (x *GrantUploadResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GrantUploadResponse.ProtoReflect.Descriptor instead.
 func (*GrantUploadResponse) Descriptor() ([]byte, []int) {
-	return file_layout_v1_layout_proto_rawDescGZIP(), []int{69}
+	return file_layout_v1_layout_proto_rawDescGZIP(), []int{71}
 }
 
 func (x *GrantUploadResponse) GetCreatedAt() int64 {
@@ -5077,7 +5301,7 @@ type RevokeUploadRequest struct {
 
 func (x *RevokeUploadRequest) Reset() {
 	*x = RevokeUploadRequest{}
-	mi := &file_layout_v1_layout_proto_msgTypes[70]
+	mi := &file_layout_v1_layout_proto_msgTypes[72]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5089,7 +5313,7 @@ func (x *RevokeUploadRequest) String() string {
 func (*RevokeUploadRequest) ProtoMessage() {}
 
 func (x *RevokeUploadRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_layout_v1_layout_proto_msgTypes[70]
+	mi := &file_layout_v1_layout_proto_msgTypes[72]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5102,7 +5326,7 @@ func (x *RevokeUploadRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RevokeUploadRequest.ProtoReflect.Descriptor instead.
 func (*RevokeUploadRequest) Descriptor() ([]byte, []int) {
-	return file_layout_v1_layout_proto_rawDescGZIP(), []int{70}
+	return file_layout_v1_layout_proto_rawDescGZIP(), []int{72}
 }
 
 func (x *RevokeUploadRequest) GetUser() string {
@@ -5142,7 +5366,7 @@ type RevokeUploadResponse struct {
 
 func (x *RevokeUploadResponse) Reset() {
 	*x = RevokeUploadResponse{}
-	mi := &file_layout_v1_layout_proto_msgTypes[71]
+	mi := &file_layout_v1_layout_proto_msgTypes[73]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5154,7 +5378,7 @@ func (x *RevokeUploadResponse) String() string {
 func (*RevokeUploadResponse) ProtoMessage() {}
 
 func (x *RevokeUploadResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_layout_v1_layout_proto_msgTypes[71]
+	mi := &file_layout_v1_layout_proto_msgTypes[73]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5167,7 +5391,7 @@ func (x *RevokeUploadResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RevokeUploadResponse.ProtoReflect.Descriptor instead.
 func (*RevokeUploadResponse) Descriptor() ([]byte, []int) {
-	return file_layout_v1_layout_proto_rawDescGZIP(), []int{71}
+	return file_layout_v1_layout_proto_rawDescGZIP(), []int{73}
 }
 
 func (x *RevokeUploadResponse) GetRevoked() bool {
@@ -5193,7 +5417,7 @@ type ListUploadGrantsRequest struct {
 
 func (x *ListUploadGrantsRequest) Reset() {
 	*x = ListUploadGrantsRequest{}
-	mi := &file_layout_v1_layout_proto_msgTypes[72]
+	mi := &file_layout_v1_layout_proto_msgTypes[74]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5205,7 +5429,7 @@ func (x *ListUploadGrantsRequest) String() string {
 func (*ListUploadGrantsRequest) ProtoMessage() {}
 
 func (x *ListUploadGrantsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_layout_v1_layout_proto_msgTypes[72]
+	mi := &file_layout_v1_layout_proto_msgTypes[74]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5218,7 +5442,7 @@ func (x *ListUploadGrantsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListUploadGrantsRequest.ProtoReflect.Descriptor instead.
 func (*ListUploadGrantsRequest) Descriptor() ([]byte, []int) {
-	return file_layout_v1_layout_proto_rawDescGZIP(), []int{72}
+	return file_layout_v1_layout_proto_rawDescGZIP(), []int{74}
 }
 
 func (x *ListUploadGrantsRequest) GetUser() string {
@@ -5263,7 +5487,7 @@ type UploadGrant struct {
 
 func (x *UploadGrant) Reset() {
 	*x = UploadGrant{}
-	mi := &file_layout_v1_layout_proto_msgTypes[73]
+	mi := &file_layout_v1_layout_proto_msgTypes[75]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5275,7 +5499,7 @@ func (x *UploadGrant) String() string {
 func (*UploadGrant) ProtoMessage() {}
 
 func (x *UploadGrant) ProtoReflect() protoreflect.Message {
-	mi := &file_layout_v1_layout_proto_msgTypes[73]
+	mi := &file_layout_v1_layout_proto_msgTypes[75]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5288,7 +5512,7 @@ func (x *UploadGrant) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UploadGrant.ProtoReflect.Descriptor instead.
 func (*UploadGrant) Descriptor() ([]byte, []int) {
-	return file_layout_v1_layout_proto_rawDescGZIP(), []int{73}
+	return file_layout_v1_layout_proto_rawDescGZIP(), []int{75}
 }
 
 func (x *UploadGrant) GetGrantee() string {
@@ -5338,7 +5562,7 @@ type ListUploadGrantsResponse struct {
 
 func (x *ListUploadGrantsResponse) Reset() {
 	*x = ListUploadGrantsResponse{}
-	mi := &file_layout_v1_layout_proto_msgTypes[74]
+	mi := &file_layout_v1_layout_proto_msgTypes[76]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5350,7 +5574,7 @@ func (x *ListUploadGrantsResponse) String() string {
 func (*ListUploadGrantsResponse) ProtoMessage() {}
 
 func (x *ListUploadGrantsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_layout_v1_layout_proto_msgTypes[74]
+	mi := &file_layout_v1_layout_proto_msgTypes[76]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5363,7 +5587,7 @@ func (x *ListUploadGrantsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListUploadGrantsResponse.ProtoReflect.Descriptor instead.
 func (*ListUploadGrantsResponse) Descriptor() ([]byte, []int) {
-	return file_layout_v1_layout_proto_rawDescGZIP(), []int{74}
+	return file_layout_v1_layout_proto_rawDescGZIP(), []int{76}
 }
 
 func (x *ListUploadGrantsResponse) GetGrants() []*UploadGrant {
@@ -5397,7 +5621,7 @@ type ListUploadsRequest struct {
 
 func (x *ListUploadsRequest) Reset() {
 	*x = ListUploadsRequest{}
-	mi := &file_layout_v1_layout_proto_msgTypes[75]
+	mi := &file_layout_v1_layout_proto_msgTypes[77]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5409,7 +5633,7 @@ func (x *ListUploadsRequest) String() string {
 func (*ListUploadsRequest) ProtoMessage() {}
 
 func (x *ListUploadsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_layout_v1_layout_proto_msgTypes[75]
+	mi := &file_layout_v1_layout_proto_msgTypes[77]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5422,7 +5646,7 @@ func (x *ListUploadsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListUploadsRequest.ProtoReflect.Descriptor instead.
 func (*ListUploadsRequest) Descriptor() ([]byte, []int) {
-	return file_layout_v1_layout_proto_rawDescGZIP(), []int{75}
+	return file_layout_v1_layout_proto_rawDescGZIP(), []int{77}
 }
 
 func (x *ListUploadsRequest) GetUser() string {
@@ -5486,7 +5710,7 @@ type ListedUpload struct {
 
 func (x *ListedUpload) Reset() {
 	*x = ListedUpload{}
-	mi := &file_layout_v1_layout_proto_msgTypes[76]
+	mi := &file_layout_v1_layout_proto_msgTypes[78]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5498,7 +5722,7 @@ func (x *ListedUpload) String() string {
 func (*ListedUpload) ProtoMessage() {}
 
 func (x *ListedUpload) ProtoReflect() protoreflect.Message {
-	mi := &file_layout_v1_layout_proto_msgTypes[76]
+	mi := &file_layout_v1_layout_proto_msgTypes[78]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5511,7 +5735,7 @@ func (x *ListedUpload) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListedUpload.ProtoReflect.Descriptor instead.
 func (*ListedUpload) Descriptor() ([]byte, []int) {
-	return file_layout_v1_layout_proto_rawDescGZIP(), []int{76}
+	return file_layout_v1_layout_proto_rawDescGZIP(), []int{78}
 }
 
 func (x *ListedUpload) GetFileId() uint64 {
@@ -5598,7 +5822,7 @@ type ListUploadsResponse struct {
 
 func (x *ListUploadsResponse) Reset() {
 	*x = ListUploadsResponse{}
-	mi := &file_layout_v1_layout_proto_msgTypes[77]
+	mi := &file_layout_v1_layout_proto_msgTypes[79]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5610,7 +5834,7 @@ func (x *ListUploadsResponse) String() string {
 func (*ListUploadsResponse) ProtoMessage() {}
 
 func (x *ListUploadsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_layout_v1_layout_proto_msgTypes[77]
+	mi := &file_layout_v1_layout_proto_msgTypes[79]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5623,7 +5847,7 @@ func (x *ListUploadsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListUploadsResponse.ProtoReflect.Descriptor instead.
 func (*ListUploadsResponse) Descriptor() ([]byte, []int) {
-	return file_layout_v1_layout_proto_rawDescGZIP(), []int{77}
+	return file_layout_v1_layout_proto_rawDescGZIP(), []int{79}
 }
 
 func (x *ListUploadsResponse) GetUploads() []*ListedUpload {
@@ -5675,7 +5899,7 @@ type SettleUploadRequest struct {
 
 func (x *SettleUploadRequest) Reset() {
 	*x = SettleUploadRequest{}
-	mi := &file_layout_v1_layout_proto_msgTypes[78]
+	mi := &file_layout_v1_layout_proto_msgTypes[80]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5687,7 +5911,7 @@ func (x *SettleUploadRequest) String() string {
 func (*SettleUploadRequest) ProtoMessage() {}
 
 func (x *SettleUploadRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_layout_v1_layout_proto_msgTypes[78]
+	mi := &file_layout_v1_layout_proto_msgTypes[80]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5700,7 +5924,7 @@ func (x *SettleUploadRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SettleUploadRequest.ProtoReflect.Descriptor instead.
 func (*SettleUploadRequest) Descriptor() ([]byte, []int) {
-	return file_layout_v1_layout_proto_rawDescGZIP(), []int{78}
+	return file_layout_v1_layout_proto_rawDescGZIP(), []int{80}
 }
 
 func (x *SettleUploadRequest) GetFileId() uint64 {
@@ -5728,7 +5952,7 @@ type SettleUploadResponse struct {
 
 func (x *SettleUploadResponse) Reset() {
 	*x = SettleUploadResponse{}
-	mi := &file_layout_v1_layout_proto_msgTypes[79]
+	mi := &file_layout_v1_layout_proto_msgTypes[81]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5740,7 +5964,7 @@ func (x *SettleUploadResponse) String() string {
 func (*SettleUploadResponse) ProtoMessage() {}
 
 func (x *SettleUploadResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_layout_v1_layout_proto_msgTypes[79]
+	mi := &file_layout_v1_layout_proto_msgTypes[81]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5753,7 +5977,7 @@ func (x *SettleUploadResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SettleUploadResponse.ProtoReflect.Descriptor instead.
 func (*SettleUploadResponse) Descriptor() ([]byte, []int) {
-	return file_layout_v1_layout_proto_rawDescGZIP(), []int{79}
+	return file_layout_v1_layout_proto_rawDescGZIP(), []int{81}
 }
 
 func (x *SettleUploadResponse) GetResult() SettleResult {
@@ -5782,7 +6006,7 @@ type DropHoleUploadsRequest struct {
 
 func (x *DropHoleUploadsRequest) Reset() {
 	*x = DropHoleUploadsRequest{}
-	mi := &file_layout_v1_layout_proto_msgTypes[80]
+	mi := &file_layout_v1_layout_proto_msgTypes[82]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5794,7 +6018,7 @@ func (x *DropHoleUploadsRequest) String() string {
 func (*DropHoleUploadsRequest) ProtoMessage() {}
 
 func (x *DropHoleUploadsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_layout_v1_layout_proto_msgTypes[80]
+	mi := &file_layout_v1_layout_proto_msgTypes[82]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5807,7 +6031,7 @@ func (x *DropHoleUploadsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DropHoleUploadsRequest.ProtoReflect.Descriptor instead.
 func (*DropHoleUploadsRequest) Descriptor() ([]byte, []int) {
-	return file_layout_v1_layout_proto_rawDescGZIP(), []int{80}
+	return file_layout_v1_layout_proto_rawDescGZIP(), []int{82}
 }
 
 func (x *DropHoleUploadsRequest) GetAfterFileId() uint64 {
@@ -5837,7 +6061,7 @@ type DropHoleUploadsResponse struct {
 
 func (x *DropHoleUploadsResponse) Reset() {
 	*x = DropHoleUploadsResponse{}
-	mi := &file_layout_v1_layout_proto_msgTypes[81]
+	mi := &file_layout_v1_layout_proto_msgTypes[83]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5849,7 +6073,7 @@ func (x *DropHoleUploadsResponse) String() string {
 func (*DropHoleUploadsResponse) ProtoMessage() {}
 
 func (x *DropHoleUploadsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_layout_v1_layout_proto_msgTypes[81]
+	mi := &file_layout_v1_layout_proto_msgTypes[83]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5862,7 +6086,7 @@ func (x *DropHoleUploadsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DropHoleUploadsResponse.ProtoReflect.Descriptor instead.
 func (*DropHoleUploadsResponse) Descriptor() ([]byte, []int) {
-	return file_layout_v1_layout_proto_rawDescGZIP(), []int{81}
+	return file_layout_v1_layout_proto_rawDescGZIP(), []int{83}
 }
 
 func (x *DropHoleUploadsResponse) GetDropped() []uint64 {
@@ -5909,7 +6133,7 @@ type GrantLogReaderRequest struct {
 
 func (x *GrantLogReaderRequest) Reset() {
 	*x = GrantLogReaderRequest{}
-	mi := &file_layout_v1_layout_proto_msgTypes[82]
+	mi := &file_layout_v1_layout_proto_msgTypes[84]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5921,7 +6145,7 @@ func (x *GrantLogReaderRequest) String() string {
 func (*GrantLogReaderRequest) ProtoMessage() {}
 
 func (x *GrantLogReaderRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_layout_v1_layout_proto_msgTypes[82]
+	mi := &file_layout_v1_layout_proto_msgTypes[84]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5934,7 +6158,7 @@ func (x *GrantLogReaderRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GrantLogReaderRequest.ProtoReflect.Descriptor instead.
 func (*GrantLogReaderRequest) Descriptor() ([]byte, []int) {
-	return file_layout_v1_layout_proto_rawDescGZIP(), []int{82}
+	return file_layout_v1_layout_proto_rawDescGZIP(), []int{84}
 }
 
 func (x *GrantLogReaderRequest) GetUser() string {
@@ -5974,7 +6198,7 @@ type GrantLogReaderResponse struct {
 
 func (x *GrantLogReaderResponse) Reset() {
 	*x = GrantLogReaderResponse{}
-	mi := &file_layout_v1_layout_proto_msgTypes[83]
+	mi := &file_layout_v1_layout_proto_msgTypes[85]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5986,7 +6210,7 @@ func (x *GrantLogReaderResponse) String() string {
 func (*GrantLogReaderResponse) ProtoMessage() {}
 
 func (x *GrantLogReaderResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_layout_v1_layout_proto_msgTypes[83]
+	mi := &file_layout_v1_layout_proto_msgTypes[85]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5999,7 +6223,7 @@ func (x *GrantLogReaderResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GrantLogReaderResponse.ProtoReflect.Descriptor instead.
 func (*GrantLogReaderResponse) Descriptor() ([]byte, []int) {
-	return file_layout_v1_layout_proto_rawDescGZIP(), []int{83}
+	return file_layout_v1_layout_proto_rawDescGZIP(), []int{85}
 }
 
 func (x *GrantLogReaderResponse) GetCreatedAt() int64 {
@@ -6023,7 +6247,7 @@ type RevokeLogReaderRequest struct {
 
 func (x *RevokeLogReaderRequest) Reset() {
 	*x = RevokeLogReaderRequest{}
-	mi := &file_layout_v1_layout_proto_msgTypes[84]
+	mi := &file_layout_v1_layout_proto_msgTypes[86]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6035,7 +6259,7 @@ func (x *RevokeLogReaderRequest) String() string {
 func (*RevokeLogReaderRequest) ProtoMessage() {}
 
 func (x *RevokeLogReaderRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_layout_v1_layout_proto_msgTypes[84]
+	mi := &file_layout_v1_layout_proto_msgTypes[86]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6048,7 +6272,7 @@ func (x *RevokeLogReaderRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RevokeLogReaderRequest.ProtoReflect.Descriptor instead.
 func (*RevokeLogReaderRequest) Descriptor() ([]byte, []int) {
-	return file_layout_v1_layout_proto_rawDescGZIP(), []int{84}
+	return file_layout_v1_layout_proto_rawDescGZIP(), []int{86}
 }
 
 func (x *RevokeLogReaderRequest) GetUser() string {
@@ -6088,7 +6312,7 @@ type RevokeLogReaderResponse struct {
 
 func (x *RevokeLogReaderResponse) Reset() {
 	*x = RevokeLogReaderResponse{}
-	mi := &file_layout_v1_layout_proto_msgTypes[85]
+	mi := &file_layout_v1_layout_proto_msgTypes[87]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6100,7 +6324,7 @@ func (x *RevokeLogReaderResponse) String() string {
 func (*RevokeLogReaderResponse) ProtoMessage() {}
 
 func (x *RevokeLogReaderResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_layout_v1_layout_proto_msgTypes[85]
+	mi := &file_layout_v1_layout_proto_msgTypes[87]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6113,7 +6337,7 @@ func (x *RevokeLogReaderResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RevokeLogReaderResponse.ProtoReflect.Descriptor instead.
 func (*RevokeLogReaderResponse) Descriptor() ([]byte, []int) {
-	return file_layout_v1_layout_proto_rawDescGZIP(), []int{85}
+	return file_layout_v1_layout_proto_rawDescGZIP(), []int{87}
 }
 
 func (x *RevokeLogReaderResponse) GetRevoked() bool {
@@ -6139,7 +6363,7 @@ type ListLogReadersRequest struct {
 
 func (x *ListLogReadersRequest) Reset() {
 	*x = ListLogReadersRequest{}
-	mi := &file_layout_v1_layout_proto_msgTypes[86]
+	mi := &file_layout_v1_layout_proto_msgTypes[88]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6151,7 +6375,7 @@ func (x *ListLogReadersRequest) String() string {
 func (*ListLogReadersRequest) ProtoMessage() {}
 
 func (x *ListLogReadersRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_layout_v1_layout_proto_msgTypes[86]
+	mi := &file_layout_v1_layout_proto_msgTypes[88]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6164,7 +6388,7 @@ func (x *ListLogReadersRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListLogReadersRequest.ProtoReflect.Descriptor instead.
 func (*ListLogReadersRequest) Descriptor() ([]byte, []int) {
-	return file_layout_v1_layout_proto_rawDescGZIP(), []int{86}
+	return file_layout_v1_layout_proto_rawDescGZIP(), []int{88}
 }
 
 func (x *ListLogReadersRequest) GetUser() string {
@@ -6207,7 +6431,7 @@ type LogReader struct {
 
 func (x *LogReader) Reset() {
 	*x = LogReader{}
-	mi := &file_layout_v1_layout_proto_msgTypes[87]
+	mi := &file_layout_v1_layout_proto_msgTypes[89]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6219,7 +6443,7 @@ func (x *LogReader) String() string {
 func (*LogReader) ProtoMessage() {}
 
 func (x *LogReader) ProtoReflect() protoreflect.Message {
-	mi := &file_layout_v1_layout_proto_msgTypes[87]
+	mi := &file_layout_v1_layout_proto_msgTypes[89]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6232,7 +6456,7 @@ func (x *LogReader) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use LogReader.ProtoReflect.Descriptor instead.
 func (*LogReader) Descriptor() ([]byte, []int) {
-	return file_layout_v1_layout_proto_rawDescGZIP(), []int{87}
+	return file_layout_v1_layout_proto_rawDescGZIP(), []int{89}
 }
 
 func (x *LogReader) GetReader() string {
@@ -6268,7 +6492,7 @@ type ListLogReadersResponse struct {
 
 func (x *ListLogReadersResponse) Reset() {
 	*x = ListLogReadersResponse{}
-	mi := &file_layout_v1_layout_proto_msgTypes[88]
+	mi := &file_layout_v1_layout_proto_msgTypes[90]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6280,7 +6504,7 @@ func (x *ListLogReadersResponse) String() string {
 func (*ListLogReadersResponse) ProtoMessage() {}
 
 func (x *ListLogReadersResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_layout_v1_layout_proto_msgTypes[88]
+	mi := &file_layout_v1_layout_proto_msgTypes[90]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6293,7 +6517,7 @@ func (x *ListLogReadersResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListLogReadersResponse.ProtoReflect.Descriptor instead.
 func (*ListLogReadersResponse) Descriptor() ([]byte, []int) {
-	return file_layout_v1_layout_proto_rawDescGZIP(), []int{88}
+	return file_layout_v1_layout_proto_rawDescGZIP(), []int{90}
 }
 
 func (x *ListLogReadersResponse) GetReaders() []*LogReader {
@@ -6312,7 +6536,7 @@ func (x *ListLogReadersResponse) GetMore() bool {
 
 var File_layout_v1_layout_proto protoreflect.FileDescriptor
 
-const file_layout_v1_layout_proto_rawDesc = "\x0a\x16layout/v1/layout.proto\x12\x09layout.v1\"\x12\x0a\x10GetLayoutRequest\"\xaa\x01\x0a\x11GetLayoutResponse\x12\x14\x0a\x05epoch\x18\x01 \x01(\x04R\x05epoch\x12\x0c\x0a\x01r\x18\x02 \x01(\x0dR\x01r\x12\x1d\x0a\x0achunk_size\x18\x03 \x01(\x03R\x09chunkSize\x12.\x0a\x08segments\x18\x04 \x03(\x0b2\x12.layout.v1.SegmentR\x08segments\x12\"\x0a\x0dmax_file_size\x18\x05 \x01(\x03R\x0bmaxFileSize\"S\x0a\x07Segment\x12\x1b\x0a\x09start_pos\x18\x01 \x01(\x04R\x08startPos\x12+\x0a\x07stripes\x18\x02 \x03(\x0b2\x11.layout.v1.StripeR\x07stripes\"/\x0a\x06Stripe\x12%\x0a\x05nodes\x18\x01 \x03(\x0b2\x0f.layout.v1.NodeR\x05nodes\"n\x0a\x04Node\x12\x1f\x0a\x0bprovider_id\x18\x01 \x01(\x04R\x0aproviderId\x12\x1a\x0a\x08endpoint\x18\x02 \x01(\x09R\x08endpoint\x12)\x0a\x10operator_address\x18\x03 \x01(\x09R\x0foperatorAddress\"\x87\x01\x0a\x11NextTokensRequest\x12\x14\x0a\x05count\x18\x01 \x01(\x0dR\x05count\x12\x17\x0a\x07file_id\x18\x02 \x01(\x04R\x06fileId\x12C\x0a\x0dauthorization\x18\x03 \x01(\x0b2\x1d.layout.v1.RelayAuthorizationR\x0dauthorization\"r\x0a\x12NextTokensResponse\x12\x1b\x0a\x09start_pos\x18\x01 \x01(\x04R\x08startPos\x12\x14\x0a\x05epoch\x18\x02 \x01(\x04R\x05epoch\x12)\x0a\x10write_capability\x18\x03 \x01(\x0cR\x0fwriteCapability\"\xd5\x01\x0a\x07Refusal\x120\x0a\x06reason\x18\x01 \x01(\x0e2\x18.layout.v1.RefusalReasonR\x06reason\x12\x14\x0a\x05retry\x18\x02 \x01(\x08R\x05retry\x12%\x0a\x0eaccount_reason\x18\x03 \x01(\x09R\x0daccountReason\x12\x1b\x0a\x09resets_at\x18\x04 \x01(\x03R\x08resetsAt\x12\x1f\x0a\x0bconsole_url\x18\x05 \x01(\x09R\x0aconsoleUrl\x12\x1d\x0a\x0achanged_at\x18\x06 \x01(\x03R\x09changedAt\"\x81\x02\x0a\x13SubmitUploadRequest\x12\x12\x0a\x04user\x18\x01 \x01(\x09R\x04user\x12\x1b\x0a\x09file_size\x18\x02 \x01(\x03R\x08fileSize\x12\x1b\x0a\x09data_hash\x18\x03 \x01(\x0cR\x08dataHash\x12!\x0a\x0cchunk_hashes\x18\x04 \x01(\x0cR\x0bchunkHashes\x12C\x0a\x0dauthorization\x18\x06 \x01(\x0b2\x1d.layout.v1.RelayAuthorizationR\x0dauthorization\x12\x14\x0a\x05owner\x18\x07 \x01(\x09R\x05owner\x12\x14\x0a\x05label\x18\x08 \x01(\x0cR\x05labelJ\x04\x08\x05\x10\x06R\x02kv\"\xf5\x01\x0a\x12RelayAuthorization\x12\x1b\x0a\x09data_hash\x18\x01 \x01(\x0cR\x08dataHash\x12\x1b\x0a\x09file_size\x18\x02 \x01(\x04R\x08fileSize\x12\x1b\x0a\x09signed_at\x18\x03 \x01(\x04R\x08signedAt\x12\x1c\x0a\x09signature\x18\x04 \x01(\x0cR\x09signature\x12\x14\x0a\x05owner\x18\x05 \x01(\x09R\x05owner\x12\x14\x0a\x05label\x18\x06 \x01(\x0cR\x05label\x12\x18\x0a\x07grantee\x18\x07 \x01(\x09R\x07grantee\x12$\x0a\x0edaily_byte_cap\x18\x08 \x01(\x04R\x0cdailyByteCap\"\x9a\x01\x0a\x09ReadGrant\x12\x1b\x0a\x09data_hash\x18\x01 \x01(\x0cR\x08dataHash\x12\x1b\x0a\x09signed_at\x18\x02 \x01(\x04R\x08signedAt\x12\x1d\x0a\x0aexpires_at\x18\x03 \x01(\x04R\x09expiresAt\x12\x1c\x0a\x09signature\x18\x04 \x01(\x0cR\x09signature\x12\x16\x0a\x06object\x18\x05 \x01(\x08R\x06object\"t\x0a\x0aReadTicket\x12\x1b\x0a\x09start_pos\x18\x01 \x01(\x04R\x08startPos\x12\x14\x0a\x05count\x18\x02 \x01(\x04R\x05count\x12\x14\x0a\x05token\x18\x03 \x01(\x0cR\x05token\x12\x1d\x0a\x0aexpires_at\x18\x04 \x01(\x04R\x09expiresAt\"\xac\x01\x0a\x14SubmitUploadResponse\x12\x17\x0a\x07file_id\x18\x01 \x01(\x04R\x06fileId\x12\x1b\x0a\x09start_pos\x18\x02 \x01(\x04R\x08startPos\x12\x1d\x0a\x0achunk_size\x18\x03 \x01(\x03R\x09chunkSize\x12\x14\x0a\x05dedup\x18\x04 \x01(\x08R\x05dedup\x12)\x0a\x10write_capability\x18\x05 \x01(\x0cR\x0fwriteCapability\"\x93\x01\x0a\x15CompleteUploadRequest\x12\x17\x0a\x07file_id\x18\x01 \x01(\x04R\x06fileId\x12\x1c\x0a\x09positions\x18\x02 \x03(\x04R\x09positions\x12C\x0a\x0dauthorization\x18\x03 \x01(\x0b2\x1d.layout.v1.RelayAuthorizationR\x0dauthorization\"\xc6\x01\x0a\x0cProbeFailure\x12\x1a\x0a\x08position\x18\x01 \x01(\x04R\x08position\x12\x1a\x0a\x08endpoint\x18\x02 \x01(\x09R\x08endpoint\x12\x14\x0a\x05state\x18\x03 \x01(\x09R\x05state\x12 \x0a\x0bunreachable\x18\x04 \x01(\x08R\x0bunreachable\x12!\x0a\x0cepoch_behind\x18\x05 \x01(\x08R\x0bepochBehind\x12#\x0a\x0dhash_mismatch\x18\x06 \x01(\x08R\x0chashMismatch\"|\x0a\x16CompleteUploadResponse\x12-\x0a\x06status\x18\x01 \x01(\x0e2\x15.layout.v1.FileStatusR\x06status\x123\x0a\x08failures\x18\x02 \x03(\x0b2\x17.layout.v1.ProbeFailureR\x08failures\")\x0a\x0eGetFileRequest\x12\x17\x0a\x07file_id\x18\x01 \x01(\x04R\x06fileId\"\x89\x03\x0a\x0fGetFileResponse\x12\x12\x0a\x04user\x18\x01 \x01(\x09R\x04user\x12\x1b\x0a\x09file_size\x18\x02 \x01(\x03R\x08fileSize\x12\x1b\x0a\x09data_hash\x18\x03 \x01(\x0cR\x08dataHash\x12-\x0a\x06status\x18\x04 \x01(\x0e2\x15.layout.v1.FileStatusR\x06status\x12\x1c\x0a\x09positions\x18\x05 \x03(\x04R\x09positions\x12!\x0a\x0cchunk_hashes\x18\x06 \x01(\x0cR\x0bchunkHashes\x12\x1b\x0a\x09start_pos\x18\x07 \x01(\x04R\x08startPos\x12!\x0a\x0csubmitted_at\x18\x08 \x01(\x03R\x0bsubmittedAt\x12!\x0a\x0cavailable_at\x18\x09 \x01(\x03R\x0bavailableAt\x12\x14\x0a\x05owner\x18\x0a \x01(\x09R\x05owner\x12\x14\x0a\x05label\x18\x0b \x01(\x0cR\x05label\x12)\x0a\x10uploader_account\x18\x0c \x01(\x09R\x0fuploaderAccount\"I\x0a\x14GetFileByHashRequest\x12\x1b\x0a\x09data_hash\x18\x01 \x01(\x0cR\x08dataHash\x12\x14\x0a\x05label\x18\x02 \x01(\x0cR\x05label\"r\x0a\x08FileCopy\x12\x17\x0a\x07file_id\x18\x01 \x01(\x04R\x06fileId\x12\x1c\x0a\x09positions\x18\x02 \x03(\x04R\x09positions\x12/\x0a\x07tickets\x18\x03 \x03(\x0b2\x15.layout.v1.ReadTicketR\x07tickets\"\xa3\x01\x0a\x15GetFileByHashResponse\x12\x1b\x0a\x09file_size\x18\x01 \x01(\x03R\x08fileSize\x12\x1d\x0a\x0achunk_size\x18\x02 \x01(\x03R\x09chunkSize\x12!\x0a\x0cchunk_hashes\x18\x03 \x01(\x0cR\x0bchunkHashes\x12+\x0a\x06copies\x18\x04 \x03(\x0b2\x13.layout.v1.FileCopyR\x06copies\"\xa7\x01\x0a\x10ListFilesRequest\x12\x12\x0a\x04user\x18\x01 \x01(\x09R\x04user\x12\x14\x0a\x05limit\x18\x02 \x01(\x0dR\x05limit\x12$\x0a\x0ebefore_file_id\x18\x03 \x01(\x04R\x0cbeforeFileId\x12C\x0a\x0dauthorization\x18\x04 \x01(\x0b2\x1d.layout.v1.RelayAuthorizationR\x0dauthorization\"\xb2\x01\x0a\x0aListedFile\x12\x17\x0a\x07file_id\x18\x01 \x01(\x04R\x06fileId\x12\x1b\x0a\x09data_hash\x18\x02 \x01(\x0cR\x08dataHash\x12\x1b\x0a\x09file_size\x18\x03 \x01(\x03R\x08fileSize\x12!\x0a\x0cavailable_at\x18\x04 \x01(\x03R\x0bavailableAt\x12\x16\x0a\x06public\x18\x05 \x01(\x08R\x06public\x12\x16\x0a\x06object\x18\x06 \x01(\x08R\x06object\"o\x0a\x11ListFilesResponse\x12+\x0a\x05files\x18\x01 \x03(\x0b2\x15.layout.v1.ListedFileR\x05files\x12-\x0a\x13next_before_file_id\x18\x02 \x01(\x04R\x10nextBeforeFileId\"\xc9\x01\x0a\x11DeleteFileRequest\x12\x12\x0a\x04user\x18\x01 \x01(\x09R\x04user\x12\x1b\x0a\x09data_hash\x18\x02 \x01(\x0cR\x08dataHash\x12C\x0a\x0dauthorization\x18\x03 \x01(\x0b2\x1d.layout.v1.RelayAuthorizationR\x0dauthorization\x12\x14\x0a\x05label\x18\x04 \x01(\x0cR\x05label\x12(\x0a\x10expected_file_id\x18\x05 \x01(\x04R\x0eexpectedFileId\"\x87\x01\x0a\x12DeleteFileResponse\x12\x17\x0a\x07file_id\x18\x01 \x01(\x04R\x06fileId\x12\x1d\x0a\x0adeleted_at\x18\x02 \x01(\x03R\x09deletedAt\x12\x1f\x0a\x0bdeleted_now\x18\x03 \x01(\x08R\x0adeletedNow\x12\x18\x0a\x07erasing\x18\x04 \x01(\x04R\x07erasing\"j\x0a\x12ReplaceNodeRequest\x12(\x0a\x10dead_provider_id\x18\x01 \x01(\x04R\x0edeadProviderId\x12*\x0a\x08new_node\x18\x02 \x01(\x0b2\x0f.layout.v1.NodeR\x07newNode\"+\x0a\x13ReplaceNodeResponse\x12\x14\x0a\x05epoch\x18\x01 \x01(\x04R\x05epoch\"@\x0a\x11AddStripesRequest\x12+\x0a\x07stripes\x18\x01 \x03(\x0b2\x11.layout.v1.StripeR\x07stripes\"O\x0a\x12AddStripesResponse\x12\x14\x0a\x05epoch\x18\x01 \x01(\x04R\x05epoch\x12#\x0a\x0dsegment_start\x18\x02 \x01(\x04R\x0csegmentStart\"\x1a\x0a\x18GetReconfigStatusRequest\"\xae\x01\x0a\x11CapacityNodeUsage\x12\x1f\x0a\x0bprovider_id\x18\x01 \x01(\x04R\x0aproviderId\x12\x1a\x0a\x08endpoint\x18\x02 \x01(\x09R\x08endpoint\x12\x1d\x0a\x0aused_bytes\x18\x03 \x01(\x04R\x09usedBytes\x12\x1f\x0a\x0bquota_bytes\x18\x04 \x01(\x04R\x0aquotaBytes\x12\x1c\x0a\x09reachable\x18\x05 \x01(\x08R\x09reachable\"k\x0a\x0fCapacityTrigger\x12\x1f\x0a\x0bprovider_id\x18\x01 \x01(\x04R\x0aproviderId\x12\x14\x0a\x05epoch\x18\x02 \x01(\x04R\x05epoch\x12!\x0a\x0ctriggered_at\x18\x03 \x01(\x03R\x0btriggeredAt\"\xb4\x03\x0a\x19GetReconfigStatusResponse\x12\x14\x0a\x05epoch\x18\x01 \x01(\x04R\x05epoch\x12.\x0a\x05state\x18\x02 \x01(\x0e2\x18.layout.v1.ReconfigStateR\x05state\x12\x1c\x0a\x09operation\x18\x03 \x01(\x09R\x09operation\x12;\x0a\x0anode_usage\x18\x04 \x03(\x0b2\x1c.layout.v1.CapacityNodeUsageR\x09nodeUsage\x12F\x0a\x11last_auto_trigger\x18\x05 \x01(\x0b2\x1a.layout.v1.CapacityTriggerR\x0flastAutoTrigger\x12-\x0a\x12capacity_suspended\x18\x06 \x01(\x08R\x11capacitySuspended\x126\x0a\x0bnode_health\x18\x07 \x03(\x0b2\x15.layout.v1.NodeHealthR\x0anodeHealth\x12G\x0a\x11replacement_holds\x18\x08 \x03(\x0b2\x1a.layout.v1.ReplacementHoldR\x10replacementHolds\"H\x0a\x0fReplacementHold\x12\x1f\x0a\x0bprovider_id\x18\x01 \x01(\x04R\x0aproviderId\x12\x14\x0a\x05until\x18\x02 \x01(\x03R\x05until\"\xab\x01\x0a\x0aNodeHealth\x12\x1f\x0a\x0bprovider_id\x18\x01 \x01(\x04R\x0aproviderId\x12\x1a\x0a\x08endpoint\x18\x02 \x01(\x09R\x08endpoint\x12\x0e\x0a\x02up\x18\x03 \x01(\x08R\x02up\x121\x0a\x14consecutive_failures\x18\x04 \x01(\x0dR\x13consecutiveFailures\x12\x1d\x0a\x0adown_since\x18\x05 \x01(\x03R\x09downSince\"\x17\x0a\x15ResumeReconfigRequest\"|\x0a\x16ResumeReconfigResponse\x12\x14\x0a\x05epoch\x18\x01 \x01(\x04R\x05epoch\x12.\x0a\x05state\x18\x02 \x01(\x0e2\x18.layout.v1.ReconfigStateR\x05state\x12\x1c\x0a\x09operation\x18\x03 \x01(\x09R\x09operation\"\x16\x0a\x14AbortReconfigRequest\"-\x0a\x15AbortReconfigResponse\x12\x14\x0a\x05epoch\x18\x01 \x01(\x04R\x05epoch\"[\x0a\x15UpdateEndpointRequest\x12\x1f\x0a\x0bprovider_id\x18\x01 \x01(\x04R\x0aproviderId\x12!\x0a\x0cnew_endpoint\x18\x02 \x01(\x09R\x0bnewEndpoint\".\x0a\x16UpdateEndpointResponse\x12\x14\x0a\x05epoch\x18\x01 \x01(\x04R\x05epoch\"R\x0a\x13AnnounceNodeRequest\x12\x1f\x0a\x0bprovider_id\x18\x01 \x01(\x04R\x0aproviderId\x12\x1a\x0a\x08endpoint\x18\x02 \x01(\x09R\x08endpoint\"\x16\x0a\x14AnnounceNodeResponse\";\x0a\x18RemoveStandbyNodeRequest\x12\x1f\x0a\x0bprovider_id\x18\x01 \x01(\x04R\x0aproviderId\"5\x0a\x19RemoveStandbyNodeResponse\x12\x18\x0a\x07removed\x18\x01 \x01(\x08R\x07removed\"O\x0a\x16HoldReplacementRequest\x12\x1f\x0a\x0bprovider_id\x18\x01 \x01(\x04R\x0aproviderId\x12\x14\x0a\x05until\x18\x02 \x01(\x03R\x05until\"5\x0a\x17HoldReplacementResponse\x12\x1a\x0a\x08released\x18\x01 \x01(\x08R\x08released\"\xbd\x02\x0a\x1bAuthorizeHotDownloadRequest\x12\x1b\x0a\x09data_hash\x18\x01 \x01(\x0cR\x08dataHash\x12C\x0a\x0dauthorization\x18\x02 \x01(\x0b2\x1d.layout.v1.RelayAuthorizationR\x0dauthorization\x12,\x0a\x12avoid_provider_ids\x18\x03 \x03(\x04R\x10avoidProviderIds\x12*\x0a\x05grant\x18\x04 \x01(\x0b2\x14.layout.v1.ReadGrantR\x05grant\x12\x1f\x0a\x0bobject_list\x18\x05 \x01(\x0cR\x0aobjectList\x12(\x0a\x10owner_account_id\x18\x06 \x01(\x09R\x0eownerAccountId\x12\x17\x0a\x07file_id\x18\x07 \x01(\x04R\x06fileId\"\xe6\x02\x0a\x1cAuthorizeHotDownloadResponse\x12\x1f\x0a\x0bprovider_id\x18\x02 \x01(\x04R\x0aproviderId\x12\x10\x0a\x03url\x18\x03 \x01(\x09R\x03url\x12\x1b\x0a\x09file_size\x18\x04 \x01(\x04R\x08fileSize\x12\x1d\x0a\x0achunk_size\x18\x05 \x01(\x04R\x09chunkSize\x12\x1d\x0a\x0aexpires_at\x18\x06 \x01(\x04R\x09expiresAt\x12\x1b\x0a\x09ticket_id\x18\x07 \x01(\x0cR\x08ticketId\x12\x1b\x0a\x09max_bytes\x18\x0b \x01(\x04R\x08maxBytes\x12\x14\x0a\x05nonce\x18\x0c \x01(\x04R\x05nonce\x12\x16\x0a\x06reader\x18\x0d \x01(\x0cR\x06reader\x12\x1c\x0a\x09signature\x18\x0e \x01(\x0cR\x09signatureJ\x04\x08\x08\x10\x09J\x04\x08\x09\x10\x0aJ\x04\x08\x0a\x10\x0bR\x0aaccount_idR\x0cprincipal_idR\x06key_id\"m\x0a\x12GetStandingRequest\x12\x12\x0a\x04user\x18\x01 \x01(\x09R\x04user\x12C\x0a\x0dauthorization\x18\x02 \x01(\x0b2\x1d.layout.v1.RelayAuthorizationR\x0dauthorization\"\xb2\x02\x0a\x13GetStandingResponse\x12\x1d\x0a\x0aaccount_id\x18\x08 \x01(\x09R\x09accountId\x12!\x0a\x0cprincipal_id\x18\x09 \x01(\x09R\x0bprincipalId\x12\x15\x0a\x06key_id\x18\x0a \x01(\x09R\x05keyId\x12\x18\x0a\x07verdict\x18\x0b \x01(\x09R\x07verdict\x12\x16\x0a\x06reason\x18\x0c \x01(\x09R\x06reason\x12\x1b\x0a\x09resets_at\x18\x0d \x01(\x03R\x08resetsAt\x12.\x0a\x10allowance_micros\x18\x0e \x01(\x03H\x00R\x0fallowanceMicros\x88\x01\x01\x12.\x0a\x05payer\x18\x0f \x01(\x0b2\x18.layout.v1.PayerStandingR\x05payerB\x13\x0a\x11_allowance_micros\"\xad\x01\x0a\x0dPayerStanding\x12\x19\x0a\x08payer_id\x18\x01 \x01(\x09R\x07payerId\x12\x1f\x0a\x0blive_micros\x18\x02 \x01(\x03R\x0aliveMicros\x12)\x0a\x10recurring_micros\x18\x03 \x01(\x03R\x0frecurringMicros\x12\x1f\x0a\x0brunway_secs\x18\x04 \x01(\x03R\x0arunwaySecs\x12\x14\x0a\x05lasts\x18\x05 \x01(\x08R\x05lasts\"\x12\x0a\x10GetPricesRequest\"\xbd\x01\x0a\x11GetPricesResponse\x12!\x0a\x0cwindow_start\x18\x01 \x01(\x03R\x0bwindowStart\x12<\x0a\x1bstorage_micros_per_tib_hour\x18\x02 \x01(\x03R\x17storageMicrosPerTibHour\x12+\x0a\x12hot_micros_per_gib\x18\x03 \x01(\x03R\x0fhotMicrosPerGib\x12\x1a\x0a\x08replicas\x18\x04 \x01(\x0dR\x08replicas\"X\x0a\x0eHotTicketUsage\x12\x1b\x0a\x09ticket_id\x18\x01 \x01(\x0cR\x08ticketId\x12)\x0a\x10cumulative_bytes\x18\x02 \x01(\x04R\x0fcumulativeBytes\"\xd7\x01\x0a\x15ReportHotUsageRequest\x12\x10\x0a\x03url\x18\x01 \x01(\x09R\x03url\x12#\x0a\x0dmax_downloads\x18\x02 \x01(\x0dR\x0cmaxDownloads\x12\x1c\x0a\x09downloads\x18\x03 \x01(\x0dR\x09downloads\x12&\x0a\x0ffree_disk_bytes\x18\x04 \x01(\x04R\x0dfreeDiskBytes\x12/\x0a\x05usage\x18\x05 \x03(\x0b2\x19.layout.v1.HotTicketUsageR\x05usage\x12\x10\x0a\x03now\x18\x06 \x01(\x04R\x03now\"m\x0a\x16ReportHotUsageResponse\x12.\x0a\x13deleted_data_hashes\x18\x01 \x03(\x0cR\x11deletedDataHashes\x12#\x0a\x0drefused_lines\x18\x02 \x01(\x0dR\x0crefusedLines\"8\x0a\x15FilesAvailableRequest\x12\x1f\x0a\x0bdata_hashes\x18\x01 \x03(\x0cR\x0adataHashes\"6\x0a\x16FilesAvailableResponse\x12\x1c\x0a\x09available\x18\x01 \x03(\x08R\x09available\"i\x0a\x15GetReadTicketsRequest\x12\x17\x0a\x07file_id\x18\x01 \x01(\x04R\x06fileId\x12\x1b\x0a\x09data_hash\x18\x02 \x01(\x0cR\x08dataHash\x12\x1a\x0a\x08position\x18\x03 \x01(\x04R\x08position\"I\x0a\x16GetReadTicketsResponse\x12/\x0a\x07tickets\x18\x01 \x03(\x0b2\x15.layout.v1.ReadTicketR\x07tickets\"M\x0a\x11VerifyFileRequest\x12\x17\x0a\x07file_id\x18\x01 \x01(\x04R\x06fileId\x12\x1f\x0a\x0bprovider_id\x18\x02 \x01(\x04R\x0aproviderId\">\x0a\x12VerifyFileResponse\x12\x16\x0a\x06chunks\x18\x01 \x01(\x04R\x06chunks\x12\x10\x0a\x03bad\x18\x02 \x03(\x04R\x03bad\"\xc0\x01\x0a\x18SetFileVisibilityRequest\x12\x12\x0a\x04user\x18\x01 \x01(\x09R\x04user\x12\x1b\x0a\x09data_hash\x18\x02 \x01(\x0cR\x08dataHash\x12\x16\x0a\x06public\x18\x03 \x01(\x08R\x06public\x12\x16\x0a\x06object\x18\x04 \x01(\x08R\x06object\x12C\x0a\x0dauthorization\x18\x05 \x01(\x0b2\x1d.layout.v1.RelayAuthorizationR\x0dauthorization\"\x83\x01\x0a\x19SetFileVisibilityResponse\x12\x17\x0a\x07file_id\x18\x01 \x01(\x04R\x06fileId\x12\x16\x0a\x06public\x18\x02 \x01(\x08R\x06public\x12\x16\x0a\x06object\x18\x03 \x01(\x08R\x06object\x12\x1d\x0a\x0aaccount_id\x18\x04 \x01(\x09R\x09accountId\"\x8c\x01\x0a\x14EndReadGrantsRequest\x12\x12\x0a\x04user\x18\x01 \x01(\x09R\x04user\x12\x1b\x0a\x09data_hash\x18\x02 \x01(\x0cR\x08dataHash\x12C\x0a\x0dauthorization\x18\x03 \x01(\x0b2\x1d.layout.v1.RelayAuthorizationR\x0dauthorization\"U\x0a\x15EndReadGrantsResponse\x12\x17\x0a\x07file_id\x18\x01 \x01(\x04R\x06fileId\x12#\x0a\x0dgrants_cutoff\x18\x02 \x01(\x03R\x0cgrantsCutoff\"\xc3\x01\x0a\x12GrantUploadRequest\x12\x12\x0a\x04user\x18\x01 \x01(\x09R\x04user\x12\x18\x0a\x07grantee\x18\x02 \x01(\x09R\x07grantee\x12\x14\x0a\x05label\x18\x03 \x01(\x0cR\x05label\x12$\x0a\x0edaily_byte_cap\x18\x04 \x01(\x04R\x0cdailyByteCap\x12C\x0a\x0dauthorization\x18\x05 \x01(\x0b2\x1d.layout.v1.RelayAuthorizationR\x0dauthorization\"4\x0a\x13GrantUploadResponse\x12\x1d\x0a\x0acreated_at\x18\x01 \x01(\x03R\x09createdAt\"\x9e\x01\x0a\x13RevokeUploadRequest\x12\x12\x0a\x04user\x18\x01 \x01(\x09R\x04user\x12\x18\x0a\x07grantee\x18\x02 \x01(\x09R\x07grantee\x12\x14\x0a\x05label\x18\x03 \x01(\x0cR\x05label\x12C\x0a\x0dauthorization\x18\x04 \x01(\x0b2\x1d.layout.v1.RelayAuthorizationR\x0dauthorization\"0\x0a\x14RevokeUploadResponse\x12\x18\x0a\x07revoked\x18\x01 \x01(\x08R\x07revoked\"\xb8\x01\x0a\x17ListUploadGrantsRequest\x12\x12\x0a\x04user\x18\x01 \x01(\x09R\x04user\x12#\x0a\x0dafter_grantee\x18\x02 \x01(\x09R\x0cafterGrantee\x12\x1f\x0a\x0bafter_label\x18\x03 \x01(\x0cR\x0aafterLabel\x12C\x0a\x0dauthorization\x18\x04 \x01(\x0b2\x1d.layout.v1.RelayAuthorizationR\x0dauthorization\"\xa1\x01\x0a\x0bUploadGrant\x12\x18\x0a\x07grantee\x18\x01 \x01(\x09R\x07grantee\x12\x14\x0a\x05label\x18\x02 \x01(\x0cR\x05label\x12$\x0a\x0edaily_byte_cap\x18\x03 \x01(\x04R\x0cdailyByteCap\x12\x1d\x0a\x0acreated_at\x18\x04 \x01(\x03R\x09createdAt\x12\x1d\x0a\x0aused_today\x18\x05 \x01(\x04R\x09usedToday\"^\x0a\x18ListUploadGrantsResponse\x12.\x0a\x06grants\x18\x01 \x03(\x0b2\x16.layout.v1.UploadGrantR\x06grants\x12\x12\x0a\x04more\x18\x02 \x01(\x08R\x04more\"\xd4\x01\x0a\x12ListUploadsRequest\x12\x12\x0a\x04user\x18\x01 \x01(\x09R\x04user\x12\x14\x0a\x05owner\x18\x02 \x01(\x09R\x05owner\x12\x14\x0a\x05label\x18\x03 \x01(\x0cR\x05label\x12#\x0a\x0dfrom_position\x18\x04 \x01(\x04R\x0cfromPosition\x12\x14\x0a\x05limit\x18\x05 \x01(\x0dR\x05limit\x12C\x0a\x0dauthorization\x18\x06 \x01(\x0b2\x1d.layout.v1.RelayAuthorizationR\x0dauthorization\"\xd2\x02\x0a\x0cListedUpload\x12\x17\x0a\x07file_id\x18\x01 \x01(\x04R\x06fileId\x12\x1b\x0a\x09start_pos\x18\x02 \x01(\x04R\x08startPos\x12-\x0a\x06status\x18\x03 \x01(\x0e2\x15.layout.v1.FileStatusR\x06status\x12)\x0a\x10uploader_account\x18\x04 \x01(\x09R\x0fuploaderAccount\x12!\x0a\x0cuploader_key\x18\x05 \x01(\x09R\x0buploaderKey\x12\x1b\x0a\x09file_size\x18\x06 \x01(\x03R\x08fileSize\x12\x1b\x0a\x09data_hash\x18\x07 \x01(\x0cR\x08dataHash\x12!\x0a\x0cchunk_hashes\x18\x08 \x01(\x0cR\x0bchunkHashes\x12!\x0a\x0csubmitted_at\x18\x09 \x01(\x03R\x0bsubmittedAtJ\x04\x08\x0a\x10\x0bR\x09positions\"\xe8\x01\x0a\x13ListUploadsResponse\x121\x0a\x07uploads\x18\x01 \x03(\x0b2\x17.layout.v1.ListedUploadR\x07uploads\x12)\x0a\x10complete_through\x18\x02 \x01(\x04R\x0fcompleteThrough\x12+\x0a\x05state\x18\x03 \x01(\x0e2\x15.layout.v1.OwnerStateR\x05state\x12%\x0a\x0eerased_through\x18\x04 \x01(\x04R\x0derasedThrough\x12\x1f\x0a\x0bregistry_id\x18\x05 \x01(\x0cR\x0aregistryId\"B\x0a\x13SettleUploadRequest\x12\x17\x0a\x07file_id\x18\x01 \x01(\x04R\x06fileId\x12\x12\x0a\x04user\x18\x02 \x01(\x09R\x04user\"`\x0a\x14SettleUploadResponse\x12/\x0a\x06result\x18\x01 \x01(\x0e2\x17.layout.v1.SettleResultR\x06result\x12\x17\x0a\x07wait_ms\x18\x02 \x01(\x04R\x06waitMs\"R\x0a\x16DropHoleUploadsRequest\x12\"\x0a\x0dafter_file_id\x18\x01 \x01(\x04R\x0bafterFileId\x12\x14\x0a\x05limit\x18\x02 \x01(\x0dR\x05limit\"\x90\x01\x0a\x17DropHoleUploadsResponse\x12\x18\x0a\x07dropped\x18\x01 \x03(\x04R\x07dropped\x12\x1a\x0a\x08unprobed\x18\x02 \x03(\x04R\x08unprobed\x12+\x0a\x12next_after_file_id\x18\x03 \x01(\x04R\x0fnextAfterFileId\x12\x12\x0a\x04done\x18\x04 \x01(\x08R\x04done\"\x9e\x01\x0a\x15GrantLogReaderRequest\x12\x12\x0a\x04user\x18\x01 \x01(\x09R\x04user\x12\x16\x0a\x06reader\x18\x02 \x01(\x09R\x06reader\x12\x14\x0a\x05label\x18\x03 \x01(\x0cR\x05label\x12C\x0a\x0dauthorization\x18\x04 \x01(\x0b2\x1d.layout.v1.RelayAuthorizationR\x0dauthorization\"7\x0a\x16GrantLogReaderResponse\x12\x1d\x0a\x0acreated_at\x18\x01 \x01(\x03R\x09createdAt\"\x9f\x01\x0a\x16RevokeLogReaderRequest\x12\x12\x0a\x04user\x18\x01 \x01(\x09R\x04user\x12\x16\x0a\x06reader\x18\x02 \x01(\x09R\x06reader\x12\x14\x0a\x05label\x18\x03 \x01(\x0cR\x05label\x12C\x0a\x0dauthorization\x18\x04 \x01(\x0b2\x1d.layout.v1.RelayAuthorizationR\x0dauthorization\"3\x0a\x17RevokeLogReaderResponse\x12\x18\x0a\x07revoked\x18\x01 \x01(\x08R\x07revoked\"\xb4\x01\x0a\x15ListLogReadersRequest\x12\x12\x0a\x04user\x18\x01 \x01(\x09R\x04user\x12!\x0a\x0cafter_reader\x18\x02 \x01(\x09R\x0bafterReader\x12\x1f\x0a\x0bafter_label\x18\x03 \x01(\x0cR\x0aafterLabel\x12C\x0a\x0dauthorization\x18\x04 \x01(\x0b2\x1d.layout.v1.RelayAuthorizationR\x0dauthorization\"X\x0a\x09LogReader\x12\x16\x0a\x06reader\x18\x01 \x01(\x09R\x06reader\x12\x14\x0a\x05label\x18\x02 \x01(\x0cR\x05label\x12\x1d\x0a\x0acreated_at\x18\x03 \x01(\x03R\x09createdAt\"\\\x0a\x16ListLogReadersResponse\x12.\x0a\x07readers\x18\x01 \x03(\x0b2\x14.layout.v1.LogReaderR\x07readers\x12\x12\x0a\x04more\x18\x02 \x01(\x08R\x04more*\xa2\x08\x0a\x0dRefusalReason\x12\x1e\x0a\x1aREFUSAL_REASON_UNSPECIFIED\x10\x00\x12#\x0a\x1fREFUSAL_REASON_RECONFIG_PENDING\x10\x01\x12\x1e\x0a\x1aREFUSAL_REASON_STRIPE_DOWN\x10\x02\x12\x1f\x0a\x1bREFUSAL_REASON_RETRY_BUDGET\x10\x03\x12\x1e\x0a\x1aREFUSAL_REASON_PENDING_CAP\x10\x04\x12(\x0a$REFUSAL_REASON_AUTHORIZATION_MISSING\x10\x10\x12(\x0a$REFUSAL_REASON_AUTHORIZATION_INVALID\x10\x11\x12(\x0a$REFUSAL_REASON_AUTHORIZATION_EXPIRED\x10\x12\x12)\x0a%REFUSAL_REASON_AUTHORIZATION_MISMATCH\x10\x13\x12\x1e\x0a\x1aREFUSAL_REASON_NO_HOT_NODE\x10\x14\x12\x1a\x0a\x16REFUSAL_REASON_ACCOUNT\x10\x15\x12%\x0a!REFUSAL_REASON_READ_GRANT_INVALID\x10\x16\x12%\x0a!REFUSAL_REASON_READ_GRANT_EXPIRED\x10\x17\x12#\x0a\x1fREFUSAL_REASON_OWNER_CANNOT_PAY\x10\x18\x12\x1b\x0a\x17REFUSAL_REASON_HOT_BUSY\x10\x19\x12\"\x0a\x1eREFUSAL_REASON_NO_UPLOAD_GRANT\x10\x1e\x12#\x0a\x1fREFUSAL_REASON_UPLOAD_GRANT_CAP\x10\x1f\x12#\x0a\x1fREFUSAL_REASON_NOT_A_LOG_READER\x10 \"\x04\x08\x05\x10\x05\"\x04\x08\x06\x10\x06\"\x04\x08\x08\x10\x08\"\x04\x08\x09\x10\x09\"\x04\x08\x0c\x10\x0f\"\x04\x08\x1a\x10\x1d*\x1cREFUSAL_REASON_KV_RECORD_CAP*\x1dREFUSAL_REASON_STREAM_UNKNOWN*\x1dREFUSAL_REASON_STREAM_DROPPED*\x1bREFUSAL_REASON_NOT_A_WRITER*!REFUSAL_REASON_RECORD_UNAVAILABLE*\x1dREFUSAL_REASON_FORMAT_VERSION*\x1aREFUSAL_REASON_DECLARATION*\x17REFUSAL_REASON_RELEASED*\x1bREFUSAL_REASON_KV_READ_RATE*\x1aREFUSAL_REASON_ACL_VERSION*\x17REFUSAL_REASON_KV_LEVEL*\"REFUSAL_REASON_TRANSACTION_SETTLED*]\x0a\x0aFileStatus\x12\x1b\x0a\x17FILE_STATUS_UNSPECIFIED\x10\x00\x12\x17\x0a\x13FILE_STATUS_PENDING\x10\x01\x12\x19\x0a\x15FILE_STATUS_AVAILABLE\x10\x02*\x87\x01\x0a\x0dReconfigState\x12\x1e\x0a\x1aRECONFIG_STATE_UNSPECIFIED\x10\x00\x12\x19\x0a\x15RECONFIG_STATE_ACTIVE\x10\x01\x12\x1a\x0a\x16RECONFIG_STATE_SEALING\x10\x02\x12\x1f\x0a\x1bRECONFIG_STATE_TRANSFERRING\x10\x03*s\x0a\x0aOwnerState\x12\x1b\x0a\x17OWNER_STATE_UNSPECIFIED\x10\x00\x12\x16\x0a\x12OWNER_STATE_ACTIVE\x10\x01\x12\x17\x0a\x13OWNER_STATE_CLOSING\x10\x02\x12\x17\x0a\x13OWNER_STATE_ERASING\x10\x03*\x9b\x01\x0a\x0cSettleResult\x12\x1d\x0a\x19SETTLE_RESULT_UNSPECIFIED\x10\x00\x12\x1b\x0a\x17SETTLE_RESULT_AVAILABLE\x10\x01\x12\x1a\x0a\x16SETTLE_RESULT_RELEASED\x10\x02\x12\x1b\x0a\x17SETTLE_RESULT_TOO_YOUNG\x10\x03\x12\x16\x0a\x12SETTLE_RESULT_GONE\x10\x042\xf9\x16\x0a\x0dLayoutService\x12F\x0a\x09GetLayout\x12\x1b.layout.v1.GetLayoutRequest\x1a\x1c.layout.v1.GetLayoutResponse\x12I\x0a\x0aNextTokens\x12\x1c.layout.v1.NextTokensRequest\x1a\x1d.layout.v1.NextTokensResponse\x12O\x0a\x0cSubmitUpload\x12\x1e.layout.v1.SubmitUploadRequest\x1a\x1f.layout.v1.SubmitUploadResponse\x12U\x0a\x0eCompleteUpload\x12 .layout.v1.CompleteUploadRequest\x1a!.layout.v1.CompleteUploadResponse\x12@\x0a\x07GetFile\x12\x19.layout.v1.GetFileRequest\x1a\x1a.layout.v1.GetFileResponse\x12R\x0a\x0dGetFileByHash\x12\x1f.layout.v1.GetFileByHashRequest\x1a .layout.v1.GetFileByHashResponse\x12F\x0a\x09ListFiles\x12\x1b.layout.v1.ListFilesRequest\x1a\x1c.layout.v1.ListFilesResponse\x12I\x0a\x0aDeleteFile\x12\x1c.layout.v1.DeleteFileRequest\x1a\x1d.layout.v1.DeleteFileResponse\x12L\x0a\x0bReplaceNode\x12\x1d.layout.v1.ReplaceNodeRequest\x1a\x1e.layout.v1.ReplaceNodeResponse\x12I\x0a\x0aAddStripes\x12\x1c.layout.v1.AddStripesRequest\x1a\x1d.layout.v1.AddStripesResponse\x12^\x0a\x11GetReconfigStatus\x12#.layout.v1.GetReconfigStatusRequest\x1a$.layout.v1.GetReconfigStatusResponse\x12U\x0a\x0eResumeReconfig\x12 .layout.v1.ResumeReconfigRequest\x1a!.layout.v1.ResumeReconfigResponse\x12R\x0a\x0dAbortReconfig\x12\x1f.layout.v1.AbortReconfigRequest\x1a .layout.v1.AbortReconfigResponse\x12U\x0a\x0eUpdateEndpoint\x12 .layout.v1.UpdateEndpointRequest\x1a!.layout.v1.UpdateEndpointResponse\x12O\x0a\x0cAnnounceNode\x12\x1e.layout.v1.AnnounceNodeRequest\x1a\x1f.layout.v1.AnnounceNodeResponse\x12^\x0a\x11RemoveStandbyNode\x12#.layout.v1.RemoveStandbyNodeRequest\x1a$.layout.v1.RemoveStandbyNodeResponse\x12X\x0a\x0fHoldReplacement\x12!.layout.v1.HoldReplacementRequest\x1a\".layout.v1.HoldReplacementResponse\x12g\x0a\x14AuthorizeHotDownload\x12&.layout.v1.AuthorizeHotDownloadRequest\x1a'.layout.v1.AuthorizeHotDownloadResponse\x12L\x0a\x0bGetStanding\x12\x1d.layout.v1.GetStandingRequest\x1a\x1e.layout.v1.GetStandingResponse\x12U\x0a\x0eReportHotUsage\x12 .layout.v1.ReportHotUsageRequest\x1a!.layout.v1.ReportHotUsageResponse\x12U\x0a\x0eFilesAvailable\x12 .layout.v1.FilesAvailableRequest\x1a!.layout.v1.FilesAvailableResponse\x12F\x0a\x09GetPrices\x12\x1b.layout.v1.GetPricesRequest\x1a\x1c.layout.v1.GetPricesResponse\x12U\x0a\x0eGetReadTickets\x12 .layout.v1.GetReadTicketsRequest\x1a!.layout.v1.GetReadTicketsResponse\x12I\x0a\x0aVerifyFile\x12\x1c.layout.v1.VerifyFileRequest\x1a\x1d.layout.v1.VerifyFileResponse\x12^\x0a\x11SetFileVisibility\x12#.layout.v1.SetFileVisibilityRequest\x1a$.layout.v1.SetFileVisibilityResponse\x12R\x0a\x0dEndReadGrants\x12\x1f.layout.v1.EndReadGrantsRequest\x1a .layout.v1.EndReadGrantsResponse\x12L\x0a\x0bGrantUpload\x12\x1d.layout.v1.GrantUploadRequest\x1a\x1e.layout.v1.GrantUploadResponse\x12O\x0a\x0cRevokeUpload\x12\x1e.layout.v1.RevokeUploadRequest\x1a\x1f.layout.v1.RevokeUploadResponse\x12[\x0a\x10ListUploadGrants\x12\".layout.v1.ListUploadGrantsRequest\x1a#.layout.v1.ListUploadGrantsResponse\x12L\x0a\x0bListUploads\x12\x1d.layout.v1.ListUploadsRequest\x1a\x1e.layout.v1.ListUploadsResponse\x12O\x0a\x0cSettleUpload\x12\x1e.layout.v1.SettleUploadRequest\x1a\x1f.layout.v1.SettleUploadResponse\x12X\x0a\x0fDropHoleUploads\x12!.layout.v1.DropHoleUploadsRequest\x1a\".layout.v1.DropHoleUploadsResponse\x12U\x0a\x0eGrantLogReader\x12 .layout.v1.GrantLogReaderRequest\x1a!.layout.v1.GrantLogReaderResponse\x12X\x0a\x0fRevokeLogReader\x12!.layout.v1.RevokeLogReaderRequest\x1a\".layout.v1.RevokeLogReaderResponse\x12U\x0a\x0eListLogReaders\x12 .layout.v1.ListLogReadersRequest\x1a!.layout.v1.ListLogReadersResponseBYZWgithub.com/0gfoundation/0g-storage-v2-sdk/0g-storage-common/proto/gen/layoutv1;layoutv1b\x06proto3"
+const file_layout_v1_layout_proto_rawDesc = "\x0a\x16layout/v1/layout.proto\x12\x09layout.v1\"\x12\x0a\x10GetLayoutRequest\"\xaa\x01\x0a\x11GetLayoutResponse\x12\x14\x0a\x05epoch\x18\x01 \x01(\x04R\x05epoch\x12\x0c\x0a\x01r\x18\x02 \x01(\x0dR\x01r\x12\x1d\x0a\x0achunk_size\x18\x03 \x01(\x03R\x09chunkSize\x12.\x0a\x08segments\x18\x04 \x03(\x0b2\x12.layout.v1.SegmentR\x08segments\x12\"\x0a\x0dmax_file_size\x18\x05 \x01(\x03R\x0bmaxFileSize\"S\x0a\x07Segment\x12\x1b\x0a\x09start_pos\x18\x01 \x01(\x04R\x08startPos\x12+\x0a\x07stripes\x18\x02 \x03(\x0b2\x11.layout.v1.StripeR\x07stripes\"/\x0a\x06Stripe\x12%\x0a\x05nodes\x18\x01 \x03(\x0b2\x0f.layout.v1.NodeR\x05nodes\"n\x0a\x04Node\x12\x1f\x0a\x0bprovider_id\x18\x01 \x01(\x04R\x0aproviderId\x12\x1a\x0a\x08endpoint\x18\x02 \x01(\x09R\x08endpoint\x12)\x0a\x10operator_address\x18\x03 \x01(\x09R\x0foperatorAddress\"\x87\x01\x0a\x11NextTokensRequest\x12\x14\x0a\x05count\x18\x01 \x01(\x0dR\x05count\x12\x17\x0a\x07file_id\x18\x02 \x01(\x04R\x06fileId\x12C\x0a\x0dauthorization\x18\x03 \x01(\x0b2\x1d.layout.v1.RelayAuthorizationR\x0dauthorization\"r\x0a\x12NextTokensResponse\x12\x1b\x0a\x09start_pos\x18\x01 \x01(\x04R\x08startPos\x12\x14\x0a\x05epoch\x18\x02 \x01(\x04R\x05epoch\x12)\x0a\x10write_capability\x18\x03 \x01(\x0cR\x0fwriteCapability\"\xd5\x01\x0a\x07Refusal\x120\x0a\x06reason\x18\x01 \x01(\x0e2\x18.layout.v1.RefusalReasonR\x06reason\x12\x14\x0a\x05retry\x18\x02 \x01(\x08R\x05retry\x12%\x0a\x0eaccount_reason\x18\x03 \x01(\x09R\x0daccountReason\x12\x1b\x0a\x09resets_at\x18\x04 \x01(\x03R\x08resetsAt\x12\x1f\x0a\x0bconsole_url\x18\x05 \x01(\x09R\x0aconsoleUrl\x12\x1d\x0a\x0achanged_at\x18\x06 \x01(\x03R\x09changedAt\"\x81\x02\x0a\x13SubmitUploadRequest\x12\x12\x0a\x04user\x18\x01 \x01(\x09R\x04user\x12\x1b\x0a\x09file_size\x18\x02 \x01(\x03R\x08fileSize\x12\x1b\x0a\x09data_hash\x18\x03 \x01(\x0cR\x08dataHash\x12!\x0a\x0cchunk_hashes\x18\x04 \x01(\x0cR\x0bchunkHashes\x12C\x0a\x0dauthorization\x18\x06 \x01(\x0b2\x1d.layout.v1.RelayAuthorizationR\x0dauthorization\x12\x14\x0a\x05owner\x18\x07 \x01(\x09R\x05owner\x12\x14\x0a\x05label\x18\x08 \x01(\x0cR\x05labelJ\x04\x08\x05\x10\x06R\x02kv\"\x8e\x02\x0a\x12RelayAuthorization\x12\x1b\x0a\x09data_hash\x18\x01 \x01(\x0cR\x08dataHash\x12\x1b\x0a\x09file_size\x18\x02 \x01(\x04R\x08fileSize\x12\x1b\x0a\x09signed_at\x18\x03 \x01(\x04R\x08signedAt\x12\x1c\x0a\x09signature\x18\x04 \x01(\x0cR\x09signature\x12\x14\x0a\x05owner\x18\x05 \x01(\x09R\x05owner\x12\x14\x0a\x05label\x18\x06 \x01(\x0cR\x05label\x12\x18\x0a\x07grantee\x18\x07 \x01(\x09R\x07grantee\x12$\x0a\x0edaily_byte_cap\x18\x08 \x01(\x04R\x0cdailyByteCap\x12\x17\x0a\x07paid_by\x18\x09 \x01(\x09R\x06paidBy\"\x9a\x01\x0a\x09ReadGrant\x12\x1b\x0a\x09data_hash\x18\x01 \x01(\x0cR\x08dataHash\x12\x1b\x0a\x09signed_at\x18\x02 \x01(\x04R\x08signedAt\x12\x1d\x0a\x0aexpires_at\x18\x03 \x01(\x04R\x09expiresAt\x12\x1c\x0a\x09signature\x18\x04 \x01(\x0cR\x09signature\x12\x16\x0a\x06object\x18\x05 \x01(\x08R\x06object\"t\x0a\x0aReadTicket\x12\x1b\x0a\x09start_pos\x18\x01 \x01(\x04R\x08startPos\x12\x14\x0a\x05count\x18\x02 \x01(\x04R\x05count\x12\x14\x0a\x05token\x18\x03 \x01(\x0cR\x05token\x12\x1d\x0a\x0aexpires_at\x18\x04 \x01(\x04R\x09expiresAt\"\xac\x01\x0a\x14SubmitUploadResponse\x12\x17\x0a\x07file_id\x18\x01 \x01(\x04R\x06fileId\x12\x1b\x0a\x09start_pos\x18\x02 \x01(\x04R\x08startPos\x12\x1d\x0a\x0achunk_size\x18\x03 \x01(\x03R\x09chunkSize\x12\x14\x0a\x05dedup\x18\x04 \x01(\x08R\x05dedup\x12)\x0a\x10write_capability\x18\x05 \x01(\x0cR\x0fwriteCapability\"\x93\x01\x0a\x15CompleteUploadRequest\x12\x17\x0a\x07file_id\x18\x01 \x01(\x04R\x06fileId\x12\x1c\x0a\x09positions\x18\x02 \x03(\x04R\x09positions\x12C\x0a\x0dauthorization\x18\x03 \x01(\x0b2\x1d.layout.v1.RelayAuthorizationR\x0dauthorization\"\xc6\x01\x0a\x0cProbeFailure\x12\x1a\x0a\x08position\x18\x01 \x01(\x04R\x08position\x12\x1a\x0a\x08endpoint\x18\x02 \x01(\x09R\x08endpoint\x12\x14\x0a\x05state\x18\x03 \x01(\x09R\x05state\x12 \x0a\x0bunreachable\x18\x04 \x01(\x08R\x0bunreachable\x12!\x0a\x0cepoch_behind\x18\x05 \x01(\x08R\x0bepochBehind\x12#\x0a\x0dhash_mismatch\x18\x06 \x01(\x08R\x0chashMismatch\"|\x0a\x16CompleteUploadResponse\x12-\x0a\x06status\x18\x01 \x01(\x0e2\x15.layout.v1.FileStatusR\x06status\x123\x0a\x08failures\x18\x02 \x03(\x0b2\x17.layout.v1.ProbeFailureR\x08failures\")\x0a\x0eGetFileRequest\x12\x17\x0a\x07file_id\x18\x01 \x01(\x04R\x06fileId\"\x89\x03\x0a\x0fGetFileResponse\x12\x12\x0a\x04user\x18\x01 \x01(\x09R\x04user\x12\x1b\x0a\x09file_size\x18\x02 \x01(\x03R\x08fileSize\x12\x1b\x0a\x09data_hash\x18\x03 \x01(\x0cR\x08dataHash\x12-\x0a\x06status\x18\x04 \x01(\x0e2\x15.layout.v1.FileStatusR\x06status\x12\x1c\x0a\x09positions\x18\x05 \x03(\x04R\x09positions\x12!\x0a\x0cchunk_hashes\x18\x06 \x01(\x0cR\x0bchunkHashes\x12\x1b\x0a\x09start_pos\x18\x07 \x01(\x04R\x08startPos\x12!\x0a\x0csubmitted_at\x18\x08 \x01(\x03R\x0bsubmittedAt\x12!\x0a\x0cavailable_at\x18\x09 \x01(\x03R\x0bavailableAt\x12\x14\x0a\x05owner\x18\x0a \x01(\x09R\x05owner\x12\x14\x0a\x05label\x18\x0b \x01(\x0cR\x05label\x12)\x0a\x10uploader_account\x18\x0c \x01(\x09R\x0fuploaderAccount\"I\x0a\x14GetFileByHashRequest\x12\x1b\x0a\x09data_hash\x18\x01 \x01(\x0cR\x08dataHash\x12\x14\x0a\x05label\x18\x02 \x01(\x0cR\x05label\"r\x0a\x08FileCopy\x12\x17\x0a\x07file_id\x18\x01 \x01(\x04R\x06fileId\x12\x1c\x0a\x09positions\x18\x02 \x03(\x04R\x09positions\x12/\x0a\x07tickets\x18\x03 \x03(\x0b2\x15.layout.v1.ReadTicketR\x07tickets\"\xa3\x01\x0a\x15GetFileByHashResponse\x12\x1b\x0a\x09file_size\x18\x01 \x01(\x03R\x08fileSize\x12\x1d\x0a\x0achunk_size\x18\x02 \x01(\x03R\x09chunkSize\x12!\x0a\x0cchunk_hashes\x18\x03 \x01(\x0cR\x0bchunkHashes\x12+\x0a\x06copies\x18\x04 \x03(\x0b2\x13.layout.v1.FileCopyR\x06copies\"\xa7\x01\x0a\x10ListFilesRequest\x12\x12\x0a\x04user\x18\x01 \x01(\x09R\x04user\x12\x14\x0a\x05limit\x18\x02 \x01(\x0dR\x05limit\x12$\x0a\x0ebefore_file_id\x18\x03 \x01(\x04R\x0cbeforeFileId\x12C\x0a\x0dauthorization\x18\x04 \x01(\x0b2\x1d.layout.v1.RelayAuthorizationR\x0dauthorization\"\xcb\x01\x0a\x0aListedFile\x12\x17\x0a\x07file_id\x18\x01 \x01(\x04R\x06fileId\x12\x1b\x0a\x09data_hash\x18\x02 \x01(\x0cR\x08dataHash\x12\x1b\x0a\x09file_size\x18\x03 \x01(\x03R\x08fileSize\x12!\x0a\x0cavailable_at\x18\x04 \x01(\x03R\x0bavailableAt\x12\x16\x0a\x06public\x18\x05 \x01(\x08R\x06public\x12\x16\x0a\x06object\x18\x06 \x01(\x08R\x06object\x12\x17\x0a\x07paid_by\x18\x07 \x01(\x09R\x06paidBy\"o\x0a\x11ListFilesResponse\x12+\x0a\x05files\x18\x01 \x03(\x0b2\x15.layout.v1.ListedFileR\x05files\x12-\x0a\x13next_before_file_id\x18\x02 \x01(\x04R\x10nextBeforeFileId\"\xc9\x01\x0a\x11DeleteFileRequest\x12\x12\x0a\x04user\x18\x01 \x01(\x09R\x04user\x12\x1b\x0a\x09data_hash\x18\x02 \x01(\x0cR\x08dataHash\x12C\x0a\x0dauthorization\x18\x03 \x01(\x0b2\x1d.layout.v1.RelayAuthorizationR\x0dauthorization\x12\x14\x0a\x05label\x18\x04 \x01(\x0cR\x05label\x12(\x0a\x10expected_file_id\x18\x05 \x01(\x04R\x0eexpectedFileId\"\x87\x01\x0a\x12DeleteFileResponse\x12\x17\x0a\x07file_id\x18\x01 \x01(\x04R\x06fileId\x12\x1d\x0a\x0adeleted_at\x18\x02 \x01(\x03R\x09deletedAt\x12\x1f\x0a\x0bdeleted_now\x18\x03 \x01(\x08R\x0adeletedNow\x12\x18\x0a\x07erasing\x18\x04 \x01(\x04R\x07erasing\"j\x0a\x12ReplaceNodeRequest\x12(\x0a\x10dead_provider_id\x18\x01 \x01(\x04R\x0edeadProviderId\x12*\x0a\x08new_node\x18\x02 \x01(\x0b2\x0f.layout.v1.NodeR\x07newNode\"+\x0a\x13ReplaceNodeResponse\x12\x14\x0a\x05epoch\x18\x01 \x01(\x04R\x05epoch\"@\x0a\x11AddStripesRequest\x12+\x0a\x07stripes\x18\x01 \x03(\x0b2\x11.layout.v1.StripeR\x07stripes\"O\x0a\x12AddStripesResponse\x12\x14\x0a\x05epoch\x18\x01 \x01(\x04R\x05epoch\x12#\x0a\x0dsegment_start\x18\x02 \x01(\x04R\x0csegmentStart\"\x1a\x0a\x18GetReconfigStatusRequest\"\xae\x01\x0a\x11CapacityNodeUsage\x12\x1f\x0a\x0bprovider_id\x18\x01 \x01(\x04R\x0aproviderId\x12\x1a\x0a\x08endpoint\x18\x02 \x01(\x09R\x08endpoint\x12\x1d\x0a\x0aused_bytes\x18\x03 \x01(\x04R\x09usedBytes\x12\x1f\x0a\x0bquota_bytes\x18\x04 \x01(\x04R\x0aquotaBytes\x12\x1c\x0a\x09reachable\x18\x05 \x01(\x08R\x09reachable\"k\x0a\x0fCapacityTrigger\x12\x1f\x0a\x0bprovider_id\x18\x01 \x01(\x04R\x0aproviderId\x12\x14\x0a\x05epoch\x18\x02 \x01(\x04R\x05epoch\x12!\x0a\x0ctriggered_at\x18\x03 \x01(\x03R\x0btriggeredAt\"\xb4\x03\x0a\x19GetReconfigStatusResponse\x12\x14\x0a\x05epoch\x18\x01 \x01(\x04R\x05epoch\x12.\x0a\x05state\x18\x02 \x01(\x0e2\x18.layout.v1.ReconfigStateR\x05state\x12\x1c\x0a\x09operation\x18\x03 \x01(\x09R\x09operation\x12;\x0a\x0anode_usage\x18\x04 \x03(\x0b2\x1c.layout.v1.CapacityNodeUsageR\x09nodeUsage\x12F\x0a\x11last_auto_trigger\x18\x05 \x01(\x0b2\x1a.layout.v1.CapacityTriggerR\x0flastAutoTrigger\x12-\x0a\x12capacity_suspended\x18\x06 \x01(\x08R\x11capacitySuspended\x126\x0a\x0bnode_health\x18\x07 \x03(\x0b2\x15.layout.v1.NodeHealthR\x0anodeHealth\x12G\x0a\x11replacement_holds\x18\x08 \x03(\x0b2\x1a.layout.v1.ReplacementHoldR\x10replacementHolds\"H\x0a\x0fReplacementHold\x12\x1f\x0a\x0bprovider_id\x18\x01 \x01(\x04R\x0aproviderId\x12\x14\x0a\x05until\x18\x02 \x01(\x03R\x05until\"\xab\x01\x0a\x0aNodeHealth\x12\x1f\x0a\x0bprovider_id\x18\x01 \x01(\x04R\x0aproviderId\x12\x1a\x0a\x08endpoint\x18\x02 \x01(\x09R\x08endpoint\x12\x0e\x0a\x02up\x18\x03 \x01(\x08R\x02up\x121\x0a\x14consecutive_failures\x18\x04 \x01(\x0dR\x13consecutiveFailures\x12\x1d\x0a\x0adown_since\x18\x05 \x01(\x03R\x09downSince\"\x17\x0a\x15ResumeReconfigRequest\"|\x0a\x16ResumeReconfigResponse\x12\x14\x0a\x05epoch\x18\x01 \x01(\x04R\x05epoch\x12.\x0a\x05state\x18\x02 \x01(\x0e2\x18.layout.v1.ReconfigStateR\x05state\x12\x1c\x0a\x09operation\x18\x03 \x01(\x09R\x09operation\"\x16\x0a\x14AbortReconfigRequest\"-\x0a\x15AbortReconfigResponse\x12\x14\x0a\x05epoch\x18\x01 \x01(\x04R\x05epoch\"[\x0a\x15UpdateEndpointRequest\x12\x1f\x0a\x0bprovider_id\x18\x01 \x01(\x04R\x0aproviderId\x12!\x0a\x0cnew_endpoint\x18\x02 \x01(\x09R\x0bnewEndpoint\".\x0a\x16UpdateEndpointResponse\x12\x14\x0a\x05epoch\x18\x01 \x01(\x04R\x05epoch\"R\x0a\x13AnnounceNodeRequest\x12\x1f\x0a\x0bprovider_id\x18\x01 \x01(\x04R\x0aproviderId\x12\x1a\x0a\x08endpoint\x18\x02 \x01(\x09R\x08endpoint\"\x16\x0a\x14AnnounceNodeResponse\";\x0a\x18RemoveStandbyNodeRequest\x12\x1f\x0a\x0bprovider_id\x18\x01 \x01(\x04R\x0aproviderId\"5\x0a\x19RemoveStandbyNodeResponse\x12\x18\x0a\x07removed\x18\x01 \x01(\x08R\x07removed\"O\x0a\x16HoldReplacementRequest\x12\x1f\x0a\x0bprovider_id\x18\x01 \x01(\x04R\x0aproviderId\x12\x14\x0a\x05until\x18\x02 \x01(\x03R\x05until\"5\x0a\x17HoldReplacementResponse\x12\x1a\x0a\x08released\x18\x01 \x01(\x08R\x08released\"\xbd\x02\x0a\x1bAuthorizeHotDownloadRequest\x12\x1b\x0a\x09data_hash\x18\x01 \x01(\x0cR\x08dataHash\x12C\x0a\x0dauthorization\x18\x02 \x01(\x0b2\x1d.layout.v1.RelayAuthorizationR\x0dauthorization\x12,\x0a\x12avoid_provider_ids\x18\x03 \x03(\x04R\x10avoidProviderIds\x12*\x0a\x05grant\x18\x04 \x01(\x0b2\x14.layout.v1.ReadGrantR\x05grant\x12\x1f\x0a\x0bobject_list\x18\x05 \x01(\x0cR\x0aobjectList\x12(\x0a\x10owner_account_id\x18\x06 \x01(\x09R\x0eownerAccountId\x12\x17\x0a\x07file_id\x18\x07 \x01(\x04R\x06fileId\"\xe6\x02\x0a\x1cAuthorizeHotDownloadResponse\x12\x1f\x0a\x0bprovider_id\x18\x02 \x01(\x04R\x0aproviderId\x12\x10\x0a\x03url\x18\x03 \x01(\x09R\x03url\x12\x1b\x0a\x09file_size\x18\x04 \x01(\x04R\x08fileSize\x12\x1d\x0a\x0achunk_size\x18\x05 \x01(\x04R\x09chunkSize\x12\x1d\x0a\x0aexpires_at\x18\x06 \x01(\x04R\x09expiresAt\x12\x1b\x0a\x09ticket_id\x18\x07 \x01(\x0cR\x08ticketId\x12\x1b\x0a\x09max_bytes\x18\x0b \x01(\x04R\x08maxBytes\x12\x14\x0a\x05nonce\x18\x0c \x01(\x04R\x05nonce\x12\x16\x0a\x06reader\x18\x0d \x01(\x0cR\x06reader\x12\x1c\x0a\x09signature\x18\x0e \x01(\x0cR\x09signatureJ\x04\x08\x08\x10\x09J\x04\x08\x09\x10\x0aJ\x04\x08\x0a\x10\x0bR\x0aaccount_idR\x0cprincipal_idR\x06key_id\"m\x0a\x12GetStandingRequest\x12\x12\x0a\x04user\x18\x01 \x01(\x09R\x04user\x12C\x0a\x0dauthorization\x18\x02 \x01(\x0b2\x1d.layout.v1.RelayAuthorizationR\x0dauthorization\"\x95\x03\x0a\x13GetStandingResponse\x12\x1d\x0a\x0aaccount_id\x18\x08 \x01(\x09R\x09accountId\x12!\x0a\x0cprincipal_id\x18\x09 \x01(\x09R\x0bprincipalId\x12\x15\x0a\x06key_id\x18\x0a \x01(\x09R\x05keyId\x12\x18\x0a\x07verdict\x18\x0b \x01(\x09R\x07verdict\x12\x16\x0a\x06reason\x18\x0c \x01(\x09R\x06reason\x12\x1b\x0a\x09resets_at\x18\x0d \x01(\x03R\x08resetsAt\x12.\x0a\x10allowance_micros\x18\x0e \x01(\x03H\x00R\x0fallowanceMicros\x88\x01\x01\x12.\x0a\x05payer\x18\x0f \x01(\x0b2\x18.layout.v1.PayerStandingR\x05payer\x12!\x0a\x0cunpaid_since\x18\x10 \x01(\x03R\x0bunpaidSince\x12\x1d\x0a\x0areclaim_at\x18\x11 \x01(\x03R\x09reclaimAt\x12\x1f\x0a\x0bemail_bound\x18\x12 \x01(\x08R\x0aemailBoundB\x13\x0a\x11_allowance_micros\"\xad\x01\x0a\x0dPayerStanding\x12\x19\x0a\x08payer_id\x18\x01 \x01(\x09R\x07payerId\x12\x1f\x0a\x0blive_micros\x18\x02 \x01(\x03R\x0aliveMicros\x12)\x0a\x10recurring_micros\x18\x03 \x01(\x03R\x0frecurringMicros\x12\x1f\x0a\x0brunway_secs\x18\x04 \x01(\x03R\x0arunwaySecs\x12\x14\x0a\x05lasts\x18\x05 \x01(\x08R\x05lasts\"\x12\x0a\x10GetPricesRequest\"\xbd\x01\x0a\x11GetPricesResponse\x12!\x0a\x0cwindow_start\x18\x01 \x01(\x03R\x0bwindowStart\x12<\x0a\x1bstorage_micros_per_tib_hour\x18\x02 \x01(\x03R\x17storageMicrosPerTibHour\x12+\x0a\x12hot_micros_per_gib\x18\x03 \x01(\x03R\x0fhotMicrosPerGib\x12\x1a\x0a\x08replicas\x18\x04 \x01(\x0dR\x08replicas\"X\x0a\x0eHotTicketUsage\x12\x1b\x0a\x09ticket_id\x18\x01 \x01(\x0cR\x08ticketId\x12)\x0a\x10cumulative_bytes\x18\x02 \x01(\x04R\x0fcumulativeBytes\"\xd7\x01\x0a\x15ReportHotUsageRequest\x12\x10\x0a\x03url\x18\x01 \x01(\x09R\x03url\x12#\x0a\x0dmax_downloads\x18\x02 \x01(\x0dR\x0cmaxDownloads\x12\x1c\x0a\x09downloads\x18\x03 \x01(\x0dR\x09downloads\x12&\x0a\x0ffree_disk_bytes\x18\x04 \x01(\x04R\x0dfreeDiskBytes\x12/\x0a\x05usage\x18\x05 \x03(\x0b2\x19.layout.v1.HotTicketUsageR\x05usage\x12\x10\x0a\x03now\x18\x06 \x01(\x04R\x03now\"m\x0a\x16ReportHotUsageResponse\x12.\x0a\x13deleted_data_hashes\x18\x01 \x03(\x0cR\x11deletedDataHashes\x12#\x0a\x0drefused_lines\x18\x02 \x01(\x0dR\x0crefusedLines\"8\x0a\x15FilesAvailableRequest\x12\x1f\x0a\x0bdata_hashes\x18\x01 \x03(\x0cR\x0adataHashes\"6\x0a\x16FilesAvailableResponse\x12\x1c\x0a\x09available\x18\x01 \x03(\x08R\x09available\"i\x0a\x15GetReadTicketsRequest\x12\x17\x0a\x07file_id\x18\x01 \x01(\x04R\x06fileId\x12\x1b\x0a\x09data_hash\x18\x02 \x01(\x0cR\x08dataHash\x12\x1a\x0a\x08position\x18\x03 \x01(\x04R\x08position\"I\x0a\x16GetReadTicketsResponse\x12/\x0a\x07tickets\x18\x01 \x03(\x0b2\x15.layout.v1.ReadTicketR\x07tickets\"M\x0a\x11VerifyFileRequest\x12\x17\x0a\x07file_id\x18\x01 \x01(\x04R\x06fileId\x12\x1f\x0a\x0bprovider_id\x18\x02 \x01(\x04R\x0aproviderId\">\x0a\x12VerifyFileResponse\x12\x16\x0a\x06chunks\x18\x01 \x01(\x04R\x06chunks\x12\x10\x0a\x03bad\x18\x02 \x03(\x04R\x03bad\"\xaa\x02\x0a\x18SetFileVisibilityRequest\x12\x12\x0a\x04user\x18\x01 \x01(\x09R\x04user\x12\x1b\x0a\x09data_hash\x18\x02 \x01(\x0cR\x08dataHash\x12\x16\x0a\x06public\x18\x03 \x01(\x08R\x06public\x12\x16\x0a\x06object\x18\x04 \x01(\x08R\x06object\x12C\x0a\x0dauthorization\x18\x05 \x01(\x0b2\x1d.layout.v1.RelayAuthorizationR\x0dauthorization\x12\x17\x0a\x07paid_by\x18\x06 \x01(\x09R\x06paidBy\x12&\x0a\x0fpayer_signed_at\x18\x07 \x01(\x04R\x0dpayerSignedAt\x12'\x0a\x0fpayer_signature\x18\x08 \x01(\x0cR\x0epayerSignature\"\x9c\x01\x0a\x19SetFileVisibilityResponse\x12\x17\x0a\x07file_id\x18\x01 \x01(\x04R\x06fileId\x12\x16\x0a\x06public\x18\x02 \x01(\x08R\x06public\x12\x16\x0a\x06object\x18\x03 \x01(\x08R\x06object\x12\x1d\x0a\x0aaccount_id\x18\x04 \x01(\x09R\x09accountId\x12\x17\x0a\x07paid_by\x18\x05 \x01(\x09R\x06paidBy\"\x9f\x01\x0a\x11StopPayingRequest\x12\x12\x0a\x04user\x18\x01 \x01(\x09R\x04user\x12\x14\x0a\x05owner\x18\x02 \x01(\x09R\x05owner\x12\x1b\x0a\x09data_hash\x18\x03 \x01(\x0cR\x08dataHash\x12C\x0a\x0dauthorization\x18\x04 \x01(\x0b2\x1d.layout.v1.RelayAuthorizationR\x0dauthorization\".\x0a\x12StopPayingResponse\x12\x18\x0a\x07stopped\x18\x01 \x01(\x08R\x07stopped\"\x8c\x01\x0a\x14EndReadGrantsRequest\x12\x12\x0a\x04user\x18\x01 \x01(\x09R\x04user\x12\x1b\x0a\x09data_hash\x18\x02 \x01(\x0cR\x08dataHash\x12C\x0a\x0dauthorization\x18\x03 \x01(\x0b2\x1d.layout.v1.RelayAuthorizationR\x0dauthorization\"U\x0a\x15EndReadGrantsResponse\x12\x17\x0a\x07file_id\x18\x01 \x01(\x04R\x06fileId\x12#\x0a\x0dgrants_cutoff\x18\x02 \x01(\x03R\x0cgrantsCutoff\"\xc3\x01\x0a\x12GrantUploadRequest\x12\x12\x0a\x04user\x18\x01 \x01(\x09R\x04user\x12\x18\x0a\x07grantee\x18\x02 \x01(\x09R\x07grantee\x12\x14\x0a\x05label\x18\x03 \x01(\x0cR\x05label\x12$\x0a\x0edaily_byte_cap\x18\x04 \x01(\x04R\x0cdailyByteCap\x12C\x0a\x0dauthorization\x18\x05 \x01(\x0b2\x1d.layout.v1.RelayAuthorizationR\x0dauthorization\"4\x0a\x13GrantUploadResponse\x12\x1d\x0a\x0acreated_at\x18\x01 \x01(\x03R\x09createdAt\"\x9e\x01\x0a\x13RevokeUploadRequest\x12\x12\x0a\x04user\x18\x01 \x01(\x09R\x04user\x12\x18\x0a\x07grantee\x18\x02 \x01(\x09R\x07grantee\x12\x14\x0a\x05label\x18\x03 \x01(\x0cR\x05label\x12C\x0a\x0dauthorization\x18\x04 \x01(\x0b2\x1d.layout.v1.RelayAuthorizationR\x0dauthorization\"0\x0a\x14RevokeUploadResponse\x12\x18\x0a\x07revoked\x18\x01 \x01(\x08R\x07revoked\"\xb8\x01\x0a\x17ListUploadGrantsRequest\x12\x12\x0a\x04user\x18\x01 \x01(\x09R\x04user\x12#\x0a\x0dafter_grantee\x18\x02 \x01(\x09R\x0cafterGrantee\x12\x1f\x0a\x0bafter_label\x18\x03 \x01(\x0cR\x0aafterLabel\x12C\x0a\x0dauthorization\x18\x04 \x01(\x0b2\x1d.layout.v1.RelayAuthorizationR\x0dauthorization\"\xa1\x01\x0a\x0bUploadGrant\x12\x18\x0a\x07grantee\x18\x01 \x01(\x09R\x07grantee\x12\x14\x0a\x05label\x18\x02 \x01(\x0cR\x05label\x12$\x0a\x0edaily_byte_cap\x18\x03 \x01(\x04R\x0cdailyByteCap\x12\x1d\x0a\x0acreated_at\x18\x04 \x01(\x03R\x09createdAt\x12\x1d\x0a\x0aused_today\x18\x05 \x01(\x04R\x09usedToday\"^\x0a\x18ListUploadGrantsResponse\x12.\x0a\x06grants\x18\x01 \x03(\x0b2\x16.layout.v1.UploadGrantR\x06grants\x12\x12\x0a\x04more\x18\x02 \x01(\x08R\x04more\"\xd4\x01\x0a\x12ListUploadsRequest\x12\x12\x0a\x04user\x18\x01 \x01(\x09R\x04user\x12\x14\x0a\x05owner\x18\x02 \x01(\x09R\x05owner\x12\x14\x0a\x05label\x18\x03 \x01(\x0cR\x05label\x12#\x0a\x0dfrom_position\x18\x04 \x01(\x04R\x0cfromPosition\x12\x14\x0a\x05limit\x18\x05 \x01(\x0dR\x05limit\x12C\x0a\x0dauthorization\x18\x06 \x01(\x0b2\x1d.layout.v1.RelayAuthorizationR\x0dauthorization\"\xd2\x02\x0a\x0cListedUpload\x12\x17\x0a\x07file_id\x18\x01 \x01(\x04R\x06fileId\x12\x1b\x0a\x09start_pos\x18\x02 \x01(\x04R\x08startPos\x12-\x0a\x06status\x18\x03 \x01(\x0e2\x15.layout.v1.FileStatusR\x06status\x12)\x0a\x10uploader_account\x18\x04 \x01(\x09R\x0fuploaderAccount\x12!\x0a\x0cuploader_key\x18\x05 \x01(\x09R\x0buploaderKey\x12\x1b\x0a\x09file_size\x18\x06 \x01(\x03R\x08fileSize\x12\x1b\x0a\x09data_hash\x18\x07 \x01(\x0cR\x08dataHash\x12!\x0a\x0cchunk_hashes\x18\x08 \x01(\x0cR\x0bchunkHashes\x12!\x0a\x0csubmitted_at\x18\x09 \x01(\x03R\x0bsubmittedAtJ\x04\x08\x0a\x10\x0bR\x09positions\"\xe8\x01\x0a\x13ListUploadsResponse\x121\x0a\x07uploads\x18\x01 \x03(\x0b2\x17.layout.v1.ListedUploadR\x07uploads\x12)\x0a\x10complete_through\x18\x02 \x01(\x04R\x0fcompleteThrough\x12+\x0a\x05state\x18\x03 \x01(\x0e2\x15.layout.v1.OwnerStateR\x05state\x12%\x0a\x0eerased_through\x18\x04 \x01(\x04R\x0derasedThrough\x12\x1f\x0a\x0bregistry_id\x18\x05 \x01(\x0cR\x0aregistryId\"B\x0a\x13SettleUploadRequest\x12\x17\x0a\x07file_id\x18\x01 \x01(\x04R\x06fileId\x12\x12\x0a\x04user\x18\x02 \x01(\x09R\x04user\"`\x0a\x14SettleUploadResponse\x12/\x0a\x06result\x18\x01 \x01(\x0e2\x17.layout.v1.SettleResultR\x06result\x12\x17\x0a\x07wait_ms\x18\x02 \x01(\x04R\x06waitMs\"R\x0a\x16DropHoleUploadsRequest\x12\"\x0a\x0dafter_file_id\x18\x01 \x01(\x04R\x0bafterFileId\x12\x14\x0a\x05limit\x18\x02 \x01(\x0dR\x05limit\"\x90\x01\x0a\x17DropHoleUploadsResponse\x12\x18\x0a\x07dropped\x18\x01 \x03(\x04R\x07dropped\x12\x1a\x0a\x08unprobed\x18\x02 \x03(\x04R\x08unprobed\x12+\x0a\x12next_after_file_id\x18\x03 \x01(\x04R\x0fnextAfterFileId\x12\x12\x0a\x04done\x18\x04 \x01(\x08R\x04done\"\x9e\x01\x0a\x15GrantLogReaderRequest\x12\x12\x0a\x04user\x18\x01 \x01(\x09R\x04user\x12\x16\x0a\x06reader\x18\x02 \x01(\x09R\x06reader\x12\x14\x0a\x05label\x18\x03 \x01(\x0cR\x05label\x12C\x0a\x0dauthorization\x18\x04 \x01(\x0b2\x1d.layout.v1.RelayAuthorizationR\x0dauthorization\"7\x0a\x16GrantLogReaderResponse\x12\x1d\x0a\x0acreated_at\x18\x01 \x01(\x03R\x09createdAt\"\x9f\x01\x0a\x16RevokeLogReaderRequest\x12\x12\x0a\x04user\x18\x01 \x01(\x09R\x04user\x12\x16\x0a\x06reader\x18\x02 \x01(\x09R\x06reader\x12\x14\x0a\x05label\x18\x03 \x01(\x0cR\x05label\x12C\x0a\x0dauthorization\x18\x04 \x01(\x0b2\x1d.layout.v1.RelayAuthorizationR\x0dauthorization\"3\x0a\x17RevokeLogReaderResponse\x12\x18\x0a\x07revoked\x18\x01 \x01(\x08R\x07revoked\"\xb4\x01\x0a\x15ListLogReadersRequest\x12\x12\x0a\x04user\x18\x01 \x01(\x09R\x04user\x12!\x0a\x0cafter_reader\x18\x02 \x01(\x09R\x0bafterReader\x12\x1f\x0a\x0bafter_label\x18\x03 \x01(\x0cR\x0aafterLabel\x12C\x0a\x0dauthorization\x18\x04 \x01(\x0b2\x1d.layout.v1.RelayAuthorizationR\x0dauthorization\"X\x0a\x09LogReader\x12\x16\x0a\x06reader\x18\x01 \x01(\x09R\x06reader\x12\x14\x0a\x05label\x18\x02 \x01(\x0cR\x05label\x12\x1d\x0a\x0acreated_at\x18\x03 \x01(\x03R\x09createdAt\"\\\x0a\x16ListLogReadersResponse\x12.\x0a\x07readers\x18\x01 \x03(\x0b2\x14.layout.v1.LogReaderR\x07readers\x12\x12\x0a\x04more\x18\x02 \x01(\x08R\x04more*\xee\x08\x0a\x0dRefusalReason\x12\x1e\x0a\x1aREFUSAL_REASON_UNSPECIFIED\x10\x00\x12#\x0a\x1fREFUSAL_REASON_RECONFIG_PENDING\x10\x01\x12\x1e\x0a\x1aREFUSAL_REASON_STRIPE_DOWN\x10\x02\x12\x1f\x0a\x1bREFUSAL_REASON_RETRY_BUDGET\x10\x03\x12\x1e\x0a\x1aREFUSAL_REASON_PENDING_CAP\x10\x04\x12(\x0a$REFUSAL_REASON_AUTHORIZATION_MISSING\x10\x10\x12(\x0a$REFUSAL_REASON_AUTHORIZATION_INVALID\x10\x11\x12(\x0a$REFUSAL_REASON_AUTHORIZATION_EXPIRED\x10\x12\x12)\x0a%REFUSAL_REASON_AUTHORIZATION_MISMATCH\x10\x13\x12\x1e\x0a\x1aREFUSAL_REASON_NO_HOT_NODE\x10\x14\x12\x1a\x0a\x16REFUSAL_REASON_ACCOUNT\x10\x15\x12%\x0a!REFUSAL_REASON_READ_GRANT_INVALID\x10\x16\x12%\x0a!REFUSAL_REASON_READ_GRANT_EXPIRED\x10\x17\x12#\x0a\x1fREFUSAL_REASON_OWNER_CANNOT_PAY\x10\x18\x12\x1b\x0a\x17REFUSAL_REASON_HOT_BUSY\x10\x19\x12\"\x0a\x1eREFUSAL_REASON_NO_UPLOAD_GRANT\x10\x1e\x12#\x0a\x1fREFUSAL_REASON_UPLOAD_GRANT_CAP\x10\x1f\x12#\x0a\x1fREFUSAL_REASON_NOT_A_LOG_READER\x10 \x12\x1e\x0a\x1aREFUSAL_REASON_READER_PAYS\x10!\x12*\x0a&REFUSAL_REASON_PAYER_SIGNATURE_INVALID\x10\"\"\x04\x08\x05\x10\x05\"\x04\x08\x06\x10\x06\"\x04\x08\x08\x10\x08\"\x04\x08\x09\x10\x09\"\x04\x08\x0c\x10\x0f\"\x04\x08\x1a\x10\x1d*\x1cREFUSAL_REASON_KV_RECORD_CAP*\x1dREFUSAL_REASON_STREAM_UNKNOWN*\x1dREFUSAL_REASON_STREAM_DROPPED*\x1bREFUSAL_REASON_NOT_A_WRITER*!REFUSAL_REASON_RECORD_UNAVAILABLE*\x1dREFUSAL_REASON_FORMAT_VERSION*\x1aREFUSAL_REASON_DECLARATION*\x17REFUSAL_REASON_RELEASED*\x1bREFUSAL_REASON_KV_READ_RATE*\x1aREFUSAL_REASON_ACL_VERSION*\x17REFUSAL_REASON_KV_LEVEL*\"REFUSAL_REASON_TRANSACTION_SETTLED*]\x0a\x0aFileStatus\x12\x1b\x0a\x17FILE_STATUS_UNSPECIFIED\x10\x00\x12\x17\x0a\x13FILE_STATUS_PENDING\x10\x01\x12\x19\x0a\x15FILE_STATUS_AVAILABLE\x10\x02*\x87\x01\x0a\x0dReconfigState\x12\x1e\x0a\x1aRECONFIG_STATE_UNSPECIFIED\x10\x00\x12\x19\x0a\x15RECONFIG_STATE_ACTIVE\x10\x01\x12\x1a\x0a\x16RECONFIG_STATE_SEALING\x10\x02\x12\x1f\x0a\x1bRECONFIG_STATE_TRANSFERRING\x10\x03*s\x0a\x0aOwnerState\x12\x1b\x0a\x17OWNER_STATE_UNSPECIFIED\x10\x00\x12\x16\x0a\x12OWNER_STATE_ACTIVE\x10\x01\x12\x17\x0a\x13OWNER_STATE_CLOSING\x10\x02\x12\x17\x0a\x13OWNER_STATE_ERASING\x10\x03*\x9b\x01\x0a\x0cSettleResult\x12\x1d\x0a\x19SETTLE_RESULT_UNSPECIFIED\x10\x00\x12\x1b\x0a\x17SETTLE_RESULT_AVAILABLE\x10\x01\x12\x1a\x0a\x16SETTLE_RESULT_RELEASED\x10\x02\x12\x1b\x0a\x17SETTLE_RESULT_TOO_YOUNG\x10\x03\x12\x16\x0a\x12SETTLE_RESULT_GONE\x10\x042\xc4\x17\x0a\x0dLayoutService\x12F\x0a\x09GetLayout\x12\x1b.layout.v1.GetLayoutRequest\x1a\x1c.layout.v1.GetLayoutResponse\x12I\x0a\x0aNextTokens\x12\x1c.layout.v1.NextTokensRequest\x1a\x1d.layout.v1.NextTokensResponse\x12O\x0a\x0cSubmitUpload\x12\x1e.layout.v1.SubmitUploadRequest\x1a\x1f.layout.v1.SubmitUploadResponse\x12U\x0a\x0eCompleteUpload\x12 .layout.v1.CompleteUploadRequest\x1a!.layout.v1.CompleteUploadResponse\x12@\x0a\x07GetFile\x12\x19.layout.v1.GetFileRequest\x1a\x1a.layout.v1.GetFileResponse\x12R\x0a\x0dGetFileByHash\x12\x1f.layout.v1.GetFileByHashRequest\x1a .layout.v1.GetFileByHashResponse\x12F\x0a\x09ListFiles\x12\x1b.layout.v1.ListFilesRequest\x1a\x1c.layout.v1.ListFilesResponse\x12I\x0a\x0aDeleteFile\x12\x1c.layout.v1.DeleteFileRequest\x1a\x1d.layout.v1.DeleteFileResponse\x12L\x0a\x0bReplaceNode\x12\x1d.layout.v1.ReplaceNodeRequest\x1a\x1e.layout.v1.ReplaceNodeResponse\x12I\x0a\x0aAddStripes\x12\x1c.layout.v1.AddStripesRequest\x1a\x1d.layout.v1.AddStripesResponse\x12^\x0a\x11GetReconfigStatus\x12#.layout.v1.GetReconfigStatusRequest\x1a$.layout.v1.GetReconfigStatusResponse\x12U\x0a\x0eResumeReconfig\x12 .layout.v1.ResumeReconfigRequest\x1a!.layout.v1.ResumeReconfigResponse\x12R\x0a\x0dAbortReconfig\x12\x1f.layout.v1.AbortReconfigRequest\x1a .layout.v1.AbortReconfigResponse\x12U\x0a\x0eUpdateEndpoint\x12 .layout.v1.UpdateEndpointRequest\x1a!.layout.v1.UpdateEndpointResponse\x12O\x0a\x0cAnnounceNode\x12\x1e.layout.v1.AnnounceNodeRequest\x1a\x1f.layout.v1.AnnounceNodeResponse\x12^\x0a\x11RemoveStandbyNode\x12#.layout.v1.RemoveStandbyNodeRequest\x1a$.layout.v1.RemoveStandbyNodeResponse\x12X\x0a\x0fHoldReplacement\x12!.layout.v1.HoldReplacementRequest\x1a\".layout.v1.HoldReplacementResponse\x12g\x0a\x14AuthorizeHotDownload\x12&.layout.v1.AuthorizeHotDownloadRequest\x1a'.layout.v1.AuthorizeHotDownloadResponse\x12L\x0a\x0bGetStanding\x12\x1d.layout.v1.GetStandingRequest\x1a\x1e.layout.v1.GetStandingResponse\x12U\x0a\x0eReportHotUsage\x12 .layout.v1.ReportHotUsageRequest\x1a!.layout.v1.ReportHotUsageResponse\x12U\x0a\x0eFilesAvailable\x12 .layout.v1.FilesAvailableRequest\x1a!.layout.v1.FilesAvailableResponse\x12F\x0a\x09GetPrices\x12\x1b.layout.v1.GetPricesRequest\x1a\x1c.layout.v1.GetPricesResponse\x12U\x0a\x0eGetReadTickets\x12 .layout.v1.GetReadTicketsRequest\x1a!.layout.v1.GetReadTicketsResponse\x12I\x0a\x0aVerifyFile\x12\x1c.layout.v1.VerifyFileRequest\x1a\x1d.layout.v1.VerifyFileResponse\x12^\x0a\x11SetFileVisibility\x12#.layout.v1.SetFileVisibilityRequest\x1a$.layout.v1.SetFileVisibilityResponse\x12I\x0a\x0aStopPaying\x12\x1c.layout.v1.StopPayingRequest\x1a\x1d.layout.v1.StopPayingResponse\x12R\x0a\x0dEndReadGrants\x12\x1f.layout.v1.EndReadGrantsRequest\x1a .layout.v1.EndReadGrantsResponse\x12L\x0a\x0bGrantUpload\x12\x1d.layout.v1.GrantUploadRequest\x1a\x1e.layout.v1.GrantUploadResponse\x12O\x0a\x0cRevokeUpload\x12\x1e.layout.v1.RevokeUploadRequest\x1a\x1f.layout.v1.RevokeUploadResponse\x12[\x0a\x10ListUploadGrants\x12\".layout.v1.ListUploadGrantsRequest\x1a#.layout.v1.ListUploadGrantsResponse\x12L\x0a\x0bListUploads\x12\x1d.layout.v1.ListUploadsRequest\x1a\x1e.layout.v1.ListUploadsResponse\x12O\x0a\x0cSettleUpload\x12\x1e.layout.v1.SettleUploadRequest\x1a\x1f.layout.v1.SettleUploadResponse\x12X\x0a\x0fDropHoleUploads\x12!.layout.v1.DropHoleUploadsRequest\x1a\".layout.v1.DropHoleUploadsResponse\x12U\x0a\x0eGrantLogReader\x12 .layout.v1.GrantLogReaderRequest\x1a!.layout.v1.GrantLogReaderResponse\x12X\x0a\x0fRevokeLogReader\x12!.layout.v1.RevokeLogReaderRequest\x1a\".layout.v1.RevokeLogReaderResponse\x12U\x0a\x0eListLogReaders\x12 .layout.v1.ListLogReadersRequest\x1a!.layout.v1.ListLogReadersResponseBYZWgithub.com/0gfoundation/0g-storage-v2-sdk/0g-storage-common/proto/gen/layoutv1;layoutv1b\x06proto3"
 
 var (
 	file_layout_v1_layout_proto_rawDescOnce sync.Once
@@ -6327,7 +6551,7 @@ func file_layout_v1_layout_proto_rawDescGZIP() []byte {
 }
 
 var file_layout_v1_layout_proto_enumTypes = make([]protoimpl.EnumInfo, 5)
-var file_layout_v1_layout_proto_msgTypes = make([]protoimpl.MessageInfo, 89)
+var file_layout_v1_layout_proto_msgTypes = make([]protoimpl.MessageInfo, 91)
 var file_layout_v1_layout_proto_goTypes = []any{
 	(RefusalReason)(0),                   // 0: layout.v1.RefusalReason
 	(FileStatus)(0),                      // 1: layout.v1.FileStatus
@@ -6400,29 +6624,31 @@ var file_layout_v1_layout_proto_goTypes = []any{
 	(*VerifyFileResponse)(nil),           // 68: layout.v1.VerifyFileResponse
 	(*SetFileVisibilityRequest)(nil),     // 69: layout.v1.SetFileVisibilityRequest
 	(*SetFileVisibilityResponse)(nil),    // 70: layout.v1.SetFileVisibilityResponse
-	(*EndReadGrantsRequest)(nil),         // 71: layout.v1.EndReadGrantsRequest
-	(*EndReadGrantsResponse)(nil),        // 72: layout.v1.EndReadGrantsResponse
-	(*GrantUploadRequest)(nil),           // 73: layout.v1.GrantUploadRequest
-	(*GrantUploadResponse)(nil),          // 74: layout.v1.GrantUploadResponse
-	(*RevokeUploadRequest)(nil),          // 75: layout.v1.RevokeUploadRequest
-	(*RevokeUploadResponse)(nil),         // 76: layout.v1.RevokeUploadResponse
-	(*ListUploadGrantsRequest)(nil),      // 77: layout.v1.ListUploadGrantsRequest
-	(*UploadGrant)(nil),                  // 78: layout.v1.UploadGrant
-	(*ListUploadGrantsResponse)(nil),     // 79: layout.v1.ListUploadGrantsResponse
-	(*ListUploadsRequest)(nil),           // 80: layout.v1.ListUploadsRequest
-	(*ListedUpload)(nil),                 // 81: layout.v1.ListedUpload
-	(*ListUploadsResponse)(nil),          // 82: layout.v1.ListUploadsResponse
-	(*SettleUploadRequest)(nil),          // 83: layout.v1.SettleUploadRequest
-	(*SettleUploadResponse)(nil),         // 84: layout.v1.SettleUploadResponse
-	(*DropHoleUploadsRequest)(nil),       // 85: layout.v1.DropHoleUploadsRequest
-	(*DropHoleUploadsResponse)(nil),      // 86: layout.v1.DropHoleUploadsResponse
-	(*GrantLogReaderRequest)(nil),        // 87: layout.v1.GrantLogReaderRequest
-	(*GrantLogReaderResponse)(nil),       // 88: layout.v1.GrantLogReaderResponse
-	(*RevokeLogReaderRequest)(nil),       // 89: layout.v1.RevokeLogReaderRequest
-	(*RevokeLogReaderResponse)(nil),      // 90: layout.v1.RevokeLogReaderResponse
-	(*ListLogReadersRequest)(nil),        // 91: layout.v1.ListLogReadersRequest
-	(*LogReader)(nil),                    // 92: layout.v1.LogReader
-	(*ListLogReadersResponse)(nil),       // 93: layout.v1.ListLogReadersResponse
+	(*StopPayingRequest)(nil),            // 71: layout.v1.StopPayingRequest
+	(*StopPayingResponse)(nil),           // 72: layout.v1.StopPayingResponse
+	(*EndReadGrantsRequest)(nil),         // 73: layout.v1.EndReadGrantsRequest
+	(*EndReadGrantsResponse)(nil),        // 74: layout.v1.EndReadGrantsResponse
+	(*GrantUploadRequest)(nil),           // 75: layout.v1.GrantUploadRequest
+	(*GrantUploadResponse)(nil),          // 76: layout.v1.GrantUploadResponse
+	(*RevokeUploadRequest)(nil),          // 77: layout.v1.RevokeUploadRequest
+	(*RevokeUploadResponse)(nil),         // 78: layout.v1.RevokeUploadResponse
+	(*ListUploadGrantsRequest)(nil),      // 79: layout.v1.ListUploadGrantsRequest
+	(*UploadGrant)(nil),                  // 80: layout.v1.UploadGrant
+	(*ListUploadGrantsResponse)(nil),     // 81: layout.v1.ListUploadGrantsResponse
+	(*ListUploadsRequest)(nil),           // 82: layout.v1.ListUploadsRequest
+	(*ListedUpload)(nil),                 // 83: layout.v1.ListedUpload
+	(*ListUploadsResponse)(nil),          // 84: layout.v1.ListUploadsResponse
+	(*SettleUploadRequest)(nil),          // 85: layout.v1.SettleUploadRequest
+	(*SettleUploadResponse)(nil),         // 86: layout.v1.SettleUploadResponse
+	(*DropHoleUploadsRequest)(nil),       // 87: layout.v1.DropHoleUploadsRequest
+	(*DropHoleUploadsResponse)(nil),      // 88: layout.v1.DropHoleUploadsResponse
+	(*GrantLogReaderRequest)(nil),        // 89: layout.v1.GrantLogReaderRequest
+	(*GrantLogReaderResponse)(nil),       // 90: layout.v1.GrantLogReaderResponse
+	(*RevokeLogReaderRequest)(nil),       // 91: layout.v1.RevokeLogReaderRequest
+	(*RevokeLogReaderResponse)(nil),      // 92: layout.v1.RevokeLogReaderResponse
+	(*ListLogReadersRequest)(nil),        // 93: layout.v1.ListLogReadersRequest
+	(*LogReader)(nil),                    // 94: layout.v1.LogReader
+	(*ListLogReadersResponse)(nil),       // 95: layout.v1.ListLogReadersResponse
 }
 var file_layout_v1_layout_proto_depIdxs = []int32{
 	7,  // 0: layout.v1.GetLayoutResponse.segments:type_name -> layout.v1.Segment
@@ -6455,95 +6681,98 @@ var file_layout_v1_layout_proto_depIdxs = []int32{
 	60, // 27: layout.v1.ReportHotUsageRequest.usage:type_name -> layout.v1.HotTicketUsage
 	16, // 28: layout.v1.GetReadTicketsResponse.tickets:type_name -> layout.v1.ReadTicket
 	14, // 29: layout.v1.SetFileVisibilityRequest.authorization:type_name -> layout.v1.RelayAuthorization
-	14, // 30: layout.v1.EndReadGrantsRequest.authorization:type_name -> layout.v1.RelayAuthorization
-	14, // 31: layout.v1.GrantUploadRequest.authorization:type_name -> layout.v1.RelayAuthorization
-	14, // 32: layout.v1.RevokeUploadRequest.authorization:type_name -> layout.v1.RelayAuthorization
-	14, // 33: layout.v1.ListUploadGrantsRequest.authorization:type_name -> layout.v1.RelayAuthorization
-	78, // 34: layout.v1.ListUploadGrantsResponse.grants:type_name -> layout.v1.UploadGrant
-	14, // 35: layout.v1.ListUploadsRequest.authorization:type_name -> layout.v1.RelayAuthorization
-	1,  // 36: layout.v1.ListedUpload.status:type_name -> layout.v1.FileStatus
-	81, // 37: layout.v1.ListUploadsResponse.uploads:type_name -> layout.v1.ListedUpload
-	3,  // 38: layout.v1.ListUploadsResponse.state:type_name -> layout.v1.OwnerState
-	4,  // 39: layout.v1.SettleUploadResponse.result:type_name -> layout.v1.SettleResult
-	14, // 40: layout.v1.GrantLogReaderRequest.authorization:type_name -> layout.v1.RelayAuthorization
-	14, // 41: layout.v1.RevokeLogReaderRequest.authorization:type_name -> layout.v1.RelayAuthorization
-	14, // 42: layout.v1.ListLogReadersRequest.authorization:type_name -> layout.v1.RelayAuthorization
-	92, // 43: layout.v1.ListLogReadersResponse.readers:type_name -> layout.v1.LogReader
-	5,  // 44: layout.v1.LayoutService.GetLayout:input_type -> layout.v1.GetLayoutRequest
-	10, // 45: layout.v1.LayoutService.NextTokens:input_type -> layout.v1.NextTokensRequest
-	13, // 46: layout.v1.LayoutService.SubmitUpload:input_type -> layout.v1.SubmitUploadRequest
-	18, // 47: layout.v1.LayoutService.CompleteUpload:input_type -> layout.v1.CompleteUploadRequest
-	21, // 48: layout.v1.LayoutService.GetFile:input_type -> layout.v1.GetFileRequest
-	23, // 49: layout.v1.LayoutService.GetFileByHash:input_type -> layout.v1.GetFileByHashRequest
-	26, // 50: layout.v1.LayoutService.ListFiles:input_type -> layout.v1.ListFilesRequest
-	29, // 51: layout.v1.LayoutService.DeleteFile:input_type -> layout.v1.DeleteFileRequest
-	31, // 52: layout.v1.LayoutService.ReplaceNode:input_type -> layout.v1.ReplaceNodeRequest
-	33, // 53: layout.v1.LayoutService.AddStripes:input_type -> layout.v1.AddStripesRequest
-	35, // 54: layout.v1.LayoutService.GetReconfigStatus:input_type -> layout.v1.GetReconfigStatusRequest
-	41, // 55: layout.v1.LayoutService.ResumeReconfig:input_type -> layout.v1.ResumeReconfigRequest
-	43, // 56: layout.v1.LayoutService.AbortReconfig:input_type -> layout.v1.AbortReconfigRequest
-	45, // 57: layout.v1.LayoutService.UpdateEndpoint:input_type -> layout.v1.UpdateEndpointRequest
-	47, // 58: layout.v1.LayoutService.AnnounceNode:input_type -> layout.v1.AnnounceNodeRequest
-	49, // 59: layout.v1.LayoutService.RemoveStandbyNode:input_type -> layout.v1.RemoveStandbyNodeRequest
-	51, // 60: layout.v1.LayoutService.HoldReplacement:input_type -> layout.v1.HoldReplacementRequest
-	53, // 61: layout.v1.LayoutService.AuthorizeHotDownload:input_type -> layout.v1.AuthorizeHotDownloadRequest
-	55, // 62: layout.v1.LayoutService.GetStanding:input_type -> layout.v1.GetStandingRequest
-	61, // 63: layout.v1.LayoutService.ReportHotUsage:input_type -> layout.v1.ReportHotUsageRequest
-	63, // 64: layout.v1.LayoutService.FilesAvailable:input_type -> layout.v1.FilesAvailableRequest
-	58, // 65: layout.v1.LayoutService.GetPrices:input_type -> layout.v1.GetPricesRequest
-	65, // 66: layout.v1.LayoutService.GetReadTickets:input_type -> layout.v1.GetReadTicketsRequest
-	67, // 67: layout.v1.LayoutService.VerifyFile:input_type -> layout.v1.VerifyFileRequest
-	69, // 68: layout.v1.LayoutService.SetFileVisibility:input_type -> layout.v1.SetFileVisibilityRequest
-	71, // 69: layout.v1.LayoutService.EndReadGrants:input_type -> layout.v1.EndReadGrantsRequest
-	73, // 70: layout.v1.LayoutService.GrantUpload:input_type -> layout.v1.GrantUploadRequest
-	75, // 71: layout.v1.LayoutService.RevokeUpload:input_type -> layout.v1.RevokeUploadRequest
-	77, // 72: layout.v1.LayoutService.ListUploadGrants:input_type -> layout.v1.ListUploadGrantsRequest
-	80, // 73: layout.v1.LayoutService.ListUploads:input_type -> layout.v1.ListUploadsRequest
-	83, // 74: layout.v1.LayoutService.SettleUpload:input_type -> layout.v1.SettleUploadRequest
-	85, // 75: layout.v1.LayoutService.DropHoleUploads:input_type -> layout.v1.DropHoleUploadsRequest
-	87, // 76: layout.v1.LayoutService.GrantLogReader:input_type -> layout.v1.GrantLogReaderRequest
-	89, // 77: layout.v1.LayoutService.RevokeLogReader:input_type -> layout.v1.RevokeLogReaderRequest
-	91, // 78: layout.v1.LayoutService.ListLogReaders:input_type -> layout.v1.ListLogReadersRequest
-	6,  // 79: layout.v1.LayoutService.GetLayout:output_type -> layout.v1.GetLayoutResponse
-	11, // 80: layout.v1.LayoutService.NextTokens:output_type -> layout.v1.NextTokensResponse
-	17, // 81: layout.v1.LayoutService.SubmitUpload:output_type -> layout.v1.SubmitUploadResponse
-	20, // 82: layout.v1.LayoutService.CompleteUpload:output_type -> layout.v1.CompleteUploadResponse
-	22, // 83: layout.v1.LayoutService.GetFile:output_type -> layout.v1.GetFileResponse
-	25, // 84: layout.v1.LayoutService.GetFileByHash:output_type -> layout.v1.GetFileByHashResponse
-	28, // 85: layout.v1.LayoutService.ListFiles:output_type -> layout.v1.ListFilesResponse
-	30, // 86: layout.v1.LayoutService.DeleteFile:output_type -> layout.v1.DeleteFileResponse
-	32, // 87: layout.v1.LayoutService.ReplaceNode:output_type -> layout.v1.ReplaceNodeResponse
-	34, // 88: layout.v1.LayoutService.AddStripes:output_type -> layout.v1.AddStripesResponse
-	38, // 89: layout.v1.LayoutService.GetReconfigStatus:output_type -> layout.v1.GetReconfigStatusResponse
-	42, // 90: layout.v1.LayoutService.ResumeReconfig:output_type -> layout.v1.ResumeReconfigResponse
-	44, // 91: layout.v1.LayoutService.AbortReconfig:output_type -> layout.v1.AbortReconfigResponse
-	46, // 92: layout.v1.LayoutService.UpdateEndpoint:output_type -> layout.v1.UpdateEndpointResponse
-	48, // 93: layout.v1.LayoutService.AnnounceNode:output_type -> layout.v1.AnnounceNodeResponse
-	50, // 94: layout.v1.LayoutService.RemoveStandbyNode:output_type -> layout.v1.RemoveStandbyNodeResponse
-	52, // 95: layout.v1.LayoutService.HoldReplacement:output_type -> layout.v1.HoldReplacementResponse
-	54, // 96: layout.v1.LayoutService.AuthorizeHotDownload:output_type -> layout.v1.AuthorizeHotDownloadResponse
-	56, // 97: layout.v1.LayoutService.GetStanding:output_type -> layout.v1.GetStandingResponse
-	62, // 98: layout.v1.LayoutService.ReportHotUsage:output_type -> layout.v1.ReportHotUsageResponse
-	64, // 99: layout.v1.LayoutService.FilesAvailable:output_type -> layout.v1.FilesAvailableResponse
-	59, // 100: layout.v1.LayoutService.GetPrices:output_type -> layout.v1.GetPricesResponse
-	66, // 101: layout.v1.LayoutService.GetReadTickets:output_type -> layout.v1.GetReadTicketsResponse
-	68, // 102: layout.v1.LayoutService.VerifyFile:output_type -> layout.v1.VerifyFileResponse
-	70, // 103: layout.v1.LayoutService.SetFileVisibility:output_type -> layout.v1.SetFileVisibilityResponse
-	72, // 104: layout.v1.LayoutService.EndReadGrants:output_type -> layout.v1.EndReadGrantsResponse
-	74, // 105: layout.v1.LayoutService.GrantUpload:output_type -> layout.v1.GrantUploadResponse
-	76, // 106: layout.v1.LayoutService.RevokeUpload:output_type -> layout.v1.RevokeUploadResponse
-	79, // 107: layout.v1.LayoutService.ListUploadGrants:output_type -> layout.v1.ListUploadGrantsResponse
-	82, // 108: layout.v1.LayoutService.ListUploads:output_type -> layout.v1.ListUploadsResponse
-	84, // 109: layout.v1.LayoutService.SettleUpload:output_type -> layout.v1.SettleUploadResponse
-	86, // 110: layout.v1.LayoutService.DropHoleUploads:output_type -> layout.v1.DropHoleUploadsResponse
-	88, // 111: layout.v1.LayoutService.GrantLogReader:output_type -> layout.v1.GrantLogReaderResponse
-	90, // 112: layout.v1.LayoutService.RevokeLogReader:output_type -> layout.v1.RevokeLogReaderResponse
-	93, // 113: layout.v1.LayoutService.ListLogReaders:output_type -> layout.v1.ListLogReadersResponse
-	79, // [79:114] is the sub-list for method output_type
-	44, // [44:79] is the sub-list for method input_type
-	44, // [44:44] is the sub-list for extension type_name
-	44, // [44:44] is the sub-list for extension extendee
-	0,  // [0:44] is the sub-list for field type_name
+	14, // 30: layout.v1.StopPayingRequest.authorization:type_name -> layout.v1.RelayAuthorization
+	14, // 31: layout.v1.EndReadGrantsRequest.authorization:type_name -> layout.v1.RelayAuthorization
+	14, // 32: layout.v1.GrantUploadRequest.authorization:type_name -> layout.v1.RelayAuthorization
+	14, // 33: layout.v1.RevokeUploadRequest.authorization:type_name -> layout.v1.RelayAuthorization
+	14, // 34: layout.v1.ListUploadGrantsRequest.authorization:type_name -> layout.v1.RelayAuthorization
+	80, // 35: layout.v1.ListUploadGrantsResponse.grants:type_name -> layout.v1.UploadGrant
+	14, // 36: layout.v1.ListUploadsRequest.authorization:type_name -> layout.v1.RelayAuthorization
+	1,  // 37: layout.v1.ListedUpload.status:type_name -> layout.v1.FileStatus
+	83, // 38: layout.v1.ListUploadsResponse.uploads:type_name -> layout.v1.ListedUpload
+	3,  // 39: layout.v1.ListUploadsResponse.state:type_name -> layout.v1.OwnerState
+	4,  // 40: layout.v1.SettleUploadResponse.result:type_name -> layout.v1.SettleResult
+	14, // 41: layout.v1.GrantLogReaderRequest.authorization:type_name -> layout.v1.RelayAuthorization
+	14, // 42: layout.v1.RevokeLogReaderRequest.authorization:type_name -> layout.v1.RelayAuthorization
+	14, // 43: layout.v1.ListLogReadersRequest.authorization:type_name -> layout.v1.RelayAuthorization
+	94, // 44: layout.v1.ListLogReadersResponse.readers:type_name -> layout.v1.LogReader
+	5,  // 45: layout.v1.LayoutService.GetLayout:input_type -> layout.v1.GetLayoutRequest
+	10, // 46: layout.v1.LayoutService.NextTokens:input_type -> layout.v1.NextTokensRequest
+	13, // 47: layout.v1.LayoutService.SubmitUpload:input_type -> layout.v1.SubmitUploadRequest
+	18, // 48: layout.v1.LayoutService.CompleteUpload:input_type -> layout.v1.CompleteUploadRequest
+	21, // 49: layout.v1.LayoutService.GetFile:input_type -> layout.v1.GetFileRequest
+	23, // 50: layout.v1.LayoutService.GetFileByHash:input_type -> layout.v1.GetFileByHashRequest
+	26, // 51: layout.v1.LayoutService.ListFiles:input_type -> layout.v1.ListFilesRequest
+	29, // 52: layout.v1.LayoutService.DeleteFile:input_type -> layout.v1.DeleteFileRequest
+	31, // 53: layout.v1.LayoutService.ReplaceNode:input_type -> layout.v1.ReplaceNodeRequest
+	33, // 54: layout.v1.LayoutService.AddStripes:input_type -> layout.v1.AddStripesRequest
+	35, // 55: layout.v1.LayoutService.GetReconfigStatus:input_type -> layout.v1.GetReconfigStatusRequest
+	41, // 56: layout.v1.LayoutService.ResumeReconfig:input_type -> layout.v1.ResumeReconfigRequest
+	43, // 57: layout.v1.LayoutService.AbortReconfig:input_type -> layout.v1.AbortReconfigRequest
+	45, // 58: layout.v1.LayoutService.UpdateEndpoint:input_type -> layout.v1.UpdateEndpointRequest
+	47, // 59: layout.v1.LayoutService.AnnounceNode:input_type -> layout.v1.AnnounceNodeRequest
+	49, // 60: layout.v1.LayoutService.RemoveStandbyNode:input_type -> layout.v1.RemoveStandbyNodeRequest
+	51, // 61: layout.v1.LayoutService.HoldReplacement:input_type -> layout.v1.HoldReplacementRequest
+	53, // 62: layout.v1.LayoutService.AuthorizeHotDownload:input_type -> layout.v1.AuthorizeHotDownloadRequest
+	55, // 63: layout.v1.LayoutService.GetStanding:input_type -> layout.v1.GetStandingRequest
+	61, // 64: layout.v1.LayoutService.ReportHotUsage:input_type -> layout.v1.ReportHotUsageRequest
+	63, // 65: layout.v1.LayoutService.FilesAvailable:input_type -> layout.v1.FilesAvailableRequest
+	58, // 66: layout.v1.LayoutService.GetPrices:input_type -> layout.v1.GetPricesRequest
+	65, // 67: layout.v1.LayoutService.GetReadTickets:input_type -> layout.v1.GetReadTicketsRequest
+	67, // 68: layout.v1.LayoutService.VerifyFile:input_type -> layout.v1.VerifyFileRequest
+	69, // 69: layout.v1.LayoutService.SetFileVisibility:input_type -> layout.v1.SetFileVisibilityRequest
+	71, // 70: layout.v1.LayoutService.StopPaying:input_type -> layout.v1.StopPayingRequest
+	73, // 71: layout.v1.LayoutService.EndReadGrants:input_type -> layout.v1.EndReadGrantsRequest
+	75, // 72: layout.v1.LayoutService.GrantUpload:input_type -> layout.v1.GrantUploadRequest
+	77, // 73: layout.v1.LayoutService.RevokeUpload:input_type -> layout.v1.RevokeUploadRequest
+	79, // 74: layout.v1.LayoutService.ListUploadGrants:input_type -> layout.v1.ListUploadGrantsRequest
+	82, // 75: layout.v1.LayoutService.ListUploads:input_type -> layout.v1.ListUploadsRequest
+	85, // 76: layout.v1.LayoutService.SettleUpload:input_type -> layout.v1.SettleUploadRequest
+	87, // 77: layout.v1.LayoutService.DropHoleUploads:input_type -> layout.v1.DropHoleUploadsRequest
+	89, // 78: layout.v1.LayoutService.GrantLogReader:input_type -> layout.v1.GrantLogReaderRequest
+	91, // 79: layout.v1.LayoutService.RevokeLogReader:input_type -> layout.v1.RevokeLogReaderRequest
+	93, // 80: layout.v1.LayoutService.ListLogReaders:input_type -> layout.v1.ListLogReadersRequest
+	6,  // 81: layout.v1.LayoutService.GetLayout:output_type -> layout.v1.GetLayoutResponse
+	11, // 82: layout.v1.LayoutService.NextTokens:output_type -> layout.v1.NextTokensResponse
+	17, // 83: layout.v1.LayoutService.SubmitUpload:output_type -> layout.v1.SubmitUploadResponse
+	20, // 84: layout.v1.LayoutService.CompleteUpload:output_type -> layout.v1.CompleteUploadResponse
+	22, // 85: layout.v1.LayoutService.GetFile:output_type -> layout.v1.GetFileResponse
+	25, // 86: layout.v1.LayoutService.GetFileByHash:output_type -> layout.v1.GetFileByHashResponse
+	28, // 87: layout.v1.LayoutService.ListFiles:output_type -> layout.v1.ListFilesResponse
+	30, // 88: layout.v1.LayoutService.DeleteFile:output_type -> layout.v1.DeleteFileResponse
+	32, // 89: layout.v1.LayoutService.ReplaceNode:output_type -> layout.v1.ReplaceNodeResponse
+	34, // 90: layout.v1.LayoutService.AddStripes:output_type -> layout.v1.AddStripesResponse
+	38, // 91: layout.v1.LayoutService.GetReconfigStatus:output_type -> layout.v1.GetReconfigStatusResponse
+	42, // 92: layout.v1.LayoutService.ResumeReconfig:output_type -> layout.v1.ResumeReconfigResponse
+	44, // 93: layout.v1.LayoutService.AbortReconfig:output_type -> layout.v1.AbortReconfigResponse
+	46, // 94: layout.v1.LayoutService.UpdateEndpoint:output_type -> layout.v1.UpdateEndpointResponse
+	48, // 95: layout.v1.LayoutService.AnnounceNode:output_type -> layout.v1.AnnounceNodeResponse
+	50, // 96: layout.v1.LayoutService.RemoveStandbyNode:output_type -> layout.v1.RemoveStandbyNodeResponse
+	52, // 97: layout.v1.LayoutService.HoldReplacement:output_type -> layout.v1.HoldReplacementResponse
+	54, // 98: layout.v1.LayoutService.AuthorizeHotDownload:output_type -> layout.v1.AuthorizeHotDownloadResponse
+	56, // 99: layout.v1.LayoutService.GetStanding:output_type -> layout.v1.GetStandingResponse
+	62, // 100: layout.v1.LayoutService.ReportHotUsage:output_type -> layout.v1.ReportHotUsageResponse
+	64, // 101: layout.v1.LayoutService.FilesAvailable:output_type -> layout.v1.FilesAvailableResponse
+	59, // 102: layout.v1.LayoutService.GetPrices:output_type -> layout.v1.GetPricesResponse
+	66, // 103: layout.v1.LayoutService.GetReadTickets:output_type -> layout.v1.GetReadTicketsResponse
+	68, // 104: layout.v1.LayoutService.VerifyFile:output_type -> layout.v1.VerifyFileResponse
+	70, // 105: layout.v1.LayoutService.SetFileVisibility:output_type -> layout.v1.SetFileVisibilityResponse
+	72, // 106: layout.v1.LayoutService.StopPaying:output_type -> layout.v1.StopPayingResponse
+	74, // 107: layout.v1.LayoutService.EndReadGrants:output_type -> layout.v1.EndReadGrantsResponse
+	76, // 108: layout.v1.LayoutService.GrantUpload:output_type -> layout.v1.GrantUploadResponse
+	78, // 109: layout.v1.LayoutService.RevokeUpload:output_type -> layout.v1.RevokeUploadResponse
+	81, // 110: layout.v1.LayoutService.ListUploadGrants:output_type -> layout.v1.ListUploadGrantsResponse
+	84, // 111: layout.v1.LayoutService.ListUploads:output_type -> layout.v1.ListUploadsResponse
+	86, // 112: layout.v1.LayoutService.SettleUpload:output_type -> layout.v1.SettleUploadResponse
+	88, // 113: layout.v1.LayoutService.DropHoleUploads:output_type -> layout.v1.DropHoleUploadsResponse
+	90, // 114: layout.v1.LayoutService.GrantLogReader:output_type -> layout.v1.GrantLogReaderResponse
+	92, // 115: layout.v1.LayoutService.RevokeLogReader:output_type -> layout.v1.RevokeLogReaderResponse
+	95, // 116: layout.v1.LayoutService.ListLogReaders:output_type -> layout.v1.ListLogReadersResponse
+	81, // [81:117] is the sub-list for method output_type
+	45, // [45:81] is the sub-list for method input_type
+	45, // [45:45] is the sub-list for extension type_name
+	45, // [45:45] is the sub-list for extension extendee
+	0,  // [0:45] is the sub-list for field type_name
 }
 
 func init() { file_layout_v1_layout_proto_init() }
@@ -6558,7 +6787,7 @@ func file_layout_v1_layout_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_layout_v1_layout_proto_rawDesc), len(file_layout_v1_layout_proto_rawDesc)),
 			NumEnums:      5,
-			NumMessages:   89,
+			NumMessages:   91,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

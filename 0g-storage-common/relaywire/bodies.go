@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/common/hexutil"
 
 	"github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-common/object"
 	layoutv1 "github.com/0gfoundation/0g-storage-v2-sdk/0g-storage-common/proto/gen/layoutv1"
@@ -134,9 +135,11 @@ type Listing struct {
 }
 
 // ListedFile is a file a listing names, available since AvailableAt, unix
-// seconds; Public whether anyone may read it, and Object whether it is
+// seconds; Public whether anyone may read it, Object whether it is
 // public as an object's piece list, opening its pieces too
-// (private-reads-design.md §5.2, §13.5). Both are always written.
+// (private-reads-design.md §5.2, §13.5), and PaidBy the account that pays
+// for a public file's downloads, "" each reader's own (paid-by-design.md
+// §2). All are always written.
 type ListedFile struct {
 	FileID      Decimal `json:"fileId"`
 	DataHash    Hash    `json:"dataHash"`
@@ -144,16 +147,37 @@ type ListedFile struct {
 	AvailableAt int64   `json:"availableAt"`
 	Public      bool    `json:"public"`
 	Object      bool    `json:"object"`
+	PaidBy      string  `json:"paidBy"`
+}
+
+// PublishRequest is the body of PUT /v1/files/{dataHash}/public: who pays
+// for the file's downloads (paid-by-design.md §3), "owner" for the file's
+// account; a body without it, or none, is each reader's own. Another account,
+// by its id, comes with its agreement (§4): when it was signed, unix
+// seconds, and the signature, 65 bytes, R ‖ S ‖ V.
+type PublishRequest struct {
+	PaidBy         string        `json:"paidBy,omitempty"`
+	PayerSignedAt  uint64        `json:"payerSignedAt,omitempty"`
+	PayerSignature hexutil.Bytes `json:"payerSignature,omitempty"`
+}
+
+// PayerStopped is the answer of DELETE /v1/files/{dataHash}/payer
+// (paid-by-design.md §4): whether the signer's account was paying for the
+// file; false changed nothing.
+type PayerStopped struct {
+	Stopped bool `json:"stopped"`
 }
 
 // Visibility is the answer of PUT and DELETE /v1/files/{dataHash}/public
 // (private-reads-design.md §8.4): the file, whether it is now public and as
-// an object, and its account's id.
+// an object, its account's id, and the id of the account that pays for its
+// downloads, "" each reader's own.
 type Visibility struct {
 	FileID    Decimal `json:"fileId"`
 	Public    bool    `json:"public"`
 	Object    bool    `json:"object"`
 	AccountID string  `json:"accountId"`
+	PaidBy    string  `json:"paidBy"`
 }
 
 // GrantsEnded is DELETE /v1/files/{dataHash}/grants's answer (§6.4, §8.4):
@@ -366,7 +390,10 @@ type HotTicket struct {
 // cap lifts by itself (unix seconds, 0 for none). AllowanceMicros is what
 // the signer's budgets alone leave, in micro-USD, never the payer's
 // balance: nil, and no key in the body, when no budget bounds the signer,
-// which is not 0. Payer is the paying account's figures, set only for an
+// which is not 0. UnpaidSince and ReclaimAt are, while the account is
+// unpaid, since when and from when its data may be erased (unix seconds,
+// both 0 otherwise); EmailBound says whether anyone is warned by email
+// before that. Payer is the paying account's figures, set only for an
 // owner of an account that pays for itself: nil, and no key in the body,
 // for anyone else.
 type Standing struct {
@@ -376,6 +403,9 @@ type Standing struct {
 	Verdict         string         `json:"verdict"`
 	Reason          string         `json:"reason"`
 	ResetsAt        int64          `json:"resetsAt"`
+	UnpaidSince     int64          `json:"unpaidSince"`
+	ReclaimAt       int64          `json:"reclaimAt"`
+	EmailBound      bool           `json:"emailBound"`
 	AllowanceMicros *int64         `json:"allowanceMicros,omitempty"`
 	Payer           *PayerStanding `json:"payer,omitempty"`
 }

@@ -1,5 +1,6 @@
 import { secp256k1 } from "@noble/curves/secp256k1.js";
 import { TypedDataEncoder, getBytes, type TypedDataDomain, type TypedDataField } from "ethers";
+import { toHex } from "./datahash.js";
 import { UsageError } from "./errors.js";
 
 // The statements a user signs for a relayer to carry (relayer-design.md §3),
@@ -13,10 +14,12 @@ import { UsageError } from "./errors.js";
 //   HotDownload(bytes32 dataHash,uint64 signedAt)
 //   Standing(uint64 signedAt)
 //   List(uint64 signedAt)
-//   Publish(bytes32 dataHash,uint64 signedAt)
-//   PublishObject(bytes32 dataHash,uint64 signedAt)
+//   Publish(bytes32 dataHash,string paidBy,uint64 signedAt)
+//   PublishObject(bytes32 dataHash,string paidBy,uint64 signedAt)
 //   Unpublish(bytes32 dataHash,uint64 signedAt)
 //   EndReadGrants(bytes32 dataHash,uint64 signedAt)
+//   PayForDownloads(string owner,bytes32 dataHash,bool object,uint64 signedAt)
+//   StopPaying(string owner,bytes32 dataHash,uint64 signedAt)
 //   Read(bytes32 dataHash,uint64 signedAt,uint64 expiresAt)
 //   ReadObject(bytes32 objectId,uint64 signedAt,uint64 expiresAt)
 //   GrantUpload(string grantee,bytes label,uint64 dailyByteCap,uint64 signedAt)
@@ -33,11 +36,15 @@ import { UsageError } from "./errors.js";
 // deletes. A Standing and a List name no content, so they differ in their
 // type hashes alone. The visibility statements (private-reads-design.md
 // §8.4) open a file to every reader, as a file or as an object, close it,
-// or end its read grants; each has a HotDownload's fields and its own type
-// hash. A
-// Read and a ReadObject are read grants (§6.1): a bearer token for one
-// file's bytes, or an object and its pieces, until expiresAt. No relayer
-// carries them as a signed call's statement; they travel as encoded grants (below).
+// or end its read grants, each under its own type hash; one that opens a
+// file names who pays for its downloads (paid-by-design.md §3): "owner", the
+// file's account, an account's id, or "", each reader's own. A
+// PayForDownloads is another account's agreement to pay for owner's file, or
+// for the object and its pieces (§4): it travels inside the owner's publish,
+// never as a signed call's statement; a StopPaying ends that. A Read and a
+// ReadObject are read grants (§6.1): a bearer token for one file's bytes, or
+// an object and its pieces, until expiresAt. No relayer carries them as a
+// signed call's statement; they travel as encoded grants (below).
 // A GrantUpload lets the grantee account upload, under the label, files the
 // signer's account owns and pays for, at most dailyByteCap bytes a UTC day
 // (0 = uncapped); a RevokeUpload ends that grant; a ListUploadGrants reads
@@ -71,7 +78,11 @@ export interface Domain {
 // (hot-storage-design.md §3.1), a Standing the read of the signer's account's
 // standing and a List the listing of its files (storage-accounts-design.md
 // §6); a Publish, a PublishObject, an Unpublish and an EndReadGrants change
-// the visibility of the signer's file with dataHash; a Read grants
+// the visibility of the signer's file with dataHash, the first two naming in
+// paidBy who pays for its downloads ("" for each reader); a PayForDownloads
+// agrees that the signer's account pays for the downloads of the file with
+// dataHash of the account owner, as an object with object set, and a
+// StopPaying ends that; a Read grants
 // dataHash's bytes and a ReadObject the object objectId until expiresAt; a
 // GrantUpload grants grantee uploads under label (absent or empty for none)
 // within dailyByteCap (absent or 0 for uncapped), a RevokeUpload ends that
@@ -87,7 +98,10 @@ export type Statement =
   | { kind: "HotDownload"; dataHash: Uint8Array; signedAt: bigint }
   | { kind: "Standing"; signedAt: bigint }
   | { kind: "List"; signedAt: bigint }
-  | { kind: "Publish" | "PublishObject" | "Unpublish" | "EndReadGrants"; dataHash: Uint8Array; signedAt: bigint }
+  | { kind: "Publish" | "PublishObject"; dataHash: Uint8Array; paidBy: string; signedAt: bigint }
+  | { kind: "Unpublish" | "EndReadGrants"; dataHash: Uint8Array; signedAt: bigint }
+  | { kind: "PayForDownloads"; owner: string; dataHash: Uint8Array; object: boolean; signedAt: bigint }
+  | { kind: "StopPaying"; owner: string; dataHash: Uint8Array; signedAt: bigint }
   | { kind: "Read"; dataHash: Uint8Array; signedAt: bigint; expiresAt: bigint }
   | { kind: "ReadObject"; objectId: Uint8Array; signedAt: bigint; expiresAt: bigint }
   | { kind: "GrantUpload"; grantee: string; label?: Uint8Array; dailyByteCap?: bigint; signedAt: bigint }
@@ -106,10 +120,15 @@ const TYPES: Record<Statement["kind"], TypedDataField[]> = {
   HotDownload: [{ name: "dataHash", type: "bytes32" }, { name: "signedAt", type: "uint64" }],
   Standing: [{ name: "signedAt", type: "uint64" }],
   List: [{ name: "signedAt", type: "uint64" }],
-  Publish: [{ name: "dataHash", type: "bytes32" }, { name: "signedAt", type: "uint64" }],
-  PublishObject: [{ name: "dataHash", type: "bytes32" }, { name: "signedAt", type: "uint64" }],
+  Publish: [{ name: "dataHash", type: "bytes32" }, { name: "paidBy", type: "string" }, { name: "signedAt", type: "uint64" }],
+  PublishObject: [{ name: "dataHash", type: "bytes32" }, { name: "paidBy", type: "string" }, { name: "signedAt", type: "uint64" }],
   Unpublish: [{ name: "dataHash", type: "bytes32" }, { name: "signedAt", type: "uint64" }],
   EndReadGrants: [{ name: "dataHash", type: "bytes32" }, { name: "signedAt", type: "uint64" }],
+  PayForDownloads: [
+    { name: "owner", type: "string" }, { name: "dataHash", type: "bytes32" },
+    { name: "object", type: "bool" }, { name: "signedAt", type: "uint64" },
+  ],
+  StopPaying: [{ name: "owner", type: "string" }, { name: "dataHash", type: "bytes32" }, { name: "signedAt", type: "uint64" }],
   Read: [{ name: "dataHash", type: "bytes32" }, { name: "signedAt", type: "uint64" }, { name: "expiresAt", type: "uint64" }],
   ReadObject: [{ name: "objectId", type: "bytes32" }, { name: "signedAt", type: "uint64" }, { name: "expiresAt", type: "uint64" }],
   GrantUpload: [
@@ -136,11 +155,16 @@ function valueOf(s: Statement): Record<string, unknown> {
     case "Delete":
       return { label: s.label ?? NO_LABEL, dataHash: s.dataHash, signedAt: s.signedAt };
     case "HotDownload":
-    case "Publish":
-    case "PublishObject":
     case "Unpublish":
     case "EndReadGrants":
       return { dataHash: s.dataHash, signedAt: s.signedAt };
+    case "Publish":
+    case "PublishObject":
+      return { dataHash: s.dataHash, paidBy: s.paidBy, signedAt: s.signedAt };
+    case "PayForDownloads":
+      return { owner: s.owner, dataHash: s.dataHash, object: s.object, signedAt: s.signedAt };
+    case "StopPaying":
+      return { owner: s.owner, dataHash: s.dataHash, signedAt: s.signedAt };
     case "Standing":
     case "List":
     case "ListUploadGrants":
@@ -200,6 +224,52 @@ export function signDigest(digest: Uint8Array, key: Uint8Array): Uint8Array {
   sig.set(rec.subarray(1), 0); // noble puts V first; the statement has it last
   sig[64] = rec[0]!;
   return sig;
+}
+
+// Payer is who a publish says pays for its file's downloads
+// (paid-by-design.md §1): OWNER_PAYS, the file's account; READERS_PAY, each
+// reader for its own; or another account by its id, with that account's
+// agreement, a PayForDownloads one of its keys signed (§4).
+export interface Payer {
+  account: string; // "owner", "", or an account id, a lowercase UUID
+  signedAt: bigint; // another account's agreement's signedAt, unix seconds; else 0n
+  signature: Uint8Array; // and its signature, as sign makes one; else empty
+}
+const NO_SIGNATURE = new Uint8Array();
+export const OWNER_PAYS: Payer = { account: "owner", signedAt: 0n, signature: NO_SIGNATURE };
+export const READERS_PAY: Payer = { account: "", signedAt: 0n, signature: NO_SIGNATURE };
+
+// agree signs s under d with key, a key of the account payer: the agreement
+// as the file's publisher needs it.
+export function agree(d: Domain, payer: string, s: Statement & { kind: "PayForDownloads" }, key: Uint8Array): Payer {
+  return { account: payer, signedAt: s.signedAt, signature: sign(d, s, key) };
+}
+
+// payerText is p as it is passed on: "owner", nothing for each reader, or an
+// agreement, "<account id>.<signedAt>.<signature, hex>", as Go's CLI prints
+// and takes it.
+export function payerText(p: Payer): string {
+  return p.signature.length === 0 ? p.account : `${p.account}.${p.signedAt}.${toHex(p.signature)}`;
+}
+
+// parsePayer reads a payer as payerText writes it, strictly: any other
+// spelling, a bare account id among them, which no publish takes without its
+// agreement, is a UsageError. It checks the form alone, never the signature.
+export function parsePayer(text: string): Payer {
+  if (text === "owner") return OWNER_PAYS;
+  if (text === "") return READERS_PAY;
+  const m = /^([0-9a-f-]+)\.([1-9][0-9]{0,19})\.([0-9a-f]{130})$/.exec(text);
+  const signedAt = BigInt(m?.[2] ?? 0);
+  if (!m || !isAccountId(m[1]!) || signedAt >= 1n << 64n) {
+    throw new UsageError(`paidBy is "owner", the file's account, or another account's agreement, as its payForDownloads answers it, not ${JSON.stringify(text)}`);
+  }
+  return { account: m[1]!, signedAt, signature: new Uint8Array(Buffer.from(m[3]!, "hex")) };
+}
+
+// isAccountId reports whether s is an account id as a statement spells it: a
+// lowercase UUID.
+export function isAccountId(s: string): boolean {
+  return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(s);
 }
 
 // A read grant's sizes and its longest life (private-reads-design.md §6.1):

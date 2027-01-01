@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/hex"
 	"flag"
@@ -104,13 +105,15 @@ func describeListing(l transfer.Listing) string {
 
 // visibilityOf is a listed file's visibility (private-reads-design.md
 // §5.1): "object" when published as an object's list, which opens its
-// pieces too, "public" when published alone, else "private".
+// pieces too, "public" when published alone, each with who pays for its
+// downloads, an account's id or "readers"; else "private".
 func visibilityOf(f transfer.ListedFile) string {
-	switch {
-	case f.Public && f.Object:
-		return "object"
-	case f.Public:
-		return "public"
+	if !f.Public {
+		return "private"
 	}
-	return "private"
+	v := "public"
+	if f.Object {
+		v = "object"
+	}
+	return v + " paidBy=" + cmp.Or(f.PaidBy, "readers")
 }

@@ -19,12 +19,13 @@ import (
 //
 // It prints the standing of the user key's account (storage-accounts-design.md
 // §13): serving with what its budgets leave, or stopped with the reason and
-// when that lifts, an owner's live balance, recurring cost and runway, and,
-// stopped for no funds, where to top up. The key signs the read: the
-// layout's GetStanding over a connection bound to it, or the relayer's
-// standing with -relayer. Then it prints the prices in effect, read from the
-// same service, the layout or the relayer. A usage error returns 2; a failed
-// standing or price read, 1.
+// when that lifts; an owner's live balance, recurring cost and runway; while
+// the account is unpaid, from when its files may be erased; stopped for no
+// funds, where to top up; and that no email is bound, when none is. The key
+// signs the read: the layout's GetStanding over a connection bound to it, or
+// the relayer's standing with -relayer. Then it prints the prices in effect,
+// read from the same service, the layout or the relayer. A usage error
+// returns 2; a failed standing or price read, 1.
 func runBalance(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("balance", flag.ExitOnError)
 	tf := addTransportFlags(fs)
@@ -112,8 +113,10 @@ func defaultConsole(fs *flag.FlagSet) string {
 // describeStanding renders the standing's lines: its account serving, with
 // its allowance or that no budget limits it (spec §13, S15), or stopped, with
 // the reason and, when it lifts, the instant in UTC; then, for an owner of an
-// account that pays for itself, the payer's figures; a stop for no funds adds
-// where to top up, console, or the 0G account console by name when it is "".
+// account that pays for itself, the payer's figures; while it is unpaid,
+// since when, and from when its files may be erased; a stop for no funds adds
+// where to top up, console, or the 0G account console by name when it is "";
+// and, with no email bound, that no warning comes.
 func describeStanding(s transfer.Standing, console string) string {
 	out := fmt.Sprintf("client: balance: account %s: ", s.AccountID)
 	switch {
@@ -135,12 +138,19 @@ func describeStanding(s transfer.Standing, console string) string {
 		}
 		out += "\n"
 	}
+	if !s.UnpaidSince.IsZero() {
+		out += "client: balance: unpaid since " + s.UnpaidSince.UTC().Format(time.RFC3339) +
+			": its files may be erased from " + s.ReclaimAt.UTC().Format(time.RFC3339) + " on\n"
+	}
 	if s.Verdict == "stop" && s.Reason == "no_funds" {
 		if console == "" {
 			out += "client: balance: top up in the 0G account console\n"
 		} else {
 			out += "client: balance: top up at " + console + "\n"
 		}
+	}
+	if !s.EmailBound {
+		out += "client: balance: " + noEmail + "; an owner or billing manager binds one with client bind-email\n"
 	}
 	return out
 }

@@ -661,11 +661,13 @@ func TestClientsMapEachDownloadRefusal(t *testing.T) {
 		is, not error
 		says    string
 	}{
-		"owner cannot pay": {&relayfake.Refusal{Status: 402, Code: "FailedPrecondition", Reason: "OWNER_CANNOT_PAY"}, ErrOwnerCannotPay, ErrHotUnavailable, "the file's owner cannot pay for downloads now"},
-		"no funds":         {&relayfake.Refusal{Status: 402, Code: "FailedPrecondition", Reason: "ACCOUNT", AccountReason: "no_funds"}, ErrHotUnavailable, ErrOwnerCannotPay, "no_funds"},
-		"not found":        {&relayfake.Refusal{Status: 404, Code: "NotFound"}, transfer.ErrNoSuchFile, nil, "not found, or not readable with this key or grant"},
-		"no hot storage":   {&relayfake.Refusal{Status: 501, Code: "Unimplemented"}, ErrNoDownloads, ErrHotUnavailable, "this deployment serves no downloads"},
-		"grant invalid":    {&relayfake.Refusal{Status: 401, Code: "PermissionDenied", Reason: "READ_GRANT_INVALID"}, nil, ErrHotUnavailable, "grant_max_secs"},
+		"owner cannot pay": {&relayfake.Refusal{Status: 402, Code: "FailedPrecondition", Reason: "OWNER_CANNOT_PAY"}, ErrOwnerCannotPay, ErrHotUnavailable,
+			"the file's owner, or the account paying for its downloads, cannot pay now"},
+		"no funds":       {&relayfake.Refusal{Status: 402, Code: "FailedPrecondition", Reason: "ACCOUNT", AccountReason: "no_funds"}, ErrHotUnavailable, ErrOwnerCannotPay, "no_funds"},
+		"not found":      {&relayfake.Refusal{Status: 404, Code: "NotFound"}, transfer.ErrNoSuchFile, nil, "not found, or not readable with this key or grant"},
+		"no hot storage": {&relayfake.Refusal{Status: 501, Code: "Unimplemented"}, ErrNoDownloads, ErrHotUnavailable, "this deployment serves no downloads"},
+		"grant invalid":  {&relayfake.Refusal{Status: 401, Code: "PermissionDenied", Reason: "READ_GRANT_INVALID"}, nil, ErrHotUnavailable, "grant_max_secs"},
+		"readers pay":    {&relayfake.Refusal{Status: 401, Code: "Unauthenticated", Reason: "READER_PAYS"}, nil, ErrOwnerCannotPay, "READER_PAYS"},
 	} {
 		f, h := hotFake(t, data, 7)
 		f.OnTicket = func(*relayfake.Upload, relayfake.TicketAsk) *relayfake.Refusal { return c.refuse }

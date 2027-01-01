@@ -14,7 +14,7 @@ any language, uses the relayer's HTTP API instead: see
 ## Install
 
 ```sh
-npm install @0glabs/0g-storage-v2-ts-sdk@0.6.0
+npm install @0glabs/0g-storage-v2-ts-sdk@0.7.0
 ```
 
 ## Quick start
@@ -81,7 +81,10 @@ await client.close();
   by itself, `resetsAt`; `allowanceMicros`, the remainder of the key's
   bounds (the sponsorship's cap, when a sponsor pays, and the key's, its
   principal's and the account's budgets) in micro-USD, never the account's
-  balance, and absent when no cap or budget is set; `payer`, for an owner
+  balance, and absent when no cap or budget is set; `unpaidSince` and
+  `reclaimAt`, while the account is unpaid, since when and from when its data
+  may be erased; `emailBound`, whether an owner or billing manager has an
+  email login, to be warned before that; `payer`, for an owner
   of an account that pays for itself alone, the account's figures in
   micro-USD (`payerId`; `liveMicros`, its live balance, below 0 in debt;
   `recurringMicros`, the daily cost of what it keeps; `runwaySecs`, how
@@ -149,8 +152,10 @@ A refusal is an `AccountServiceError` with the service's `status` and
 `reason`, and removes `keyFile`. One with `outcomeUnknown` keeps it: the key
 may be registered all the same, which `balance()` with it tells. On the
 testnet, 0G funds the account: send your 0G contact the `accountId`
-`registerKey` answers. There is no self-serve top-up yet. It needs an email
-bound before it holds data.
+`registerKey` answers. There is no self-serve top-up yet. An email is
+optional, but the account service warns only by email before an unpaid
+account's data is erased: a user made by a wallet has none, and reads from
+when in `balance()` (`reclaimAt`).
 
 ### A backend's key: an org and a service principal
 
@@ -172,15 +177,15 @@ SVC=$(curl -s -X POST $AS/v1/accounts/$ORG/services -H "Authorization: Bearer $S
   -d "{\"type\": \"bearer\", \"principal_id\": \"$SVC\", \"scopes\": [\"keys:create\"]}" | jq -r .token > mgmt.key)
 ```
 
-You own the org you make; signed in by email, it has the email it needs.
-The management key is shown this once, and `mgmt.key` holds it: pass it as
-`mgmtKey`, with `account` the org's id and `principal` the service's. Or
-skip the management key: as the org's owner, `registerKey({ email, code },
-{ account, principal, keyFile })` registers the key for the service
-principal directly. On the testnet, send your 0G contact the org's id to
-have it funded. The account service's other routes, for members, budgets,
-limits and sponsorships, are not published yet: ask your 0G contact for the
-ones you need.
+You own the org you make; signed in by email, you are warned before its
+unpaid data is erased. The management key is shown this once, and `mgmt.key`
+holds it: pass it as `mgmtKey`, with `account` the org's id and `principal`
+the service's. Or skip the management key: as the org's owner,
+`registerKey({ email, code }, { account, principal, keyFile })` registers
+the key for the service principal directly. On the testnet, send your 0G
+contact the org's id to have it funded. The account service's other routes,
+for members, budgets, limits and sponsorships, are not published yet: ask
+your 0G contact for the ones you need.
 
 ## Objects bigger than one file
 
@@ -235,7 +240,7 @@ files up and deletes them, but downloads nothing.
 `download`, `downloadObject` and `deleteObject`'s read of an object's list
 read from hot nodes, caches run by storage providers, through the relayer:
 billed per GiB served to the file's account, at the network's hot price,
-whoever reads. Each file, an object's pieces included, takes a ticket the
+whoever reads, or to your own for a public file whose readers pay. Each file, an object's pieces included, takes a ticket the
 relayer answers for the hot node to read it from, asked signed with your
 `userKey` or unsigned. A node that fails or stalls is left for the next,
 and the download carries on from the byte it reached, trying at most three.
@@ -246,22 +251,26 @@ The whole file is checked against its data hash. A download reads:
 - a file shared with you, with its grant, the `grant` of a share link:
   `download(dataHash, "photo.jpg", { grant })`, or
   `downloadObject(objectId, "disk.img", { grant })` for a shared object;
-- a public file, with a key or without: `download(dataHash, "photo.jpg", {
-  owner })`, `owner` the account a public link names, which pays.
+- a public file: `download(dataHash, "photo.jpg", { owner })`, `owner` the
+  account that published it. The download is billed to that account, to
+  another that agreed to pay, or to yours, as the publish said
+  ([below](#who-pays-for-a-public-files-downloads)).
 
-A client made without a `userKey` downloads anonymously: public files and
-grants only. Anything else is a `NoSuchFileError`, "not found, or not
-readable with this key or grant".
+A client made without a `userKey` downloads anonymously: with a grant, and
+public files an account pays for. A public file whose readers pay is refused
+`READER_PAYS` (a `RefusedError`): connect with a `userKey`. Anything else is
+a `NoSuchFileError`, "not found, or not readable with this key or grant".
 `deleteObject` reads the list the same way, billed as a download, so it
 needs what a download needs: a key with `read` off is refused `limit_read`
 (a `RefusedError`), and nothing is deleted.
 
 A download is refused while your account's verdict stops it (no funds, a
 budget spent, …): an `InsufficientBalanceError`. A reader from outside the
-file's account is refused while the file's owner cannot pay: an
-`OwnerCannotPayError` (`OWNER_CANNOT_PAY`), which only the owner can lift.
-`HOT_BUSY`, too many outside readers of one owner being admitted, or the
-owner not admissible just now, is retried. A first ticket answered `NO_HOT_NODE`, as from a restarted layout,
+file's account is refused while the file's owner, or the account paying for
+its downloads, cannot pay: an `OwnerCannotPayError` (`OWNER_CANNOT_PAY`),
+which only that account can lift.
+`HOT_BUSY`, too many outside readers of one owner being admitted, the
+owner not admissible just now, or who pays changing, is retried. A first ticket answered `NO_HOT_NODE`, as from a restarted layout,
 is asked again for up to 3 minutes, the hot wait; then it is a
 `RefusedError` with `reason` `NO_HOT_NODE`: try again later. A hot node's
 `429`, a reader already running 8 downloads on it, is waited out for its
@@ -280,8 +289,9 @@ relayer only.
 
 ## Sharing and publishing
 
-Your account's files are private. Two ways let others read one, both billed
-to your account for every download, whoever reads:
+Your account's files are private. Two ways let others read one: a share
+link, whose downloads your account pays for, and a publish, which says who
+pays:
 
 ```ts
 // A share link: a read grant signed with your key, here, lasting an hour.
@@ -289,14 +299,16 @@ const { grant, url, expiresAt } = await client.share(dataHash, { expiresInSecs: 
 // url: `${relayer}/v1/files/${dataHash}?grant=${grant}`; downloads take { grant }.
 await client.endLinks(dataHash); // { fileId, grantsCutoff }: every link signed so far ends
 
-// Public: anyone downloads it, with any key or none.
-const { url: publicUrl } = await client.setPublic(dataHash, true); // `${relayer}/v1/files/${dataHash}?owner=${accountId}`
+// Public, your account paying: anyone downloads it, with any key or none.
+const { url: publicUrl } = await client.setPublic(dataHash, true, { paidBy: "owner" }); // `${relayer}/v1/files/${dataHash}?owner=${accountId}`
+await client.upload("photo.jpg", { public: true, paidBy: "owner" }); // { fileId, dataHash, dedup, public: true, paidBy, url }
+// Public, each reader paying for its own downloads, with its own key.
+await client.setPublic(dataHash, true);
 await client.setPublic(dataHash, false); // private again
-await client.upload("photo.jpg", { public: true }); // { fileId, dataHash, dedup, public: true, url }
 
 // Objects: their pieces too.
 await client.shareObject(objectId, { expiresInSecs: 3600 });
-await client.publishObject(objectId);
+await client.publishObject(objectId, { paidBy: "owner" });
 ```
 
 - **`share`** and **`shareObject`** sign a grant on this machine and answer
@@ -320,19 +332,75 @@ await client.publishObject(objectId);
   clock is behind the deployment's, a process warning says the clock is
   behind by how much: links signed in that gap still open the file.
 - **`setPublic`** and **`publishObject`** answer `Published`, `{fileId,
-  public, object, accountId, url?}`; `url`, through a relayer while public,
-  names your account as the one that pays. `upload` and `uploadObject` with
-  `{ public: true }` publish once stored and add `public` and `url` to their
-  answer; a publish that fails throws, leaving the file stored and private,
-  and the same upload run again publishes it.
+  public, object, accountId, paidBy, url?}`. `upload` and `uploadObject` with
+  `{ public: true }` publish once stored and add `public`, `paidBy` and `url`
+  to their answer; a publish that fails throws, leaving the file stored and
+  private, and the same upload run again publishes it.
 - A link opened in a browser redirects to a hot node, and the bytes it gets
   are unverified; `download` checks every byte.
 
-Publishing, sharing and ending links need the key's `read` and `publish`
-flags (`storage.publish`): turning `publish` off is the only thing that
-keeps a key from spending the account's money on outside readers. The
-account pays for them with no cap, in no member's budget; they show in its
-usage as one line whose member is the account's own id. Only the account
+### Who pays for a public file's downloads
+
+`setPublic`, `publishObject` and a public upload take `PublishOptions`,
+`{ paidBy? }`:
+
+- **`paidBy: "owner"`**: your account pays for every download, whoever
+  reads. The answer's `paidBy` is your account's id and, through a relayer,
+  `url` its public link.
+- **`paidBy: agreement`**: another account pays for every download, as it
+  agreed to ([below](#another-account-pays)). The answer's `paidBy` is that
+  account's id, and `url` the public link.
+- **left out**: each reader pays for its own downloads, billed to its account
+  as a download of its own files is, without being asked first. Its key
+  needs its `read` and `hot` flags on. A download without a key is refused
+  `READER_PAYS`, a plain link's too, so the answer has no `url`, and its
+  `paidBy` is `""`. A web page plays such a file from a ticket the reader
+  signs ([Hot downloads](#hot-downloads)).
+
+Publish again to change who pays; `listFiles` tells it for each file.
+Whoever pays, the file is served to others only while your account is in good
+standing, and so is an account that pays for them all: once either is
+stopped (no funds, a budget spent), they are refused `OWNER_CANNOT_PAY`.
+
+### Another account pays
+
+An account agrees to pay for another's public file with a key of its own,
+whose `read` and `publish` flags are on:
+
+```ts
+// The paying account, once the file is stored. owner is the id of the
+// account that holds it: its balance() answers it as accountId.
+const agreement = await payer.payForDownloads({ owner, dataHash });
+
+// The file's account, given that agreement, a string, within 15 minutes.
+await client.setPublic(dataHash, true, { paidBy: agreement });
+
+// The paying account, whenever it likes: each reader pays from then on.
+await payer.stopPaying({ owner, dataHash }); // true, or false when it was not paying
+```
+
+- **An agreement** is for that one file, or with `object: true` for that
+  object and its pieces (`publishObject`), and is used once. A publish whose
+  agreement does not hold is refused `PAYER_SIGNATURE_INVALID`, a
+  `RefusedError`, and changes nothing: the paying account agrees again.
+  `upload` and `uploadObject` take none: publish once the file is stored.
+- **It sets no limit.** The paying account pays for every download, as an
+  owner does with `paidBy: "owner"`, until `stopPaying`, or until you publish
+  the file again or make it private. An agreement not used yet can't be taken
+  back: it works until 15 minutes after it was signed. Nothing lists the
+  files an account pays for: keep what it agrees to.
+- `payForDownloads` changes nothing by itself. It needs a relayer, which
+  says which account the key is of.
+
+### What outside readers cost
+
+Publishing, sharing, ending links and agreeing to pay need the key's `read`
+and `publish` flags (`storage.publish`): turning `publish` off is the only
+thing that keeps a key from spending the account's money on outside readers.
+The account pays for those of what it shares, of what it publishes with
+`paidBy: "owner"` and of what it agreed to pay for, with no cap, in no
+member's budget; they show in its usage as one line whose member is the
+account's own id. Only the account
 budget, its funds or making the file private stop scripted downloads, and
 reaching the budget stops the account's own downloads and uploads too: set
 an account budget, publish what outsiders may hammer from an account of its
@@ -412,7 +480,7 @@ await client.revokeLogReader(readerAccountId, { label: "inbox" }); // true if th
 
 | Option | Default | |
 |---|---|---|
-| `userKey` | none | Hex private key, or a path to a file holding it. Needed by `upload`, `delete`, `listFiles`, `listUploads`, `balance()`, `share`, the visibility and the grant calls; without it a download is anonymous, reading public files and grants alone. |
+| `userKey` | none | Hex private key, or a path to a file holding it. Needed by `upload`, `delete`, `listFiles`, `listUploads`, `balance()`, `share`, the visibility and the grant calls; without it a download is anonymous: grants, and public files an account pays for, alone. |
 | `layout` | the testnet's | The layout service: `host`, `host:port`, `https://host` or `https://host:port`. |
 | `serviceAddress` | the testnet's | The layout service's on-chain identity, which its certificate must be bound to. |
 | `chainId` | `16602` | The chain's id, which a relayed request is signed under. |
@@ -434,8 +502,8 @@ the call it came from, if any:
 |---|---|
 | `UsageError` | A bad argument or a missing option; nothing was sent. |
 | `InsufficientBalanceError` | A `RefusedError` for the account's verdict (`accountReason` `no_funds`, `account_budget`, `principal_budget`, `key_budget`, `sponsor_ending`, `sponsor_cap`, `pay_conflict` or `closed`) or its `runway`: a stop lifts by itself at `resetsAt`, or as [The account](#the-account)'s table says; `consoleUrl` is where an owner will manage it, not live yet. |
-| `OwnerCannotPayError` | A `RefusedError` with `reason` `OWNER_CANNOT_PAY`: the file's owner cannot pay for downloads now, so it serves no reader from outside its account. Only the owner can lift it. |
-| `RefusedError` | The layout, a node or a hot node refused, with its `reason` (`NO_HOT_NODE` when no hot node can serve a file, `READ_GRANT_INVALID` or `READ_GRANT_EXPIRED` for a grant that does not open it, `ACCOUNT` for an account refusal, with its `accountReason`, `resetsAt` and `consoleUrl`, as for `email_required` or a `key_unknown` key) and `retry` flag. |
+| `OwnerCannotPayError` | A `RefusedError` with `reason` `OWNER_CANNOT_PAY`: the file's owner, or the account paying for its downloads, cannot pay now, so no reader from outside the file's account is served. Only that account can lift it. |
+| `RefusedError` | The layout, a node or a hot node refused, with its `reason` (`NO_HOT_NODE` when no hot node can serve a file, `READ_GRANT_INVALID` or `READ_GRANT_EXPIRED` for a grant that does not open it, `READER_PAYS` for a download without a key of a public file whose readers pay, `PAYER_SIGNATURE_INVALID` for a publish whose agreement to pay does not hold, `ACCOUNT` for an account refusal, with its `accountReason`, `resetsAt` and `consoleUrl`, as for `email_required` or a `key_unknown` key) and `retry` flag. |
 | `AccountServiceError` | From `registerKey`: the account service refused, or did not answer, with its `status`, `reason` and `outcomeUnknown`. |
 | `NoSuchFileError` | No such file, or none this key or grant reads: a download reads your account's files, a grant's and public ones, and a delete deletes only your own; an object piece not stored. |
 | `NotAnObjectError` | An `objectId` naming a file that is not a piece list. |
@@ -583,9 +651,10 @@ A web page (a drive app, say) uploads, downloads, lists and deletes files
 over the relayer's HTTP API, `https://galileo-storage-v2-relayer.0g.ai` on
 the testnet. It answers CORS for any origin and uses no cookies: uploads,
 deletes, listings, the standing, publishing and ending links are signed by
-the user, in the request's headers; a link, and a hot ticket for a public
-file or with a grant, are not. The examples below are plain JavaScript for a
-browser, with [ethers](https://docs.ethers.org/v6/) for signing.
+the user, in the request's headers; a link, and a hot ticket with a grant or
+for a public file an account pays for, are not. The examples below are plain
+JavaScript for a browser, with [ethers](https://docs.ethers.org/v6/) for
+signing.
 
 ### The account
 
@@ -604,19 +673,23 @@ Two choices:
   warning). The wallet shows the data hash and size it signs: one prompt
   per upload, again every 15 minutes of a long one, and one per delete.
 
-On the testnet, 0G funds the account ([Register a key](#register-a-key)); it needs an email bound
-before it holds data. `GET /v1/standing`, signed with
-a `Standing` statement, answers the key's standing: `{accountId,
-principalId, keyId, verdict, reason, resetsAt, allowanceMicros, payer}`,
+On the testnet, 0G funds the account ([Register a key](#register-a-key)).
+`GET /v1/standing`, signed with a `Standing` statement, answers the key's
+standing:
+`{accountId, principalId, keyId, verdict, reason, resetsAt, unpaidSince, reclaimAt, emailBound, allowanceMicros, payer}`,
+the times unix seconds, 0 for none; `unpaidSince` and `reclaimAt`, since
+when the account is unpaid and from when its data may be erased;
+`emailBound`, whether anyone is warned by email before that;
 `allowanceMicros` the remainder of the key's bounds (the sponsorship's cap
-and the key's, its principal's and the account's budgets), absent when no cap
-or budget is set; `payer`, `{payerId, liveMicros, recurringMicros,
-runwaySecs, lasts}`, the paying account's figures, set only for the owner of
-an account that pays for itself. `GET /v1/prices`, unsigned, answers the
-prices in effect: `{storageMicrosPerTibHour, hotMicrosPerGib, replicas}`,
-storage per TiB-hour for each of the `replicas` copies and hot downloads per
-GiB, in micro-USD; until a price is recorded it answers `503` with
-`accountReason` `no_price`, `retry` true and a `Retry-After`.
+and the key's, its principal's and the account's budgets), absent when no
+cap or budget is set; `payer`,
+`{payerId, liveMicros, recurringMicros, runwaySecs, lasts}`, the paying
+account's figures, set only for the owner of an account that pays for
+itself. `GET /v1/prices`, unsigned, answers the prices in effect:
+`{storageMicrosPerTibHour, hotMicrosPerGib, replicas}`, storage per TiB-hour
+for each of the `replicas` copies and hot downloads per GiB, in micro-USD;
+until a price is recorded it answers `503` with `accountReason` `no_price`,
+`retry` true and a `Retry-After`.
 
 A request the account refuses answers `reason` `ACCOUNT`, with
 `accountReason`, `resetsAt` when the stop lifts by itself, and `consoleUrl`,
@@ -627,7 +700,7 @@ status says what to do:
 | Status | `accountReason` | |
 |---|---|---|
 | `402` | `no_funds`, `runway`, `account_budget`, `principal_budget`, `key_budget`, `sponsor_ending`, `sponsor_cap`, `pay_conflict`, `closed` | The account's verdict stops new usage and deletes, or it does not cover the runway of what it would hold. `no_funds`, `runway`: the account is funded (on the testnet, through 0G). `account_budget`, `principal_budget`: an owner or billing manager raises it; `key_budget`: the key's own principal, an owner or admin raises it; or wait for `resetsAt`. `sponsor_cap`: wait for `resetsAt`, or the sponsor raises its cap. `sponsor_ending`: funding lifts nothing while the sponsorship hands back; the account's owner or billing manager leaves it at the account service (`POST /v1/sponsorships/{id}/leave`, with the sponsorship's id: the received one, the account as its `beneficiary_id`, that `GET /v1/accounts/{account id}/sponsorships` lists), and the account's own balance then serves. `pay_conflict`: ask 0G. `closed`: use another account. |
-| `403` | `email_required`, `key_not_storage`, `account_inactive`, `limit_<name>` | `email_required`: an owner or billing manager binds an email login, from their own session: `POST /v1/me/logins/email/start` with `{"address"}` mails a code, then `POST /v1/me/logins` with `{"kind": "email", "address", "code"}`. A user `registerKey({ walletKey })` made gets that session by a wallet sign-in, since an email sign-in with a new address is a new user: `POST /v1/auth/wallet/nonce`, then `POST /v1/auth/wallet/verify` with `{"message", "signature"}`, the EIP-4361 message naming `console`'s host, as `registerKey` signs it. `key_not_storage`: register a storage key. `account_inactive`: the account or principal is not active; an owner or admin acts, or use another account. `limit_<name>`: the flag `<name>` (`upload`, `delete`, `hot`, `read` or `publish`) is off for the account, the principal or the key; an owner or admin turns it on at the account service. |
+| `403` | `email_required`, `key_not_storage`, `account_inactive`, `limit_<name>` | `email_required`, only where the deployment requires an email: an owner or billing manager binds an email login, from their own session: `POST /v1/me/logins/email/start` with `{"address"}` mails a code, then `POST /v1/me/logins` with `{"kind": "email", "address", "code"}`. A user `registerKey({ walletKey })` made gets that session by a wallet sign-in, since an email sign-in with a new address is a new user: `POST /v1/auth/wallet/nonce`, then `POST /v1/auth/wallet/verify` with `{"message", "signature"}`, the EIP-4361 message naming `console`'s host, as `registerKey` signs it. `key_not_storage`: register a storage key. `account_inactive`: the account or principal is not active; an owner or admin acts, or use another account. `limit_<name>`: the flag `<name>` (`upload`, `delete`, `hot`, `read` or `publish`) is off for the account, the principal or the key; an owner or admin turns it on at the account service. |
 | `401` | `key_unknown`, `key_revoked` | The account service does not know the key, or it is revoked or expired: register another. |
 | `429` | `limit_hot_tickets_per_minute` | The hot tickets' rate: try again shortly. |
 | `503` | `account_unavailable`, `lookup_rate`, `no_price`, `contention`, `erasing` | Clears by itself: try again shortly. |
@@ -655,10 +728,15 @@ const TYPES = {
   HotDownload: [{ name: "dataHash", type: "bytes32" }, { name: "signedAt", type: "uint64" }],
   Standing: [{ name: "signedAt", type: "uint64" }],
   List: [{ name: "signedAt", type: "uint64" }],
-  Publish: [{ name: "dataHash", type: "bytes32" }, { name: "signedAt", type: "uint64" }],
-  PublishObject: [{ name: "dataHash", type: "bytes32" }, { name: "signedAt", type: "uint64" }],
+  Publish: [{ name: "dataHash", type: "bytes32" }, { name: "paidBy", type: "string" }, { name: "signedAt", type: "uint64" }],
+  PublishObject: [{ name: "dataHash", type: "bytes32" }, { name: "paidBy", type: "string" }, { name: "signedAt", type: "uint64" }],
   Unpublish: [{ name: "dataHash", type: "bytes32" }, { name: "signedAt", type: "uint64" }],
   EndReadGrants: [{ name: "dataHash", type: "bytes32" }, { name: "signedAt", type: "uint64" }],
+  PayForDownloads: [
+    { name: "owner", type: "string" }, { name: "dataHash", type: "bytes32" },
+    { name: "object", type: "bool" }, { name: "signedAt", type: "uint64" },
+  ],
+  StopPaying: [{ name: "owner", type: "string" }, { name: "dataHash", type: "bytes32" }, { name: "signedAt", type: "uint64" }],
 };
 
 // signed signs a statement with an ethers Signer and answers the headers
@@ -806,8 +884,9 @@ on a ticket. Two ways:
 - **A link** in an element's `src`, a link's `href` or a `fetch`: nothing to
   sign, and the element replays and seeks by itself ([Links](#links)).
 - **A ticket** the page asks for itself ([Hot downloads](#hot-downloads)),
-  signed with a key of the account that holds the file, or unsigned with a
-  grant or for a public file.
+  signed with a key of the account that holds the file, or of any account for
+  a public file whose readers pay; or unsigned, with a grant or for a public
+  file an account pays for.
 
 An object uploaded by `uploadObject` is read piece by piece on tickets, its
 list first; a piece of a shared or published object sends the list's bytes
@@ -816,12 +895,13 @@ with its ask.
 ### Links
 
 A share link carries a grant that `share` signs in Node.js (your backend,
-say); a public file's link names the account that published it, as
-`setPublic` answers it:
+say); the link of a public file that an account pays for names the file's
+own account, as `setPublic` answers it. A public file whose readers pay has
+no link:
 
 ```js
 // linkOf is the relayer's link to a file: with a grant, a share link; with
-// an owner, a public file's link, naming the account that pays.
+// an owner, a public file's link, naming the account that holds it.
 function linkOf(dataHash, { grant, owner }) {
   return `${RELAYER}/v1/files/${dataHash}?` + (grant ? `grant=${grant}` : `owner=${owner}`);
 }
@@ -845,20 +925,23 @@ video.src = linkOf(dataHash, { grant });
 - A share link is a bearer until it expires or `endLinks` ends it, and each
   use bills the account that shared it: keep it to the people it is for.
 - Refusals are the API's JSON: `401 READ_GRANT_INVALID` or
-  `READ_GRANT_EXPIRED` for a grant that does not open the file, `402
-  OWNER_CANNOT_PAY` when the file's owner cannot pay, `404` for a file the
-  link does not open, `429` past the rate, and `503 NO_HOT_NODE` or
+  `READ_GRANT_EXPIRED` for a grant that does not open the file, `401
+  READER_PAYS` for a public file whose readers pay, `402
+  OWNER_CANNOT_PAY` when the file's owner, or the account paying for its
+  downloads, cannot pay, `404` for a file the link does not open, `429` past the rate, and `503 NO_HOT_NODE` or
   `HOT_BUSY`: try again later.
 
 ### Hot downloads
 
 A hot download is read from a hot node, fast, and billed per GiB to the
-file's account. The page asks the relayer for a ticket, `POST
-/v1/hot/{dataHash}` with `{avoid, grant?, objectList?, owner?, fileId?}`
-(`fileId` names one file of `owner`'s, as a labelled file is read): signed
-as a `HotDownload` with a key, or with neither signature header,
-anonymous, for a public file or with a grant. A request with either header
-is signed and must verify. It reads the ticket's URL with `fetch`.
+file's account, or for a public file to [whoever pays for
+it](#who-pays-for-a-public-files-downloads). The page asks the relayer for a
+ticket, `POST /v1/hot/{dataHash}` with `{avoid, grant?, objectList?, owner?,
+fileId?}` (`fileId` names one file of `owner`'s, as a labelled file is
+read): signed as a `HotDownload` with a key, or with neither signature
+header, anonymous, with a grant or for a public file an account pays for. A
+request with either header is signed and must verify. The page reads the
+ticket's URL with `fetch`, or sets it as an element's `src`.
 
 ```js
 // hotTicket asks for a ticket to read a file from a hot node, avoiding the
@@ -885,19 +968,21 @@ const res = await fetch(ticket.url, { headers: { Range: "bytes=0-" } });
   an anonymous one its client address.
 - `objectList` is a piece list's bytes in standard base64, for a piece of
   a shared or published object; the body is at most 430,844 bytes. `avoid`
-  counts only for your account's own files.
+  counts only for a download your account pays for.
 - The relayer answers `404` for a file this key, grant or owner does not
   open, `401 READ_GRANT_INVALID` or `READ_GRANT_EXPIRED` for a grant that
-  does not open it, before the layout is asked, and `402 OWNER_CANNOT_PAY`
-  when the file's owner cannot pay.
-- **A ticket is a bearer token:** anyone with its URL reads the file, billed
-  to the file's account, until it expires. Keep it to the page.
+  does not open it, before the layout is asked, `401 READER_PAYS` for an
+  anonymous ask for a public file whose readers pay, and `402
+  OWNER_CANNOT_PAY` when the file's owner, or the account paying for its
+  downloads, cannot pay.
+- **A ticket is a bearer token:** anyone with its URL reads the file, on the
+  bill of whoever pays for the ticket, until it expires. Keep it to the page.
 - **`ACCOUNT`** refuses the ticket: the account's verdict stops new usage
   (`402`), or another of its reasons ([The account](#the-account)). Act as
   that table says.
 - **`503 NO_HOT_NODE`** means no hot node can serve the file now, `503
-  HOT_BUSY` too many outside readers of its owner being admitted or the
-  owner not admissible just now, `503 AT_CAPACITY` the relayer's tickets
+  HOT_BUSY` too many outside readers of its owner being admitted, the
+  owner not admissible just now or who pays changing, `503 AT_CAPACITY` the relayer's tickets
   in flight: try again after `Retry-After`.
 - **A node refusing a ticket** answers `401 TICKET_INVALID` or
   `TICKET_EXPIRED`, a ticket whose bytes are spent `416 TICKET_EXHAUSTED`
@@ -912,15 +997,17 @@ const res = await fetch(ticket.url, { headers: { Range: "bytes=0-" } });
 // The signer's account's files, newest first: at most limit (1 to 1000),
 // below before, the previous page's next, which is absent on the last page.
 const { files, next } = await call("GET", "/v1/files?limit=100", { headers: await signed(signer, "List", {}) });
-// files: [{ fileId, dataHash, fileSize, availableAt, public, object }], availableAt in unix seconds
+// files: [{ fileId, dataHash, fileSize, availableAt, public, object, paidBy }], availableAt in unix seconds
 
 // Delete a file of the signer's account: it stops being billed and is erased.
 const deleted = await call("DELETE", `/v1/files/${dataHash}`, { headers: await signed(signer, "Delete", { label: "0x", dataHash: "0x" + dataHash }) });
 // { fileId, deletedAt, deletedNow, erasing }
 
-// Publish a file of the signer's account: anyone downloads it by its link.
-const vis = await call("PUT", `/v1/files/${dataHash}/public`, { headers: await signed(signer, "Publish", { dataHash: "0x" + dataHash }) });
-// { fileId, public, object, accountId }: its link is `${RELAYER}/v1/files/${dataHash}?owner=${vis.accountId}`
+// Publish a file of the signer's account, which pays for its downloads:
+// anyone downloads it by its link.
+const publish = await signed(signer, "Publish", { dataHash: "0x" + dataHash, paidBy: "owner" });
+const vis = await call("PUT", `/v1/files/${dataHash}/public`, { headers: { ...publish, "Content-Type": "application/json" }, body: JSON.stringify({ paidBy: "owner" }) });
+// { fileId, public, object, accountId, paidBy }: its link is `${RELAYER}/v1/files/${dataHash}?owner=${vis.accountId}`
 
 // Make it private again, and end every share link signed for it so far.
 await call("DELETE", `/v1/files/${dataHash}/public`, { headers: await signed(signer, "Unpublish", { dataHash: "0x" + dataHash }) });
@@ -928,6 +1015,18 @@ const ended = await call("DELETE", `/v1/files/${dataHash}/grants`, { headers: aw
 // { fileId, grantsCutoff }: grants signed at or before grantsCutoff, unix seconds, open nothing more
 ```
 
+- For each reader to pay for its own downloads, sign `paidBy: ""` and send no
+  body: the file has no link, and a reader signs its ticket ask.
+- For another account to pay, a key of that account signs a `PayForDownloads`
+  of `{ owner, dataHash, object }`, `owner` the id of the file's account, and
+  hands over its account's id, `signedAt` and signature. Take `signedAt` from
+  the relayer's `Date` header, not the page's clock: dated before the upload
+  it is refused, dated ahead it can outlast a stop. Sign that id as the
+  publish's `paidBy`, within 15 minutes, and send `{ paidBy, payerSignedAt,
+  payerSignature }`: one that does not hold is `401 PAYER_SIGNATURE_INVALID`.
+  `DELETE` of `/v1/files/${dataHash}/payer?owner=${owner}`, signed by that
+  account as a `StopPaying` of `{ owner, dataHash }`, ends it and answers
+  `{ stopped }`.
 - An object is published with `PUT` to `/v1/files/${dataHash}/public?object=true`,
   signed as a `PublishObject`, its list's data hash as `dataHash`: its pieces
   open too. Publish only objects you built.

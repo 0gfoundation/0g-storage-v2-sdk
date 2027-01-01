@@ -15,16 +15,23 @@ import (
 // standing of the client's key, signed as a Standing statement, as the one
 // type the layout's answer takes too (D17): the account, principal and key it
 // resolves to, its verdict, a stop's reason and when it lifts (resetsAt 0 as
-// the zero time), and what its budgets alone leave (AllowanceMicros, nil when
-// no budget bounds it), and, for an owner of an account that pays for
-// itself, the payer's figures (Payer). A client without a key fails before
-// any request; an answer that fails transfer.Standing.Check is
-// ErrMalformedAnswer.
+// the zero time), what its budgets alone leave (AllowanceMicros, nil when no
+// budget bounds it), since when the account is unpaid and from when its data
+// may be erased (zero times while it is paid), whether an email is bound,
+// and, for an owner of an account that pays for itself, the payer's figures
+// (Payer). A client without a key fails before any request; an answer that
+// fails transfer.Standing.Check is ErrMalformedAnswer.
 func (c *Client) Standing(ctx context.Context) (transfer.Standing, error) {
+	return c.standing(ctx, nil)
+}
+
+// standing is Standing, which tells date, when it is not nil, the answer's
+// Date: the relayer's clock.
+func (c *Client) standing(ctx context.Context, date *time.Time) (transfer.Standing, error) {
 	if err := c.signing(ctx); err != nil {
 		return transfer.Standing{}, err
 	}
-	r := request{method: http.MethodGet, path: "v1/standing",
+	r := request{method: http.MethodGet, path: "v1/standing", date: date,
 		statement: func(signedAt uint64) relayauth.Statement {
 			return relayauth.Statement{Kind: relayauth.Standing, SignedAt: signedAt}
 		}}
@@ -33,9 +40,12 @@ func (c *Client) Standing(ctx context.Context) (transfer.Standing, error) {
 		return transfer.Standing{}, err
 	}
 	s := transfer.Standing{AccountID: a.AccountID, PrincipalID: a.PrincipalID, KeyID: a.KeyID,
-		Verdict: a.Verdict, Reason: a.Reason, AllowanceMicros: a.AllowanceMicros}
+		Verdict: a.Verdict, Reason: a.Reason, AllowanceMicros: a.AllowanceMicros, EmailBound: a.EmailBound}
 	if a.ResetsAt != 0 {
 		s.ResetsAt = time.Unix(a.ResetsAt, 0)
+	}
+	if a.UnpaidSince != 0 {
+		s.UnpaidSince, s.ReclaimAt = time.Unix(a.UnpaidSince, 0), time.Unix(a.ReclaimAt, 0)
 	}
 	if p := a.Payer; p != nil {
 		s.Payer = &transfer.PayerStanding{PayerID: p.PayerID, LiveMicros: p.LiveMicros, RecurringMicros: p.RecurringMicros,
